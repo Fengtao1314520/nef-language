@@ -11,27 +11,30 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// TestSpecCodeBlocks 把本地那份规范文本里每一个 ```nef 代码块拿出来过一遍词法与语法。
-// 规范里写出来的样子必须是编译器识别的写法；这条测试钉的是规范与实现之间的这条约束。
+// TestSpecCodeBlocks takes every ```nef code block in the local spec text and runs it through
+// the lexer and parser. The shapes written in the spec must be notations the compiler
+// recognizes; this test pins the constraint between the spec and the implementation.
 //
-// 这条测试读的是本地规范文本，公开检出不带这一份；站上同一件事由
-// `site/tools-site/check-site.mjs` 做——它把站上每个 ```nf 块真送进编译器过一遍。
-// 所以这里区分两种情况：规范文本所在的目录整个不存在，是公开仓库的检出，跳过并说明；
-// 目录在而文件读不出来，是本地出了问题，测试必须失败——这条约束一旦悄悄断开就查不出来。
+// This test reads the local spec text; a public checkout does not carry this copy. The same
+// thing on the site is done by `site/tools-site/check-site.mjs` - it sends every ```nf block on
+// the site through the compiler for real. So here two situations are distinguished: if the
+// directory containing the spec text does not exist at all, it is a public repository checkout,
+// skip and explain; if the directory is there but the file cannot be read, something is wrong
+// locally, and the test must fail - once this constraint quietly breaks, it cannot be found.
 func TestSpecCodeBlocks(t *testing.T) {
 	specPath := filepath.Join("..", "..", "..", "internaldocs", "001_SPEC.md")
 	src, err := os.ReadFile(specPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			if _, dirErr := os.Stat(filepath.Join("..", "..", "..", "internaldocs")); os.IsNotExist(dirErr) {
-				t.Skip("这份检出没有那一份规范全文（公开仓库不带它）：站上的 ```nf 块由 site/tools-site/check-site.mjs 逐段过编译器，是同一件事在公开那一头的做法")
+				t.Skip("this checkout does not have the full spec text (the public repository does not carry it): the ```nf blocks on the site are run through the compiler segment by segment by site/tools-site/check-site.mjs, which is the same thing done on the public side")
 			}
 		}
-		t.Fatalf("读不到规范文件，这条测试就没在测任何东西：%v", err)
+		t.Fatalf("cannot read the spec file, so this test is not testing anything: %v", err)
 	}
 	blocks := specBlocks(string(src))
 	if len(blocks) < 20 {
-		t.Fatalf("从 %s 里只切出 %d 个 nef 代码块，切法大概错了", specPath, len(blocks))
+		t.Fatalf("only %d nef code blocks were cut from %s, the cutting is probably wrong", len(blocks), specPath)
 	}
 	seenFragment := 0
 	for i, b := range blocks {
@@ -41,14 +44,14 @@ func TestSpecCodeBlocks(t *testing.T) {
 		}
 		toks, lerr := lexer.Lex(b)
 		if lerr != nil {
-			t.Errorf("第 %d 块词法报错：%v\n%s", i+1, lerr, head(b))
+			t.Errorf("block %d has a lexer error: %v\n%s", i+1, lerr, head(b))
 			continue
 		}
 		if _, perr := Parse("spec.nf", toks); perr != nil {
-			t.Errorf("第 %d 块语法报错：%v\n%s", i+1, perr, head(b))
+			t.Errorf("block %d has a parser error: %v\n%s", i+1, perr, head(b))
 		}
 	}
-	t.Logf("共 %d 块，其中 %d 块是片段（跳过）", len(blocks), seenFragment)
+	t.Logf("%d blocks in total, of which %d are fragments (skipped)", len(blocks), seenFragment)
 }
 
 func filepath_(parts ...string) ([]byte, error) {

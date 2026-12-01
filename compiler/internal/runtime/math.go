@@ -20,25 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// math.go 实现数学组的八个成员：absolute_value、floor、ceiling、round、minimum、maximum、power、random。
-//
-// 整数那几条走通用寄存器；小数这一支全在**位型**上定义运算——发射器把小数交给运行期时
-// 本来就是"把那 64 位当整数搬过来"（xmm 与通用寄存器之间那条 movq），运行期再自己搬回去。
-// 比较也不使用 `ucomisd`：这台机器一执行它就是非法指令，所以 minimum／maximum 用的是 @f_order
-// 那个整数位型的方向掩码。
-//
-// floor／ceiling／round 三条共用同一个实现体，差别只在外面那一个布尔：
-// 先 cvttsd2si 向零截断，再按符号决定要不要补一个单位——
-// 负数向下要补（-3.7 截成 -3，还要往下）、正数向上要补，另一侧本来就是对的。
-// 判断"本来是不是整数"用的是一条不碰浮点比较的做法：把截出来的整数再转回小数，
-// 比两者的**位型大小**——|t| 严格小于 |x| 就说明截掉了一段小数。
-// 这样 ±0.0、正好是整数的、以及 2^63 那种边界都不会多走一步。
-//
-// 值域检查比 CPU 更严：cvttsd2si 装不下时返回的是 0x8000000000000000 那个"无定数"，
-// 与真正的 -2^63 一模一样，无法区分。所以先按位型判范围：负号那侧允许正好等于 2^63
-// （它就是 int 的下界），正号那侧必须严格小于，NaN 与 ±Inf 的位型都大过上限，一并判出局抛 10013 号。
-//
-// en: math.go implements the eight members of the math group: absolute_value, floor, ceiling,
+// math.go implements the eight members of the math group: absolute_value, floor, ceiling,
 // round, minimum, maximum, power, random. The integer members use general-purpose registers;
 // the float branch speaks entirely in BIT PATTERNS - the emitter hands a float to the runtime
 // by moving those 64 bits as an integer (the movq between xmm and a general register) and the
@@ -60,17 +42,11 @@ package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// int64AsDoubleBits 是 2^63 那个小数的 64 位位型，值域判定的上限。
-//
-// en: int64AsDoubleBits is the 64-bit pattern of the double 2^63, the ceiling of the range
+// int64AsDoubleBits is the 64-bit pattern of the double 2^63, the ceiling of the range
 // test.
 const int64AsDoubleBits = 0x43E0000000000000
 
-// absOf 把 [reg] 那个槽位的符号位清掉，返回它的绝对值的位型（rax 是那个源值）。
-//
-// 左移一位再右移一位，比 AND 一个 63 个 1 的掩码更经济——imm32 装不下那么大的数。
-//
-// en: absOf clears the sign bit of the slot [reg] and returns the pattern of its absolute value
+// absOf clears the sign bit of the slot [reg] and returns the pattern of its absolute value
 // (rax holds the source). Shifting left one bit and back right is cheaper than AND with a
 // 63-ones mask, which imm32 cannot hold.
 func absOf(a *x64.Asm, reg int) {
@@ -78,12 +54,7 @@ func absOf(a *x64.Asm, reg int) {
 	a.ShrImm(reg, 1)
 }
 
-// @i_abs(rcx=整数)：返回 rax=它的绝对值。
-//
-// 最小的那个负数取反还是它自己，那条 neg 会置起溢出位——正好落进"整数运算溢出"这一类，
-// 抛 10021 号，与 `0 - (-9223372036854775808)` 同一种处置。
-//
-// en: @i_abs (rcx = integer): returns rax = its absolute value. Negating the most negative
+// @i_abs (rcx = integer): returns rax = its absolute value. Negating the most negative
 // value yields itself, and that neg sets the overflow bit - landing exactly on the "integer
 // arithmetic overflowed" case, throwing 10021, the same outcome as
 // `0 - (-9223372036854775808)`.
@@ -104,9 +75,9 @@ func iAbs(b *rt) {
 	b.epilogue()
 }
 
-// @f_abs(rcx=那 64 位)：返回 rax=清掉符号位的那 64 位。
+// @f_abs (rcx = those 64 bits): returns rax = those 64 bits with the sign bit cleared.
 //
-// NaN 也走这条路径：清掉符号位还是 NaN。±0.0 都返回 0.0。
+// NaN also takes this path: clearing the sign bit still leaves NaN. ±0.0 both return 0.0.
 //
 // en: @f_abs (rcx = those 64 bits): returns rax = those 64 bits with the sign bit cleared. NaN
 // takes this path too: clearing the sign bit still leaves NaN. Both ±0.0 return 0.0.

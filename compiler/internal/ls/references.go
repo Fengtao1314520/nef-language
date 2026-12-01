@@ -1,14 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// references.go 是"找引用"那一条：编辑器把光标停在一个名字上问"这个名字都在哪儿写过"。
-// 认名字与认声明都读检查器留下的那几份结论（Facts），这一份不另定一套规则：
-// 名字绑到哪儿问 Binds，调用落到哪儿问 Calls，点号后面是什么问 Members，
-// 函数当值交出去问 FuncRefs。声明那一行上的名字按语法节点的位置认。
-//
-// 泛型的模板与实例算同一个符号：实例的节点是复制出来的，位置与模板相同，
-// 规范名去掉尖括号那一段（check.CallableBase）之后与模板相同，两边都按这一条归并。
-//
-// en: references.go answers find-references: the editor rests the cursor on a name and asks
+// references.go answers find-references: the editor rests the cursor on a name and asks
 // everywhere that name is written. Recognising names and declarations reads the checker's own
 // conclusions (Facts) instead of a second set of rules: Binds for what a name binds to, Calls for
 // where a call lands, Members for what follows a dot, FuncRefs for a function handed over as a
@@ -29,24 +21,19 @@ import (
 	"neflang.org/nf/internal/pkgload"
 )
 
-// 符号的种类：认出来的是哪一样东西，决定收集引用时比哪一张表、按什么比。
-//
-// en: The kind of symbol: which thing was recognised decides which table collection reads and
+// The kind of symbol: which thing was recognised decides which table collection reads and
 // what it compares.
 const (
-	symLocal      = iota // 局部量、参数、catch 的名字：同一份文件里按登记位置认
-	symGlobal            // 顶层 let／const／shared 与包导出的数：按声明节点认，跨文件
-	symFunc              // 顶层函数（含包导出的）：按规范名认
-	symMethod            // 类与接口的方法：按所属类型加方法名认，base 链上同名的算一家
-	symField             // 字段：点出来按所属类型认，方法体里直接写的按登记位置认
-	symType              // class／struct／interface／enum／type 别名：按规范名认
-	symEnumMember        // 枚举成员：按枚举规范名加成员名认
+	symLocal      = iota // locals, parameters, catch names: recognised by declaration position within the same file
+	symGlobal            // top-level let/const/shared and package exports: recognised by declaration node, across files
+	symFunc              // top-level functions (including package exports): recognised by canonical name
+	symMethod            // methods of classes and interfaces: recognised by owning type plus method name; same name on the base chain counts as one family
+	symField             // fields: dotted access recognised by owning type, bare access in a method body by declaration position
+	symType              // class/struct/interface/enum/type alias: recognised by canonical name
+	symEnumMember        // enum members: recognised by enum canonical name plus member name
 )
 
-// symbol 是"光标处那一个名字指的是谁"的答复。file 与 at 只有按声明位置认的那两类用；
-// key 是函数与类型的规范名；owner 是方法、字段与枚举成员所属的那一个类型。
-//
-// en: symbol answers which thing the name under the cursor refers to. file and at are used only
+// symbol answers which thing the name under the cursor refers to. file and at are used only
 // by the two kinds matched by declaration position; key is the canonical name of a function or
 // type; owner is the type a method, field or enum member belongs to.
 type symbol struct {
@@ -59,10 +46,7 @@ type symbol struct {
 	node  *ast.Decl // symGlobal：声明它的那个节点，跨文件的使用按指针认
 }
 
-// refSite 是一处引用：哪一份文件、名字那一个记号在哪（1 起的行列）、写出来那一截多长。
-// 名字只含 ASCII（词法层拒了别的），长度按字节数就是按字符数。
-//
-// en: refSite is one reference: which file, where the name token sits (1-based line and column),
+// refSite is one reference: which file, where the name token sits (1-based line and column),
 // and how long the written name is. Names are ASCII-only (the lexer rejects anything else), so
 // the byte length is also the character count.
 type refSite struct {
@@ -72,10 +56,7 @@ type refSite struct {
 	name string
 }
 
-// References 返回光标处那一个名字写过的每一处。includeDeclaration 为真时声明那一处也算。
-// 认不出名字、或者那是标准库与内建的名字（没有写在源码里的声明），返回空。
-//
-// en: References returns everywhere the name under the cursor is written. includeDeclaration
+// References returns everywhere the name under the cursor is written. includeDeclaration
 // counts the declaration itself. An unrecognised name, or a standard-library or built-in name
 // (no declaration written in source), returns nothing.
 func References(path, text string, at Position, includeDecl bool) []Location {

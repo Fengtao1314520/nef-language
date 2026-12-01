@@ -14,21 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// doc.go 取写在声明上面那一段注释，交给悬停与补全的说明栏。
-//
-// 注释在语言里没有语义：词法层把 `//` 与 `/* */` 两种注释整个丢掉，检查器与后端
-// 从来看不见它们。这一头要的只是"人写在这一个声明上面的那几句话"，所以不回前端去改词法与
-// 语法——那会把注释变成语言的一部分——而是在文本上按行列把它读回来。
-//
-// 读法照主流编辑器那一条：紧贴着声明上面、中间不隔空行的那一段算这一个声明的文档注释。
-// `/** ... */`、`/* ... */`、`//`、`///` 四种都收：行首的 `*` 与两头的记号去掉。
-//
-// 段里认两个前缀（只是编辑器约定，语言自己不看它们）：`en: ` 起的那一段是英文，
-// `例：`（`Example:` 也算）起的那一段是用法示例。屏幕上得到三段——中文、英文、一个 nf 围栏里的
-// 例子，两个前缀都不显示。`@param`、`@return` 这一类标签语言没规定意思，工具替人编一个
-// 意思比留原话更容易错，所以照原样显示。
-//
-// en: doc.go takes the comment written above a declaration and hands it to hover and the
+// doc.go takes the comment written above a declaration and hands it to hover and the
 // completion detail column. Comments carry no meaning in the language: the lexer discards both
 // // and /* */ entirely, and the checker and backend never see them. All this needs is
 // "the few lines a person wrote above this declaration", so the front end is not changed - that
@@ -38,7 +24,7 @@
 // ... */, /* ... */, //, /// - with a leading * on each line and the surrounding markers
 // stripped. Inside the block two prefixes are recognised (an editor convention; the language
 // itself never looks at them): a section starting with `en: ` is English, one starting
-// with `例：` (or `Example:`) is a usage example. The screen gets three sections - Chinese,
+// with `Example:` is a usage example. The screen gets three sections - Chinese,
 // English, an example inside an nf fence - and neither prefix is displayed. Tags such as
 // `@param` and `@return` have no meaning defined by the language, and a tool inventing one is
 // more wrong than showing the text as written, so they are displayed verbatim.
@@ -52,11 +38,7 @@ import (
 	"neflang.org/nf/internal/pkgload"
 )
 
-// declPos 找那一个节点写在哪一份文件的第几行。只认顶层的东西：函数、`class`／`struct`／
-// `interface`／`enum`／类型别名，与顶层的 `let`／`const`／`shared`。方法挂在它所属的类上，
-// 由调用方把方法节点 itself 传进来——它在 Object.Defs 里跟着类一起遍历到。
-//
-// en: declPos finds which line of which file a node was written on. Only top-level things are
+// declPos finds which line of which file a node was written on. Only top-level things are
 // recognised: functions, class/struct/interface/enum/type alias, and top-level
 // let/const/shared. A method hangs on the class it belongs to, and the caller passes the method
 // node itself in - it is reached while walking Object.Defs alongside the class.

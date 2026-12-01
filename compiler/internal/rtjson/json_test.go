@@ -196,7 +196,7 @@ func TestMultiline(t *testing.T) {
 		{`"a\rb"`, "s:a\rb"},
 		{`"a\bb"`, "s:a\bb"},
 		{`"a\fb"`, "s:a\fb"},
-		{"\"a\x01b\"", Bad + "控制字符没转义"},
+		{"\"a\x01b\"", Bad + "unescaped control character"},
 		{"\"a\x7fb\"", "s:a\x7fb"}, // 0x7F 不在 JSON 的限制范围内：只限制 0x00～0x1F
 		{`"a\u0009b"`, "s:a\tb"},
 		{`"\u65e5\u672c\u8a9e"`, "s:日本語"},
@@ -251,13 +251,13 @@ func TestExplain(t *testing.T) {
 	cases := []struct{ In, Want string }{
 		{`{"a": 1}`, ""},
 		{`[1, 2]`, ""},
-		{`{"a": 1`, "第 1 行第 8 列：这一片到这儿就断了，后头还差东西"},
-		{"{\n  \"a\": [1,\n", "第 3 行第 1 列：这一片到这儿就断了，后头还差东西"},
-		{"\"甲乙", "第 1 行第 4 列：文本少了收尾的那一个引号"},
-		{"[1, 甲]", "第 1 行第 5 列：这里该是一个值"},
-		{`123abc`, "第 1 行第 4 列：值的尾巴上多出来了东西"},
-		{"[\n1,\nx]", "第 3 行第 1 列：这里该是一个值"},
-		{`{"a":1"b":2}`, "第 1 行第 7 列：这里该是一个逗号或者右花括号"},
+		{`{"a": 1`, "line 1, column 8: input is truncated: the value is not finished"},
+		{"{\n  \"a\": [1,\n", "line 3, column 1: input is truncated: the value is not finished"},
+		{"\"甲乙", "line 1, column 4: missing the closing quote of the string"},
+		{"[1, 甲]", "line 1, column 5: expected a value here"},
+		{`123abc`, "line 1, column 4: trailing garbage after the value"},
+		{"[\n1,\nx]", "line 3, column 1: expected a value here"},
+		{`{"a":1"b":2}`, "line 1, column 7: expected a comma or a closing brace here"},
 	}
 	for _, c := range cases {
 		if got := Parse(c.In).Explain(c.In); got != c.Want {

@@ -20,25 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// float.go 实现 @put_float：把双精度打印成"最短往返、一定带小数点"的十进制。
-//
-// 步骤与 internal/rtfloat 里逐值比对过的两份实现一致，只是把定长二进制大整数换成
-// "一个槽位九位十进制"的数组：三个数各展开一次，试位数的那一圈就只剩十进制里的运算——
-// 截位、看下一位、比大小，没有一次多字乘法。
-//
-//	① 值与上下两个端点各展开成十进制数组（K×2^J：J≥0 就乘 2、幂记 0，J<0 就乘 5、幂记 J）。
-//	② p 从 1 试到 17：截前 p 位、按"最近、平手取偶"舍入，与两端比大小，
-//	   第一个落进区间内的就是答案——"照抄回去还是同一个数"的要求就是这个判定。
-//	③ 按位数与幂摆出小数点，交 @write 写出去。
-//
-// 每个数都用同一种表示：控制块的四个槽位依次是「数组起点、使用的格数、十进制位数、
-// 最低那一位对应 10 的几次方」。比大小先比最高位落在哪个量级（位数＋幂），
-// 同一量级才从最高位往下逐位比，短的一侧按零补齐。
-//
-// 端点里最关键的一种情形：v 正好是 2 的整数次幂时，它的下邻居距离只有半个 ulp，
-// 下端要按 (4m-1)×2^(e-2) 算。这个情形是在与 Go 那两份实现逐值比对时发现的，这里沿用同一套分支。
-//
-// en: float.go implements @put_float: print a double as the shortest roundtripping decimal that
+// float.go implements @put_float: print a double as the shortest roundtripping decimal that
 // always carries a decimal point. The steps follow the two value-by-value verified
 // implementations in internal/rtfloat, only the fixed-width binary big integer becomes an array
 // of "nine decimal digits per slot": with the value and both endpoints expanded once into
@@ -64,27 +46,21 @@ import (
 	"neflang.org/nf/internal/x64"
 )
 
-// 大整数的表示：一个槽位装九位十进制。最宽的一个数是 2^-1074 展开成十进制（768 位上下），
-// 110 个槽位够它再涨好几轮，余量留给进位。
-//
-// en: The big-integer shape: one slot holds nine decimal digits. The widest number is 2^-1074
+// The big-integer shape: one slot holds nine decimal digits. The widest number is 2^-1074
 // expanded into decimal (around 768 digits), and 110 slots leave it room to grow several times
 // over, with headroom kept for carries.
 const (
 	limbBase = 1000000000
 	limbN    = 110
 
-	cPtr  = 0  // 控制块：数字数组的起点
-	cNL   = 8  // 使用的格数
-	cND   = 16 // 十进制总位数
-	cTail = 24 // 最低那一位对应 10 的几次方
+	cPtr  = 0  // control block: start of the digit array
+	cNL   = 8  // number of slots used
+	cND   = 16 // total decimal digits
+	cTail = 24 // power of ten of the lowest digit
 	ctlSz = 32
 )
 
-// 这一支那几块缓冲的名字。它们是每一条线程状态块里的格子，大小与起点排在
-// runtime.go 的 stateCells 那张清单里，静态数据段里不再有这一支的缓冲。
-//
-// en: The names of this branch's buffers. They are cells of each thread's state block -
+// The names of this branch's buffers. They are cells of each thread's state block -
 // runtime.go's stateCells lists their sizes and starts - and the static data segment holds no
 // buffer of this branch any more.
 const (
@@ -99,10 +75,7 @@ const (
 	ctlC   = "fCtlC"
 )
 
-// 上面那几个名字指的是每一条线程状态块里的格子（stateCells 那张清单排了它们的大小与起点），
-// 静态数据段里不再有这一支的缓冲。
-//
-// en: Those names are cells of each thread's state block (stateCells gives their sizes and
+// Those names are cells of each thread's state block (stateCells gives their sizes and
 // starts); the static data segment holds no buffer of this branch any more.
 
 // @f_mul(rcx=数组, rdx=格数, r8=乘数)：整个数组乘上一个小整数，有进位就在末尾增加一个格，

@@ -1,11 +1,16 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// cellfree_e2e_test.go 覆盖"容器位置覆盖"实现后保证"不析构错持有者"的几处场景。
+// cellfree_e2e_test.go covers several scenarios that guarantee "not destroying the wrong holder"
+// after the "container position overwrite" implementation.
 //
-// 覆盖容器的一个位置会析构换下来的旧值，于是三件事必须成立：
-//   - 读一个位置不拿走值，那个位置之后还是原来的那一份，覆盖它才谈得上"换下来"；
-//   - 正在遍历这个 list 时覆盖它，会命中 10033 号（借用的就是旧的这一块），不会拿着已释放的内存走完一圈；
-//   - 覆盖 class 的字段照旧不析构——读字段仍然算交出，那一块可能正被另一个持有者拿着。
+// Overwriting a container position destroys the old value that was swapped out, so three things
+// must hold:
+//   - reading a position does not take the value; that position still holds the original after,
+//     and only overwriting it counts as "swapping out";
+//   - overwriting while iterating this list hits 10033 (the borrow is the old block), and does not
+//     walk a full round holding already-released memory;
+//   - overwriting a class field still does not destroy - reading a field still counts as handing
+//     out, and that block may be held by another holder.
 package lower_test
 
 import (
@@ -13,8 +18,10 @@ import (
 	"testing"
 )
 
-// TestTakeThenOverwrite 先把那一个位置里的一份复制出来（读一个位置不拿走，要留在手上就自己拿一份），
-// 再覆盖它：覆盖析构的是换下来的旧值，手里那一份不受影响；之后 list 散掉时也不许再析构第二次。
+// TestTakeThenOverwrite: first copy out the one in that position (reading a position does not
+// take it; to keep it, take a copy yourself), then overwrite it: the overwrite destroys the old
+// value that was swapped out, the copy in hand is unaffected; and when the list is later torn
+// down, it must not destroy a second time.
 func TestTakeThenOverwrite(t *testing.T) {
 	got, code := run(t, `
 let xs:list<string> = ["甲", "乙"]
@@ -23,12 +30,13 @@ xs[0] = "丙丙".slice(0, 2)
 console.print(a, xs[0], length(xs))
 `)
 	if got != "甲 丙丙 2\n" || code != 0 {
-		t.Fatalf("覆盖一个位置不动手里那一份复制：得到 %q 码 %d", got, code)
+		t.Fatalf("overwriting a position does not touch the copy in hand: got %q code %d", got, code)
 	}
 }
 
-// TestOverwriteWhileIterating 遍历交出的是只读借用，借的就是那个位置里旧的这一块；
-// 覆盖它必须让这一圈命中 10033 号，而不是拿着已析构的对象继续走完。
+// TestOverwriteWhileIterating: iteration hands out a read-only borrow, borrowing the old block in
+// that position; overwriting it must make this round hit 10033, rather than continuing to walk
+// with an already-destroyed object.
 func TestOverwriteWhileIterating(t *testing.T) {
 	got, code := run(t, `
 let xs:list<string> = ["甲", "乙"]
@@ -38,15 +46,16 @@ for (s:string in xs) {
 console.print("走完")
 `)
 	if code == 0 {
-		t.Fatalf("遍历list途中覆盖那个位置该被拦下，却跑完了：%q", got)
+		t.Fatalf("overwriting that position while iterating the list should be caught, but it ran to completion: %q", got)
 	}
-	if code != 1 || got != "出错了（10033）：遍历途中改了容器（在 t.nf 4:7）\n" {
-		t.Fatalf("遍历中覆盖应当是 10033 号那一句，得到 %q 码 %d", got, code)
+	if code != 1 || got != "error (10033): container modified during iteration (at t.nf 4:7)\n" {
+		t.Fatalf("overwriting during iteration should be the 10033 message, got %q code %d", got, code)
 	}
 }
 
-// TestDictValueCycleStress 把"添、覆盖、读、删"混在一圈里跑八千圈：数要对、不能崩溃，
-// 也不能把还活着的东西析构掉（析构错了对象，这一圈就会读到 0 或抛出空句柄）。
+// TestDictValueCycleStress: mixes "add, overwrite, read, remove" in one round and runs 8000
+// rounds: the numbers must be right, no crash, and nothing still alive must be destroyed
+// (destroying the wrong object would make this round read 0 or throw an empty handle).
 func TestDictValueCycleStress(t *testing.T) {
 	got, code := run(t, `
 class Row {
@@ -70,11 +79,13 @@ for (i:int from 0 until 8000) {
 }
 console.print(total, length(d), d["头"].n)
 `)
-	// 手算这一圈的数：第一次 add 之后那个位置是 Row(n=i, kids 一个位置) → 加 i+1；
-	// 第二次 add 换成 kids 三个位置 → 加 3。每轮 i+4，8000 圈 = 8000×7999/2 + 32000 = **32,028,000**。
-	// 表里最后剩 1 条（"尾"添完就删），"头"那个位置是 k2 那一次添的 n=1。
+	// Hand-computed numbers for this round: after the first add, that position is Row(n=i, kids
+	// one position) → add i+1; the second add swaps to kids three positions → add 3. Each round
+	// i+4, 8000 rounds = 8000×7999/2 + 32000 = **32,028,000**.
+	// The table ends with 1 entry ("尾" is removed right after being added), and the "头" position
+	// is the n=1 added by k2.
 	if got != "32028000 1 1\n" || code != 0 {
-		t.Fatalf("混合八千圈跑不对：得到 %q 码 %d", got, code)
+		t.Fatalf("mixed 8000 rounds did not run correctly: got %q code %d", got, code)
 	}
 }
 

@@ -16,17 +16,19 @@ import (
 	"testing"
 )
 
-// httprequest_e2e_test.go 覆盖底层一条 `http.request` 与它那两个封装。
+// httprequest_e2e_test.go covers the low-level `http.request` and its two wrappers.
 //
-// 对端仍是本测试进程里用 Go 起的服务器（`httptest`），请求不出本机。TLS 这一回进来了：
-// 最后一条要验证"忽略证书错误"那个开关，自签证书由 `httptest.NewTLSServer` 当场生成。
+// The peer is still a server started with Go in this test process (`httptest`); requests do not
+// leave the machine. TLS is in this time: the last one verifies the "ignore certificate error"
+// switch, with the self-signed certificate generated on the spot by `httptest.NewTLSServer`.
 
-// TestHttpRequestHeadersAndVerb 验证自定义头与方法是真发出去的：服务器那一侧记下方法与两个头，
-// 方法写小写也按大写发出。五个位置的写法（后两个省掉）与七个位置的写法走同一条路。
+// TestHttpRequestHeadersAndVerb: verifies that custom headers and method are actually sent: the
+// server side records the method and two headers; a lowercase method is sent uppercase. The
+// five-position form (last two omitted) and the seven-position form take the same path.
 func TestHttpRequestHeadersAndVerb(t *testing.T) {
 	var gotMethod, gotTrace, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/thing" { // 只记第一趟：第二趟是另一个方法，别把它盖上去
+		if r.URL.Path == "/thing" { // only record the first trip: the second is a different method, don't overwrite it
 			gotMethod = r.Method
 			gotTrace = r.Header.Get("X-Nef-Trace")
 			gotAuth = r.Header.Get("Authorization")
@@ -43,15 +45,16 @@ console.print(s.status, length(hs))
 `)
 	want := "200 ok\n200 2\n"
 	if got != want || code != 0 {
-		t.Fatalf("这一趟不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("this trip is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 	if gotMethod != "DELETE" || gotTrace != "42" || gotAuth != "Bearer abc123" {
-		t.Fatalf("服务器看到的不对：%s trace=%q auth=%q", gotMethod, gotTrace, gotAuth)
+		t.Fatalf("what the server sees is wrong: %s trace=%q auth=%q", gotMethod, gotTrace, gotAuth)
 	}
 }
 
-// TestHttpWrappersCarryHeaders 钉住封装那两条新加的末尾 headers：get 与 post 都能带认证头发出去，
-// 省掉那一个位置就是不带任何头（旧的两/三参写法照旧）。
+// TestHttpWrappersCarryHeaders: pins the two newly added trailing headers on the wrappers: get
+// and post can both send with auth headers; omitting that position means no headers at all (the
+// old two/three-argument forms work as before).
 func TestHttpWrappersCarryHeaders(t *testing.T) {
 	var gotAuth, gotTrace string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,10 +75,10 @@ let c:Response = http.post("`+urlOf(srv)+`/", "x".to_bytes(), hs, 5000)
 console.print(c.status)
 `)
 	if code != 0 {
-		t.Fatalf("这一趟没成：%q 码 %d", got, code)
+		t.Fatalf("this trip did not succeed: %q code %d", got, code)
 	}
 	if !strings.Contains(got, "200\n200 2\n200") {
-		t.Fatalf("输出不对：%q", got)
+		t.Fatalf("output is wrong: %q", got)
 	}
 	if gotAuth != "Bearer tok9" || gotTrace != "7" {
 		t.Fatalf("封装没把头发出去：auth=%q trace=%q", gotAuth, gotTrace)

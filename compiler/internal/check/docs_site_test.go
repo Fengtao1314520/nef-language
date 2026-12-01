@@ -11,51 +11,57 @@ import (
 	"testing"
 )
 
-// 站上 `site/stdlib/` 那十四页里"说明"那一句与这张表的 Zh 必须是同一句话：站上那一句要原样出现在
-// 表里这一句里。表里可以多带一层细节，不可以换一种说法——换了就等于屏幕上与网页上说法不一致，
-// 而这张表现在是内建动作说明文字的出处。
+// The "description" sentence on the fourteen pages under `site/stdlib/` must be the same sentence
+// as the Zh in this table: the site sentence must appear verbatim in the table sentence. The table
+// may carry an extra layer of detail, but must not rephrase - rephrasing means the screen and the
+// web page disagree, and this table is now the source of built-in action description text.
 //
-// 站上两种表都要识别：一行一个动作的那种（045–048、050–058）与三种容器合在一张上对照的那种（049）。
-// 一个单元格并列写两个动作的那种（`s.to_upper()`、`s.to_lower()` 共用一句"转换大小写"）不进逐句比对：
-// 那一句同时说两件事，落到单独一个动作上不成立。这种动作只要求站上那一页写到过它。
+// Both table kinds on the site must be recognized: one action per line (045-048, 050-058) and the
+// three containers compared on one table (049). A cell that lists two actions side by side
+// (`s.to_upper()`, `s.to_lower()` sharing one "convert case" sentence) does not enter sentence-by-
+// sentence comparison: that sentence says two things at once and does not hold for a single action
+// alone. Such actions only require that the site page has mentioned them.
 func TestStdDocZhCarriesTheSiteSentence(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "site", "stdlib")
 	say, present, err := siteSentences(dir)
 	if err != nil {
-		t.Fatalf("读站上那十四页失败：%v", err)
+		t.Fatalf("reading the fourteen site pages failed: %v", err)
 	}
 	if len(say) < 90 || len(present) < 140 {
-		t.Fatalf("从站上只抽出 %d 句、只认到 %d 个动作，抽法大概错了", len(say), len(present))
+		t.Fatalf("only extracted %d sentences and recognized %d actions from the site, extraction is probably wrong", len(say), len(present))
 	}
 	merged := 0
 	for _, k := range StdDocKeys() {
 		if k == "length" {
-			// 长度这一个写法在站上按四种形状各写一句（码点个数、有多少个字节……），
-			// 表里那句是合起来说的，不参与逐句比对
+			// The length spelling is written as one sentence per shape on the site (code point count,
+			// how many bytes...), and the table sentence is a combined statement, not entering
+			// sentence-by-sentence comparison
 			continue
 		}
 		s, ok := say[k]
 		if !ok {
 			if !present[k] {
-				t.Errorf("%s 在站上的表里一行都没有", k)
+				t.Errorf("%s has no row in the site table", k)
 			}
 			merged++
 			continue
 		}
 		if !strings.Contains(cleanCell(stdDocs[k].Zh), cleanCell(s)) {
-			t.Errorf("%s 两边不是同一句\n站上：%q\n表里：%q", k, s, stdDocs[k].Zh)
+			t.Errorf("%s is not the same sentence on both sides\nsite: %q\ntable: %q", k, s, stdDocs[k].Zh)
 		}
 	}
 	if merged > 0 {
-		t.Logf("可比对 %d 句，与另一个动作并列在同一行里、只登记写到过的 %d 个", len(say), merged)
+		t.Logf("%d sentences comparable, %d listed side by side with another action on the same line, only registered as mentioned", len(say), merged)
 	}
 }
 
-// siteShapeColumns 是容器那一张表里各列对应的形状：作用 | list | dict | hashset。
+// siteShapeColumns are the shapes corresponding to each column in the container table: action |
+// list | dict | hashset.
 var siteShapeColumns = []string{"list", "dict", "hashset"}
 
-// siteShortNames 是"一行一个动作"那种表里短接收者对应的形状：站上写 `s.trim()`、`b.slice()`、`p.wait()`、
-// `j.kind()`（`j` 是 JSON 那一棵树，它的读取也写成成员）。
+// siteShortNames are the shapes corresponding to short receivers in the "one action per line"
+// table: the site writes `s.trim()`, `b.slice()`, `p.wait()`, `j.kind()` (`j` is the JSON tree,
+// its reads are also written as members).
 var siteShortNames = map[string]string{
 	"s": "string",
 	"b": "bytes",
@@ -63,7 +69,8 @@ var siteShortNames = map[string]string{
 	"j": "json",
 }
 
-// siteSentences 抽出每个落点名对应的那一句说明，另外给一张"这个动作在站上写到过"的表。
+// siteSentences extracts the description sentence for each landing point name, and also provides
+// a table of "this action has been mentioned on the site".
 func siteSentences(dir string) (map[string]string, map[string]bool, error) {
 	say := map[string]string{}
 	present := map[string]bool{}
@@ -124,7 +131,8 @@ func siteSentences(dir string) (map[string]string, map[string]bool, error) {
 	return say, present, nil
 }
 
-// splitRow 把一行 markdown 表格拆成各个单元格：去掉首尾的竖线，去掉行内代码的反引号，空的单元格与分隔行丢掉。
+// splitRow splits a markdown table row into its cells: strips the leading and trailing pipes,
+// strips the backticks of inline code, and drops empty cells and separator rows.
 func splitRow(line string) []string {
 	parts := strings.Split(strings.Trim(line, "|"), "|")
 	out := make([]string, 0, len(parts))
@@ -138,7 +146,8 @@ func splitRow(line string) []string {
 	return out
 }
 
-// callShapes 取一个单元格里写着的每一个调用形状，只留括号之前那一段名字。
+// callShapes takes every call shape written in a cell, keeping only the name segment before the
+// parentheses.
 func callShapes(cell string) []string {
 	var out []string
 	for _, piece := range strings.Split(cell, "、") {
@@ -152,7 +161,8 @@ func callShapes(cell string) []string {
 	return out
 }
 
-// memberNames 只取成员名（点号后面那一段），给容器那一张表按列拼落点名用。
+// memberNames takes only the member name (the segment after the dot), for assembling the landing
+// point names column by column for the container table.
 func memberNames(cell string) []string {
 	var out []string
 	for _, shape := range callShapes(cell) {

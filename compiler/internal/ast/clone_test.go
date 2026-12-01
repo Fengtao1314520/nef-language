@@ -12,20 +12,12 @@ import (
 	"neflang.org/nf/internal/parser"
 )
 
-// 泛型那一段用的那份语法树复制器（internal/ast/clone.go）在这里钉住两件事：
-// 一、副本的形状与原文一致，逐句逐式都在；
-// 二、副本与原文不共用任何一个节点——共用的时候不是报错难看，是两份实例读到同一份类型结论，
-// 生成的是错的机器码。
-//
 // The syntax-tree copier used by generics (internal/ast/clone.go) is pinned here on two things:
 // one, the copy has the same shape as the original, statement for statement and expression for
 // expression; two, the copy shares no node with the original - a shared node is not ugly error
 // text but two instances reading one set of type conclusions, which emits wrong machine code.
 
-// cloneCoverSrc 把语句与表达式的每一种节点都写进去一遍。写法照 `samples/rpn.nf` 那几份示例：
-// `switch` 的分支直接写标签，`class` 体内的方法不写返回类型就是没有返回值，赋值只有 `=`。
-//
-// en: cloneCoverSrc writes every statement and expression node kind once. The spelling follows
+// cloneCoverSrc writes every statement and expression node kind once. The spelling follows
 // the samples: a switch branch is its labels with a body, a class-body method with no return
 // type returns nothing, and assignment is only `=`.
 const cloneCoverSrc = `method helper(v:int):int {
@@ -107,9 +99,7 @@ method quiet():int {
 }
 `
 
-// TestCloneKeepsEveryNode 钉住副本的节点一个不少、一个不多，且与原文没有任何一个指针相同。
-//
-// en: TestCloneKeepsEveryNode pins that the copy has exactly the same node kinds, no more and
+// TestCloneKeepsEveryNode pins that the copy has exactly the same node kinds, no more and
 // no fewer, and shares not one pointer with the original.
 func TestCloneKeepsEveryNode(t *testing.T) {
 	f := parseClone(t, cloneCoverSrc)
@@ -119,7 +109,7 @@ func TestCloneKeepsEveryNode(t *testing.T) {
 	want := nodeShape(fn)
 	got := nodeShape(cp)
 	if got != want {
-		t.Errorf("副本的形状与原文不一样：\n原文 %s\n副本 %s", want, got)
+		t.Errorf("the copy's shape differs from the original:\noriginal %s\ncopy %s", want, got)
 	}
 	origin := map[uintptr]bool{}
 	for _, p := range nodePointers(fn) {
@@ -127,11 +117,11 @@ func TestCloneKeepsEveryNode(t *testing.T) {
 	}
 	for _, p := range nodePointers(cp) {
 		if origin[p] {
-			t.Fatalf("副本与原文共用了一个节点（%d），两份实例会读到同一份结论", p)
+			t.Fatalf("the copy and the original share a node (%d); two instances would read the same conclusion", p)
 		}
 	}
 	if len(nodePointers(cp)) < 120 {
-		t.Errorf("副本的节点数只有 %d，源码那一份覆盖不全", len(nodePointers(cp)))
+		t.Errorf("the copy has only %d nodes; the source copy does not cover everything", len(nodePointers(cp)))
 	}
 }
 

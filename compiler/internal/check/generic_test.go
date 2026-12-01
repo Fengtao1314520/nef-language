@@ -8,69 +8,55 @@ import (
 	"neflang.org/nf/internal/ast"
 )
 
-// TestGenericInstanceArguments 钉住尖括号里能填哪些类型：判据与容器那本账一条一条对得上——
-// 三种系统句柄、函数值各撞一句现成的话（`Json` 与函数值现在填得进去），
-// 一只实例与另一只实例之间不自动转换。
-// 这几句都在清单上原有的句子里，泛型这一段一句新的也没添。
-//
-// en: TestGenericInstanceArguments pins which types may be filled in: the judgments match the
+// TestGenericInstanceArguments pins which types may be filled in: the judgments match the
 // containers' account line by line, so Json, the three system handles and a function value each
 // hit one existing sentence, and one instance never converts into another. Every sentence here
 // is already on the list; this segment adds none.
 func TestGenericInstanceArguments(t *testing.T) {
 	head := "class Box<Content> {\n    v:Content\n}\n\n"
 	expectErr(t, head+"let a:Box<Socket> = new Box<Socket>(v: null)\n",
-		"Socket 进不了 Box：它是操作系统给的句柄，只待在名字、实参与返回值里")
+		"Socket cannot go into Box: it is a handle given by the operating system, and only stays in names, arguments, and return values")
 	expectOK(t, head+"let a:Box<Json> = new Box<Json>(v: json.parse(\"1\"))\nconsole.print(a.v.kind())\n")
-	// 函数值能进容器的实例（2026-11-15）：它就是 8 字节的入口地址，字段装得下。
+	// Function values can go into container instances (2026-11-15): it is an 8-byte entry
+	// address, and the field holds it.
 	expectOK(t, "method twice(v:int):int {\n    return v * 2\n}\n"+head+"let a:Box<fn(int):int> = new Box<fn(int):int>(v: twice)\nlet f:fn(int):int = a.v\nconsole.print(f(3))\n")
 	expectErr(t, head+"let a:Box<int> = new Box<string>(v: \"甲\")\n",
-		"这里要的是 Box<int>，给的是 Box<string>；类型之间不自动转换")
+		"expected Box<int>, got Box<string>; types do not convert automatically")
 	expectOK(t, head+"let a:Box<int> = new Box<int>(v: 3)\nlet b:Box<string> = new Box<string>(v: \"甲\")\nconsole.print(a.v, b.v)\n")
 	expectOK(t, head+"let a:Box<list<int>> = new Box<list<int>>(v: [1, 2])\nconsole.print(length(a.v))\n")
 }
 
-// TestGenericParameterCount 钉住实参个数与类型参数个数对不上时那一句现成的话：
-// 少写、多写都报在同一句上，用的还是容器那一句。
-//
-// en: TestGenericParameterCount pins the existing sentence for an argument-count mismatch: too
+// TestGenericParameterCount pins the existing sentence for an argument-count mismatch: too
 // few and too many report the same line, the container's own sentence.
 func TestGenericParameterCount(t *testing.T) {
 	head := "class Box<Content> {\n    v:Content\n}\n\n"
 	expectErr(t, head+"let a:Box = new Box(v: 3)\n",
-		"Box 需要 1 个尖括号参数，实际 0 个")
+		"Box requires 1 type parameter, got 0")
 	expectErr(t, head+"let a:Box<int, string> = new Box<int>(v: 3)\n",
-		"Box 需要 1 个尖括号参数，实际 2 个")
+		"Box requires 1 type parameter, got 2")
 	two := "class Pair<First, Second> {\n    left:First\n    right:Second\n}\n\n"
 	expectErr(t, two+"let p:Pair<int> = new Pair<int>(left: 1)\n",
-		"Pair 需要 2 个尖括号参数，实际 1 个")
-	// `new` 后面那一对尖括号里写的也是类型，不是名字：写了一个没配上的名字，
-	// 报的是"没有这个类型"那一句，位置在写它的那一处。
+		"Pair requires 2 type parameters, got 1")
 	// The brackets after `new` hold types too, not names: an unbound name there gets the
 	// "no such type" sentence, reported at the place that wrote it.
 	expectErr(t, head+"class Holder<Item> {\n    inner:Box<Item>\n}\n\nlet h:Holder<int> = new Holder<Item>(inner: null)\n",
-		"没有 Item 这个类型")
+		"no type called Item")
 }
 
-// TestGenericTemplateIsNotAType 钉住模板本身不能当类型写：`Box` 与 `Box<int>` 是两条记录，
-// 前者不摊字段（否则两只实例会挤进同一份字段表）。没有类型参数的定义照旧拒一句。
-// 造值那一处（`Pnt{...}` 与 `new Box(...)`）还收不下尖括号，但报的必须是缺尖括号那一句，
-// 不能是"Pnt 里没有字段 x"那种无从定位的话。
-//
-// en: TestGenericTemplateIsNotAType pins that the template is not itself a usable type: Box and
+// TestGenericTemplateIsNotAType pins that the template is not itself a usable type: Box and
 // Box<int> are two records and the former flattens no fields, which is what would otherwise let
 // two instances crowd into one field table. A definition without parameters keeps its refusal.
 // The value-building forms (`Pnt{...}`, `new Box(...)`) cannot read the brackets yet, but they
 // must report the missing-brackets sentence rather than an unlocatable "Pnt has no field x".
 func TestGenericTemplateIsNotAType(t *testing.T) {
 	expectErr(t, "class Box<Content> {\n    v:Content\n}\n\nclass Other {\n    b:Box\n}\n",
-		"Box 需要 1 个尖括号参数，实际 0 个")
+		"Box requires 1 type parameter, got 0")
 	expectErr(t, "struct S {\n    v:int\n}\n\nlet x:S<int> = S{v: 1}\n",
-		"S 是自定义类型，不带尖括号参数")
+		"S is a custom type and does not take type parameters")
 	expectErr(t, "struct Pnt<X> {\n    x:X\n}\n\nlet p:Pnt<int> = Pnt{x: 1}\n",
-		"Pnt 需要 1 个尖括号参数，实际 0 个")
+		"Pnt requires 1 type parameter, got 0")
 	expectErr(t, "class Box<Content> {\n    v:Content\n}\n\nlet a:Box<int> = new Box(v: 1)\n",
-		"Box 需要 1 个尖括号参数，实际 0 个")
+		"Box requires 1 type parameter, got 0")
 }
 
 // TestTypeParameterNameCollisions 钉住类型参数名字的两条限制：写法本身不限制（`Item` 与 `T`

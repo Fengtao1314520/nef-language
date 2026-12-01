@@ -7,21 +7,18 @@ import (
 	"testing"
 )
 
-// 字典那一个位置摘出来的写法：字典的值位置上一份"摘出来"的写法。
+// A take-out spelling for a dict's value position.
 //
-// 读一个位置交出的是只读借用，所以 `let one:C = d["甲"]` 接不住那一份；
-// 清单上有 `remove_at(位置)`、树上有 `json.take`，字典那一个位置从前只能读、不能留下。
-// `d.take(键)` 补的就是这一处：键在的时候把值交给接住它的名字，桶里那一个位置读回来是 `null`，
-// 那条记录本身留在容器里；键不在就抛现成的 10032，那一步排在写空之前，摘不走半份。
-//
-// en: Item 122 - a take-out spelling for a dict's value position. Reading a position hands back a
-// read-only borrow (item 111), so `let one:C = d[key]` cannot keep that value, and while a list has
-// remove_at and a tree has json.take a dict had no way to keep one. d.take is that way: with the
-// key present the value goes to the name that receives it and the bucket position reads back as
-// null, while the entry itself stays in the container; a missing key throws the existing 10032,
-// which happens before anything is cleared, so nothing is half taken.
+// Reading a position hands back a read-only borrow, so `let one:C = d["甲"]` cannot keep that
+// value; a list has `remove_at(position)`, a tree has `json.take`, but a dict's position could
+// only be read, not kept.
+// `d.take(key)` fills that gap: with the key present, the value goes to the name that receives
+// it, the bucket position reads back as `null`, and the entry itself stays in the container; a
+// missing key throws the existing 10032, which happens before anything is cleared, so nothing is
+// half taken.
 
-// TestDictTakeHandsTheValueOver 摘出来那一份归接住它的名字，桶里那个位置读回 null。
+// TestDictTakeHandsTheValueOver: the taken-out value belongs to the name that receives it, and
+// the bucket position reads back null.
 func TestDictTakeHandsTheValueOver(t *testing.T) {
 	got, code := run(t, `class Note {
     body:string
@@ -34,15 +31,15 @@ let one:Note = d.take("甲")
 console.print(one.body, d.contains("甲"), length(d), d.get("甲", new Note(body: "补")), d["乙"].body)
 `)
 	if code != 0 {
-		t.Fatalf("摘出来那一步：\n got %q 码 %d\nwant 退出码 0\n", got, code)
+		t.Fatalf("the take-out step:\n got %q code %d\nwant exit code 0\n", got, code)
 	}
 	want := "第一段 true 2 null 第二段\n"
 	if got != want {
-		t.Fatalf("摘出来那一步：\n got %q\nwant %q\n", got, want)
+		t.Fatalf("the take-out step:\n got %q\nwant %q\n", got, want)
 	}
 }
 
-// TestDictTakeMissingKeyThrows 键不在抛 10032，容器一个字也不动。
+// TestDictTakeMissingKeyThrows: missing key throws 10032, the container is not touched at all.
 func TestDictTakeMissingKeyThrows(t *testing.T) {
 	got, code := run(t, `class Note {
     body:string
@@ -58,14 +55,17 @@ try {
 }
 `)
 	if code != 0 || !strings.Contains(got, "10032") || !strings.Contains(got, " 1") {
-		t.Fatalf("缺键那一条：\n got %q 码 %d\nwant 话里有 10032，容器还剩一条\n", got, code)
+		t.Fatalf("missing key case:\n got %q code %d\nwant the message has 10032, container still has one entry\n", got, code)
 	}
 }
 
-// TestDictTakeEndsNoDoubleRelease 摘走之后容器自己结束，那一个位置已经是空的，不许拆第二次。
+// TestDictTakeEndsNoDoubleRelease: after taking out, the container ends on its own, that position
+// is already empty, and it must not be dismantled a second time.
 //
-// 这一条钉的是写空那一步：桶里那一个位置留着摘走之前的句柄时，容器析构与名字的帧尾归还
-// 会拆同一块两次。每一圈造一个 Note、摘出来、名字到圈尾归还，净增长应当是零。
+// This pins the clearing step: when the bucket position still holds the pre-take handle, the
+// container's destruction and the name's frame-tail return would dismantle the same block twice.
+// Each round creates a Note, takes it out, and the name returns at the round's end; net growth
+// should be zero.
 func TestDictTakeEndsNoDoubleRelease(t *testing.T) {
 	const tmpl = `class Note {
     body:string

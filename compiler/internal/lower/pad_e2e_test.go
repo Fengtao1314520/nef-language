@@ -1,10 +1,13 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// pad_e2e_test.go 覆盖早退路径上的**退出清理代码**：抛出异常与正常走完的释放行为一致，已建好的值照常释放。
+// pad_e2e_test.go covers the **exit cleanup code** on early-exit paths: throwing an exception and
+// normal completion have the same release behavior; already-built values are released as usual.
 //
-// 两头都要固定：一头是"别漏"——漏掉就是每轮整块增长，那一侧由 heap_e2e_test.go 的每轮增长表覆盖；
-// 另一头是**别提前释放**——接住块、调用方手里那几个名字还要读，提前释放等于析构仍在使用的内存。
-// 下面几条测试覆盖的是第二头。
+// Both ends must be pinned: one end is "don't miss" - missing means whole-block growth per round,
+// that side is covered by heap_e2e_test.go's per-round growth table; the other end is **don't
+// release early** - the catch block and the caller's names still need to be read, releasing early
+// equals dismantling memory still in use.
+// The tests below cover the second end.
 
 package lower_test
 
@@ -15,9 +18,11 @@ import (
 	"neflang.org/nf/internal/ir"
 )
 
-// padBefore 统计"紧贴在第一个匹配 predicate 的指令之前"那一段退出清理代码的笔数：
-// 从该处往回走，只认"nef.destroy ＋ 紧跟的抹零"成对出现，遇到其他指令即停。
-// 只统计紧邻那一段，是为了不把同一函数其他位置的清理（读字段前的判空也有一段）计入。
+// padBefore counts the number of exit cleanup code entries "immediately before the first
+// instruction matching the predicate": walking back from that point, only recognizing "nef.destroy
+// + immediately following zero-clear" as pairs, stopping when encountering other instructions.
+// Only counting the immediately adjacent segment is to avoid including cleanup at other positions
+// in the same function (the null check before reading a field also has a segment).
 func padBefore(fn *ir.Func, predicate func(in ir.Inst) bool) int {
 	at := -1
 	for i, in := range fn.Body {
@@ -65,8 +70,9 @@ func isRet(in ir.Inst) bool {
 
 const releaseName = "nef.release_top"
 
-// TestThrowPadStopsAtTryBody 验证抛出只释放到"接住它的 try 体"这一层：
-// try 体外面的 `keep` 接住块接着要读，一笔都不许释放。
+// TestThrowPadStopsAtTryBody: verifies that a throw only releases up to the "try body that
+// catches it" level: the `keep` outside the try body is still to be read by the catch block, not a
+// single entry may be released.
 func TestThrowPadStopsAtTryBody(t *testing.T) {
 	p := progOf(t, `
 method f():int {
@@ -95,12 +101,13 @@ method f():int {
 console.print(f())
 `)
 	if want := "120 里头抛 3\n3\n"; got != want || code != 0 {
-		t.Fatalf("接住块读不到 try 外面那一个了：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("the catch block cannot read the one outside the try anymore:\n got %q code %d\nwant %q", got, code, want)
 	}
-	// 中间码一侧：抛出之前只应释放一笔（inner），把整帧都释放的话就是两笔
+	// Intermediate code side: before the throw, only one entry should be released (inner); releasing
+	// the whole frame would be two entries
 	fn := findFn(p, "f")
 	if n := padBefore(fn, isThrow); n != 1 {
-		t.Fatalf("throw 之前的退出清理代码该只还 try 体那一层（一笔），实际 %d 笔", n)
+		t.Fatalf("the exit cleanup code before throw should only return the try body level (one entry), actually %d entries", n)
 	}
 }
 

@@ -1,10 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// rename.go 是"重命名"那一条：把光标处那一个名字写过的每一处一起换成新名字。
-// 找哪几处与"找引用"走同一份收集（references.go），这一份只做三件事：拦改不了的情形、
-// 把每一处排成编辑器认的改动、改完先在内存里编译一遍，编译不过就不返回改动。
-//
-// en: rename.go is the rename request: every place the name under the cursor is written changes
+// rename.go is the rename request: every place the name under the cursor is written changes
 // to the new name together. Which places count comes from the same collection as find-references
 // (references.go); this file does three things: refuse what cannot be renamed, lay each site out
 // as an edit the editor understands, and compile the result in memory first - nothing is handed
@@ -22,10 +18,7 @@ import (
 	"neflang.org/nf/internal/pkgload"
 )
 
-// PrepareRename 回答"这个名字能不能改"：能改就返回光标处那一个名字的范围，编辑器拿它做
-// 改名的输入框；不能改（标准库、内建、认不出来）返回 nil。
-//
-// en: PrepareRename answers whether this name can be renamed: if it can, the range of the name
+// PrepareRename answers whether this name can be renamed: if it can, the range of the name
 // under the cursor is returned for the editor's input box; if it cannot (standard library,
 // built-in, unrecognised), nil.
 func PrepareRename(path, text string, at Position) *Range {
@@ -51,11 +44,7 @@ func PrepareRename(path, text string, at Position) *Range {
 	}
 }
 
-// Rename 把光标处那一个名字改成 newName。返回不了改动时第二个返回值是一句说明原因的话：
-// 名字不合法、写在只读的包容器里、或者改完编译不过。程序本来就编译不过时不做改后校验
-// （没有干净的基准可比），只拦前两种。
-//
-// en: Rename changes the name under the cursor to newName. When no edit can be handed over the
+// Rename changes the name under the cursor to newName. When no edit can be handed over the
 // second return value says why: an invalid name, one written in a read-only package container,
 // or a result that does not compile. A program that already does not compile gets no after-check
 // (there is no clean baseline to compare against); only the first two refusals apply.
@@ -72,11 +61,11 @@ func Rename(path, text string, at Position, newName string) (*WorkspaceEdit, str
 	}
 	sites := collectSites(prog, facts, path, text, sym, true)
 	if len(sites) == 0 {
-		return nil, "这个名字没有写在源码里的声明，改不了"
+		return nil, "this name has no declaration in source and cannot be renamed"
 	}
 	for _, site := range sites {
 		if strings.Contains(site.file, ".nfpack/") {
-			return nil, "这个名字写在包容器里，容器是只读的：把包换成源文件目录那种再改"
+			return nil, "this name is written in a package container, which is read-only: replace the package with a source directory and rename again"
 		}
 	}
 

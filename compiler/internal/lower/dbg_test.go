@@ -1,7 +1,8 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// dbg_test.go 钉调试器第一个位置：debug 构建里每一条语句前多一条检查点，带着它的文件与行列；
-// 不开这个开关，中间码与今天一字不差（那 507 条测试走的都是不开的那条路）。
+// dbg_test.go pins the debugger's first position: in a debug build, each statement gets an extra
+// checkpoint before it, carrying its file and line/column; without this switch, the intermediate
+// code is byte-for-byte identical to today (all 507 tests take the non-debug path).
 package lower_test
 
 import (
@@ -18,33 +19,34 @@ import (
 	"neflang.org/nf/internal/parser"
 )
 
-// dbgSrc 里三条语句：函数体两条（第 2、3 行）、顶层一条（第 6 行）。
+// dbgSrc has three statements: two in the function body (lines 2, 3), one at top level (line 6).
 const dbgSrc = "method twice(n: int): int {\n    let m: int = n * 2\n    return m\n}\n\nconsole.print(twice(3))\n"
 
 func front(t *testing.T, src string, debug bool) *ir.Prog {
 	t.Helper()
 	toks, err := lexer.Lex(src)
 	if err != nil {
-		t.Fatalf("词法：%v", err)
+		t.Fatalf("lex: %v", err)
 	}
 	f, err := parser.Parse("t.nf", toks)
 	if err != nil {
-		t.Fatalf("语法：%v", err)
+		t.Fatalf("parse: %v", err)
 	}
 	prog := &check.Program{Files: []*ast.File{f}, Entry: "t.nf", Debug: debug}
 	errs, facts := check.RunWithFacts(prog, true)
 	if len(errs) > 0 {
-		t.Fatalf("前端：%v", errs)
+		t.Fatalf("frontend: %v", errs)
 	}
 	p, err := lower.Run(prog, facts)
 	if err != nil {
-		t.Fatalf("降级：%v", err)
+		t.Fatalf("lower: %v", err)
 	}
 	return p
 }
 
-// marks 收集全部检查点，形状是 "文件:行:列"，顺带把编号查一遍：宿主那一侧拿它当索引，
-// 一个号对两处就等于断点会停错地方。
+// marks collects all checkpoints, shaped as "file:line:col", and checks the numbering along the
+// way: the host side uses it as an index, and one number matching two places means the breakpoint
+// would stop in the wrong place.
 func marks(t *testing.T, p *ir.Prog) []string {
 	t.Helper()
 	var out []string
@@ -56,7 +58,7 @@ func marks(t *testing.T, p *ir.Prog) []string {
 				continue
 			}
 			if seen[d.ID] {
-				t.Fatalf("检查点编号 %d 用了两回", d.ID)
+				t.Fatalf("checkpoint number %d used twice", d.ID)
 			}
 			seen[d.ID] = true
 			out = append(out, fmt.Sprintf("%s:%d:%d", d.File, d.Line, d.Col))
@@ -68,16 +70,18 @@ func marks(t *testing.T, p *ir.Prog) []string {
 
 func TestDebugBuildMarksEveryStatement(t *testing.T) {
 	if got := marks(t, front(t, dbgSrc, false)); len(got) != 0 {
-		t.Fatalf("没开 debug 也插了检查点：%v", got)
+		t.Fatalf("checkpoints inserted without debug: %v", got)
 	}
 
 	want := []string{"t.nf:2:5", "t.nf:3:5", "t.nf:6:9"}
-	// 第 6 行那一条不是从第 1 列起，是第 9 列：表达式语句的位置跟着那一个调用记号，
-	// parser 把 Call.Pos 定在成员名那个位置（parser.go:1117），检查器指错也指同一个位置。
-	// 调试器的箭头与报错落在同一个位置，比硬掰到行首要好。
+	// The one on line 6 does not start at column 1, but at column 9: the position of an
+	// expression statement follows that call token; the parser sets Call.Pos at the member name
+	// position (parser.go:1117), and the checker pointing wrong also points to the same position.
+	// The debugger's arrow and the error landing on the same position is better than forcing it to
+	// the line start.
 	have := marks(t, front(t, dbgSrc, true))
 	if strings.Join(have, " ") != strings.Join(want, " ") {
-		t.Fatalf("检查点不对\n想要：%v\n得到：%v", want, have)
+		t.Fatalf("checkpoints wrong\nwant: %v\ngot: %v", want, have)
 	}
 }
 

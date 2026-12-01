@@ -18,30 +18,16 @@ package ast
 
 import "fmt"
 
-// 这一份文件只管一件事：交出一份语法树的独立副本。
+// Deep-copy helpers for generic AST instantiation.
 //
-// 需要它的原因是泛型。一份 `class Box<Content>` 的方法体在 `Box<int>` 与 `Box<string>` 里要得到
-// 两种类型结论，而检查器那些结论是按语法节点存的——同一个节点用两遍，第二份实例读到的就是
-// 第一份的类型。复制一份之后节点是新的，两份结论天然分开，读侧不必改成双键。
-//
-// 副本上的位置一律与原文相同：报错、打印与跳转都要指回写出来的那一行。
-//
-// en: This file does one thing: hand out independent copies of syntax trees.
-//
-// Generics are why it exists. One `class Box<Content>` method body needs two sets of type
-// conclusions in `Box<int>` and `Box<string>`, and the checker stores conclusions per syntax
-// node - reuse one node and the second instance reads the first one's types. A copy brings fresh
-// nodes, so the conclusions separate on their own and the readers need no second key dimension.
-//
-// Every copy keeps the original positions: errors, printing and jumping all point back at the
-// line that was written.
+// Because the type checker indexes inferred types and resolution metadata by
+// AST node pointer, each generic instantiation (e.g., `Box<int>` vs. `Box<string>`)
+// requires distinct AST nodes so per-instantiation type information remains
+// isolated. Cloned nodes preserve original source positions for diagnostics
+// and editor navigation.
 
-// CloneFunc 交出一份函数的副本：参数、返回类型与整条语句流都是新节点，名字与位置照旧。
-// 类型参数表原样带过去（`TypeParam` 是值不变的记号，检查那一步按名字查对照表）。
-//
-// en: CloneFunc copies a function: parameters, return type and the whole statement list become
-// new nodes while names and positions stay. The type parameter table travels as written
-// (TypeParam is an inert mark; the checker looks its names up in the mapping).
+// CloneFunc returns a deep copy of f with fresh parameter, return-type, and
+// body statement nodes while preserving identifiers and source positions.
 func CloneFunc(f *Func) *Func {
 	if f == nil {
 		return nil
@@ -70,12 +56,9 @@ func CloneFunc(f *Func) *Func {
 	return out
 }
 
-// CloneObject 交出一份 `struct`／`class` 声明的副本：字段与方法的节点都是新的，
-// `base` 那一个名字照旧指过去（接口不是泛型的那四类，没有按实例分开的结论）。
-//
-// en: CloneObject copies a struct or class declaration: fields and methods get fresh nodes,
-// while the base name still points where it did (interfaces are not one of the four forms that
-// take type parameters, so nothing about them splits per instance).
+// CloneObject returns a deep copy of a struct or class declaration with fresh
+// field and method AST nodes. The Base expression is shared because interfaces
+// are non-generic.
 func CloneObject(o *Object) *Object {
 	if o == nil {
 		return nil
@@ -103,10 +86,7 @@ func CloneObject(o *Object) *Object {
 	return out
 }
 
-// CloneStmts 交出一份语句列表的副本；nil 原样是 nil（有的地方拿 nil 与空表区分形状）。
-//
-// en: CloneStmts copies a statement list, and nil stays nil - some shapes tell nil apart from
-// an empty list.
+// CloneStmts returns a deep copy of ss, preserving nil vs. empty slice distinction.
 func CloneStmts(ss []Stmt) []Stmt {
 	if ss == nil {
 		return nil
@@ -118,14 +98,8 @@ func CloneStmts(ss []Stmt) []Stmt {
 	return out
 }
 
-// CloneStmt 交出那一条语句的副本。每一种语句都在这里列全：漏一种是编译器的错，
-// 不是可以让用户看见的话，所以宁可当场炸在那里，也不把原文那一个节点悄悄还回去——
-// 悄悄把原节点还回去时，两份实例会共用同一份结论，错的不是报错，是生成的机器码。
-//
-// en: CloneStmt copies one statement. Every statement kind is listed here. Missing one is a
-// compiler bug rather than something the user should be shown, so it is better to stop on the
-// spot than to hand the original node back quietly - handed back quietly, two instances share
-// one set of conclusions and what comes out wrong is the machine code, not an error message.
+// CloneStmt returns a deep copy of s, panicking on any unhandled statement node
+// rather than aliasing the original AST node across generic instantiations.
 func CloneStmt(s Stmt) Stmt {
 	if s == nil {
 		return nil
@@ -185,13 +159,10 @@ func CloneStmt(s Stmt) Stmt {
 	case *Decl:
 		return cloneDecl(x)
 	}
-	panic(fmt.Sprintf("泛型复制没有接住的语句节点：%T（第 %d 行第 %d 列）", s, s.Where().Line, s.Where().Col))
+	panic(fmt.Sprintf("internal compiler error: unhandled statement node %T in AST clone (%d:%d)", s, s.Where().Line, s.Where().Col))
 }
 
-// CloneExpr 交出那一个表达式的副本；nil 原样是 nil（不带值的 `return`、没有初值的声明都靠它）。
-//
-// en: CloneExpr copies one expression, and nil stays nil - a valueless `return` and a
-// declaration without an initializer both rely on that.
+// CloneExpr returns a deep copy of e, preserving nil.
 func CloneExpr(e Expr) Expr { return cloneExpr(e) }
 
 func cloneExpr(e Expr) Expr {
@@ -240,12 +211,10 @@ func cloneExpr(e Expr) Expr {
 	case *Exit:
 		return &Exit{Pos: x.Pos, Code: cloneExpr(x.Code), Msg: cloneExpr(x.Msg)}
 	}
-	panic(fmt.Sprintf("泛型复制没有接住的表达式节点：%T（第 %d 行第 %d 列）", e, e.Where().Line, e.Where().Col))
+	panic(fmt.Sprintf("internal compiler error: unhandled expression node %T in AST clone (%d:%d)", e, e.Where().Line, e.Where().Col))
 }
 
-// CloneType 交出那一段写出来的类型的副本。
-//
-// en: CloneType copies one type annotation as written.
+// CloneType returns a deep copy of syntactic type annotation t.
 func CloneType(t Type) Type {
 	if t == nil {
 		return nil
@@ -263,7 +232,7 @@ func CloneType(t Type) Type {
 		}
 		return out
 	}
-	panic(fmt.Sprintf("泛型复制没有接住的类型节点：%T（第 %d 行第 %d 列）", t, t.Where().Line, t.Where().Col))
+	panic(fmt.Sprintf("internal compiler error: unhandled type node %T in AST clone (%d:%d)", t, t.Where().Line, t.Where().Col))
 }
 
 func cloneTypes(ts []Type) []Type {
@@ -319,8 +288,3 @@ func cloneDecl(d *Decl) *Decl {
 		NameText: d.NameText, Typ: CloneType(d.Typ), Value: cloneExpr(d.Value),
 	}
 }
-
-// 两处 panic 的话直接用 `%T`：炸的时候要说得出是哪一种节点没接住，类型名就是最准的那一句。
-//
-// en: The two panic messages use `%T` outright: when stopping, the message has to say which node
-// kind went unhandled, and the type name is the truest thing to say.

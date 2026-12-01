@@ -9,12 +9,15 @@ import (
 	"testing"
 )
 
-// fileops_e2e_test.go 覆盖七条文件相关成员：
-// 属性三条（大小／修改时间／只读）、目录两条（名字／全路径）、分块两条（读一段／覆盖一段）。
-// 错误码划分：属性拿不到是 10045，目录类是 10043；分块读取的位置按字节计、结尾不拆分码点。
+// fileops_e2e_test.go covers seven file-related members:
+// three attributes (size/modified time/readonly), two directory (name/full path), two chunked
+// (read a segment/overwrite a segment).
+// Error code division: cannot get attribute is 10045, directory class is 10043; chunked read
+// positions are counted in bytes, the end does not split code points.
 
-// TestFileAttrs 三条属性一起测量：字节数、秒为单位的尺度、只读标志。
-// 修改时间不比对具体数值（随时间变化），只验证它"不晚于当前时间"。
+// TestFileAttrs: measures three attributes together: byte count, seconds-scale, readonly flag.
+// Modified time does not compare specific values (changes with time), only verifies it is "not
+// later than the current time".
 func TestFileAttrs(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "notes.md")
@@ -29,45 +32,49 @@ console.print(file.modified(p) <= time.now())
 console.print(file.is_readonly(p))
 `)
 	if got != "9\ntrue\nfalse\n" || code != 0 {
-		t.Fatalf("三条属性不对：\n got %q 码 %d\nwant %q", got, code, "9\ntrue\nfalse\n")
+		t.Fatalf("three attributes are wrong:\n got %q code %d\nwant %q", got, code, "9\ntrue\nfalse\n")
 	}
 	if err := os.Chmod(p, 0o444); err != nil {
-		t.Fatalf("改只读失败：%v", err)
+		t.Fatalf("changing to readonly failed: %v", err)
 	}
 	got, code = run(t, `console.print(file.is_readonly("`+pp+`"))`)
 	if got != "true\n" || code != 0 {
-		t.Fatalf("只读标志没认出来：got %q 码 %d", got, code)
+		t.Fatalf("readonly flag not recognized: got %q code %d", got, code)
 	}
 	if err := os.Chmod(p, 0o644); err != nil {
-		t.Fatalf("改回可写失败：%v", err)
+		t.Fatalf("changing back to writable failed: %v", err)
 	}
 }
 
-// TestFileAttrCodes 验证两个新错误码各自独立：路径不存在是 10045，目标是目录是 10043。
-// 设计取"两个号各管一件事"，不把目录类并入"读不到"那个号。
+// TestFileAttrCodes: verifies the two new error codes are each independent: path not existing is
+// 10045, target being a directory is 10043.
+// The design takes "two numbers each handle one thing", not merging directory class into the
+// "cannot read" number.
 func TestFileAttrCodes(t *testing.T) {
 	dir := t.TempDir()
 	gone := filepath.ToSlash(filepath.Join(dir, "没有这个文件.md"))
 	asDir := filepath.ToSlash(dir)
 	cases := []struct{ src, want string }{
-		{`console.print(file.size("` + gone + `"))`, "10045）：拿不到这个文件的属性"},
-		{`console.print(file.size("` + asDir + `"))`, "10043）：那是一个目录，不是一个文件"},
-		{`console.print(file.list_names("` + gone + `"))`, "10043）：打不开这个目录"},
+		{`console.print(file.size("` + gone + `"))`, "10045): cannot get this file's attributes"},
+		{`console.print(file.size("` + asDir + `"))`, "10043): that is a directory, not a file"},
+		{`console.print(file.list_names("` + gone + `"))`, "10043): cannot open this directory"},
 	}
 	for _, c := range cases {
 		got, code := run(t, c.src+"\n")
 		if code != 1 || !strings.Contains(got, c.want) {
-			t.Fatalf("%s 得到 %q 码 %d，要含 %q", c.src, got, code, c.want)
+			t.Fatalf("%s got %q code %d, want to contain %q", c.src, got, code, c.want)
 		}
 	}
 }
 
-// TestFileListNamesAndPaths 覆盖这一对成员：同一个目录，一条返回名字、一条返回全路径。
-// 点条目（`.` 与 `..`）不得出现在名单里——这个目录只放一个文件，长度就是最直接的证据。
+// TestFileListNamesAndPaths: covers this pair of members: the same directory, one returns names,
+// one returns full paths.
+// Dot entries (`.` and `..`) must not appear in the list - this directory holds only one file, and
+// the length is the most direct evidence.
 func TestFileListNamesAndPaths(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hi"), 0o644); err != nil {
-		t.Fatalf("备料失败：%v", err)
+		t.Fatalf("setup failed: %v", err)
 	}
 	d := filepath.ToSlash(dir)
 	got, code := run(t, `

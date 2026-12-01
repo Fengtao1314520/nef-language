@@ -8,18 +8,7 @@ import (
 	"testing"
 )
 
-// 实参位置与接收者位置上"当场造出来的那一块"归谁。
-//
-// 这一族写法的共同形状：一条标准库动作的参数（或接收者）本身又是一条标准库动作，
-// 里面那一条返回的是这一刻才要出来的一块，外面那一条只读它一次、不收留它。
-// 语言里没有名字接住这一块，于是每一圈遗留一块。
-//
-// 释放判据与 `noteBorrowed` 那一段同一条：只在**只读借用那一条动作自己的那一层窗口**里登记，
-// 登记给哪一层就由那一层在动作走完时归还。语句那一层的窗口不收这一族——
-// `xs.add(s.trim())` 交出去的那一块住进容器的槽位，持有者是那个位置，
-// 在语句尽头归还它就是把容器还在用的那一块拆掉。
-//
-// en: Who owns the block created on the spot in an argument or a receiver position. Every shape here
+// Who owns the block created on the spot in an argument or a receiver position. Every shape here
 // is one standard-library action whose argument (or receiver) is another standard-library action: the
 // inner one returns a block asked for at this moment, the outer one reads it once and keeps nothing,
 // and no name holds it - so each round leaves one block behind. The release rule is the one
@@ -34,7 +23,7 @@ func TestHeapSlopeArgTempFree(t *testing.T) {
 		reused bool
 		tmpl   string
 	}{
-		{"文本动作的实参位置现造一段文本", true, `
+		{"text action's argument position creates a text on the spot", true, `
 let s:string = "  甲乙丙  "
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -42,14 +31,14 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		{"接收者位置现造的一段字节（链式两步）", true, `
+		{"receiver position creates a byte sequence on the spot (two-step chain)", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
     total = total + length("甲乙".to_bytes().to_base64())
 }
 console.print(total)
 `},
-		{"拼接动作的实参位置现造一只清单", true, `
+		{"join action's argument position creates a list on the spot", true, `
 let parts:list<string> = ["甲", "乙", "丙"]
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -57,14 +46,14 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		{"字节清单动作现造的那一块", true, `
+		{"byte list action's block created on the spot", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
     total = total + length(bytes.join(["甲".to_bytes(), "乙".to_bytes()]))
 }
 console.print(total)
 `},
-		{"解析出的树交进计数那一步", true, `
+		{"parsed tree handed into the counting step", true, `
 let doc:string = "[1, 2, 3]"
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -72,7 +61,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		{"自己写的函数造出来的一块交进只读借用那一步", true, `
+		{"a block created by a user-written function handed into the read-only borrow step", true, `
 method build(n:int):list<int> {
     return [n, n]
 }

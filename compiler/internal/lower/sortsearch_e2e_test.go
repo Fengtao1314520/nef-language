@@ -8,13 +8,15 @@ import (
 	"testing"
 )
 
-// sortsearch_e2e_test.go 覆盖排序与查找相关的成员：
-// list.sort、list.index_of、string.index_of、string.starts_with、string.ends_with、dict.keys 与 dict.values，
-// 外加 math.square_root。适用范围（哪些类型能排、keys 与 values 返回什么）由 internal/check 的
-// member_range_test.go 验证，这一份只核对实际运行结果。
+// sortsearch_e2e_test.go covers sorting and searching related members:
+// list.sort, list.index_of, string.index_of, string.starts_with, string.ends_with, dict.keys and
+// dict.values, plus math.square_root. The scope (which types can be sorted, what keys and values
+// return) is verified by internal/check's member_range_test.go; this file only checks actual run
+// results.
 
-// TestListSortByKind 五种可比较类型各一次，再加一个 20 个元素、逆序排列的 list：
-// 归并排序要跑多轮，宽度超过 n 才结束，逆序输入对它代价最大。
+// TestListSortByKind: one pass for each of the five comparable types, plus a list of 20 elements
+// in reverse order: merge sort runs multiple rounds, ending only when the width exceeds n; reverse
+// input is the most costly for it.
 func TestListSortByKind(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [5, 3, 9, 1, 7]
@@ -50,8 +52,8 @@ let none:list<int> = []
 none.sort()
 console.print(none)
 `)
-	// 文本按 UTF-8 字节排：苹果 E8 打头，比 桃(E6 A1) 与 梨(E6 A8) 都大；
-	// 码点那一列同理，丙 4E19 < 乙 4E59 < 甲 7532。
+	// Text is sorted by UTF-8 bytes: 苹果 starts with E8, larger than 桃(E6 A1) and 梨(E6 A8);
+	// the code point column is the same: 丙 4E19 < 乙 4E59 < 甲 7532.
 	want := "[1, 3, 5, 7, 9]\n" +
 		"[\"桃\", \"梨\", \"苹果\", \"苹果\"]\n" +
 		"[-1.25, 0.5, 2.5, 2.5]\n" +
@@ -61,12 +63,14 @@ console.print(none)
 		"[7] 1\n" +
 		"[]\n"
 	if got != want || code != 0 {
-		t.Fatalf("五种排序不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("the five sorts are wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestListSortNonDecreasing 排完后每个位置都不大于其后位置，这是排序的核心不变量。
-// 输入含"重复值与负数"，两者都容易触发归并的边界错误。
+// TestListSortNonDecreasing: after sorting, each position is not greater than the one after it;
+// this is the core invariant of sorting.
+// The input contains "duplicate values and negative numbers"; both easily trigger merge boundary
+// errors.
 func TestListSortNonDecreasing(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [3, -1, 3, 0, -7, 12, -1, 0]

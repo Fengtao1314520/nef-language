@@ -1,9 +1,11 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// main_test.go 把命令行这一侧也固定：`nf 文件.nf` 是"内存里编译完直接执行"，
-// 它跑出来的东西必须与同一条链封成的 exe 一字不差。
+// main_test.go pins the command-line side too: `nf file.nf` is "compile in memory and run
+// directly", and its output must be byte-for-byte identical to the exe sealed from the same
+// chain.
 //
-// 这里只能真起子进程：产物收尾是 ExitProcess，在测试进程里跑会把测试一起带走。
+// These can only spawn real subprocesses: the artifact's exit is ExitProcess, and running it in
+// the test process would take the test down with it.
 package main
 
 import (
@@ -22,11 +24,12 @@ import (
 	"neflang.org/nf/internal/pkgload"
 )
 
-// stackLine 是遇到那条栈线时该看见的一行。那句话由运行期打印；
-// internal/lower 的栈测试钉的是同一句，两处各写一遍，改运行期那句话时两条测试都会失败。
-const stackLine = "出错了（10093）：调用套得太深，栈用完了\n"
+// stackLine is the line to expect when that stack line is hit. The message is printed by the
+// runtime; the stack test in internal/lower pins the same sentence, written in both places, so
+// changing the runtime message fails both tests.
+const stackLine = "error (10093): call nesting too deep, stack exhausted\n"
 
-// nfExe 现编一个 nf 出来放在临时目录，测完随临时目录一起删除。
+// nfExe builds a fresh nf into a temp directory, deleted with the temp dir after the test.
 func nfExe(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -34,24 +37,24 @@ func nfExe(t *testing.T) string {
 	cmd := exec.Command("go", "build", "-o", out, "./cmd/nf")
 	cmd.Dir = moduleDir(t)
 	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("编 nf 失败：%v\n%s", err, b)
+		t.Fatalf("building nf failed: %v\n%s", err, b)
 	}
 	return out
 }
 
-// repoRoot 是 Go 工程再往上一级：那三份示例程序都在那里的 samples/ 下面。
+// repoRoot is one level above the Go project: the three sample programs live under samples/ there.
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	return filepath.Dir(moduleDir(t))
 }
 
-// moduleDir 是 Go 工程那一层（里面有 go.mod），编 nf 要在那儿跑：
-// 测试自己的工作目录就在 cmd/nf 里，往上两级就是它。
+// moduleDir is the Go project level (where go.mod lives); building nf must run there:
+// the test's own working directory is cmd/nf, two levels up is it.
 func moduleDir(t *testing.T) string {
 	t.Helper()
 	wd, err := os.Getwd()
 	if err != nil {
-		t.Fatalf("问不出工作目录：%v", err)
+		t.Fatalf("cannot determine working directory: %v", err)
 	}
 	return filepath.Dir(filepath.Dir(wd))
 }
@@ -67,21 +70,17 @@ func runNf(t *testing.T, exe string, args ...string) (string, int) {
 	if err != nil {
 		ee, ok := err.(*exec.ExitError)
 		if !ok {
-			t.Fatalf("跑不起来 nf：%v（%s）", err, errOut.String())
+			t.Fatalf("cannot run nf: %v (%s)", err, errOut.String())
 		}
 		code = ee.ExitCode()
 	}
 	if errOut.Len() > 0 {
-		t.Logf("nf 的标准错误：%q", errOut.String())
+		t.Logf("nf stderr: %q", errOut.String())
 	}
 	return out.String(), code
 }
 
-// TestBuildAddsExeSuffix 钉住 `-o` 的那一个名字按基本名处理：没带本机后缀就补上，
-// 已经带了就不叠第二次。补出来的那一份要能直接跑：没有后缀的产物既双击打不开，
-// 别的程序按 "名字.exe" 去找也只会得到"文件不存在"。
-//
-// en: TestBuildAddsExeSuffix pins `-o` as a base name: the local suffix is appended when missing
+// TestBuildAddsExeSuffix pins `-o` as a base name: the local suffix is appended when missing
 // and never doubled. A product without one cannot be started by double-clicking, and another
 // program looking for "name.exe" only gets "file not found".
 func TestBuildAddsExeSuffix(t *testing.T) {
@@ -89,109 +88,114 @@ func TestBuildAddsExeSuffix(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "tiny.nf")
 	if err := os.WriteFile(src, []byte("console.print(1 + 2)\n"), 0o644); err != nil {
-		t.Fatalf("备料失败：%v", err)
+		t.Fatalf("setup failed: %v", err)
 	}
 	base := filepath.Join(dir, "app")
 	if _, code := runNf(t, nf, "build", src, "-o", base); code != 0 {
-		t.Fatalf("nf build -o 不带后缀的退出码是 %d", code)
+		t.Fatalf("nf build -o without suffix exit code is %d", code)
 	}
 	if _, err := os.Stat(base + ".exe"); err != nil {
-		t.Fatalf("没带后缀的名字没有补出 .exe：%v", err)
+		t.Fatalf("name without suffix did not produce .exe: %v", err)
 	}
 	if _, err := os.Stat(base); err == nil {
-		t.Fatal("补后缀的同时又留下了一份没有后缀的产物")
+		t.Fatal("appended suffix but also left a product without suffix")
 	}
 	one := filepath.Join(dir, "one.exe")
 	if _, code := runNf(t, nf, "build", src, "-o", one); code != 0 {
-		t.Fatalf("nf build -o 带后缀的退出码是 %d", code)
+		t.Fatalf("nf build -o with suffix exit code is %d", code)
 	}
 	if _, err := os.Stat(one + ".exe"); err == nil {
-		t.Fatal("名字已经带后缀，还叠了第二次")
+		t.Fatal("name already had suffix, doubled it")
 	}
 	out, err := exec.Command(one).Output()
 	if err != nil {
-		t.Fatalf("跑产物失败：%v", err)
+		t.Fatalf("running product failed: %v", err)
 	}
 	if string(out) != "3\n" {
-		t.Fatalf("产物给 %q，要 \"3\\n\"", string(out))
+		t.Fatalf("product gave %q, want \"3\\n\"", string(out))
 	}
 }
 
-// TestRunInMemoryMatchesExe 同一个程序两条路：内存里直跑与产物自己跑，输出要一样。
+// TestRunInMemoryMatchesExe same program, two paths: run in memory and run the product itself,
+// output must be identical.
 func TestRunInMemoryMatchesExe(t *testing.T) {
 	nf := nfExe(t)
 	root := repoRoot(t)
 	src := filepath.Join(root, "samples", "shopping.nf")
 	jit, code := runNf(t, nf, src)
 	if jit != "共 3 件，字符数合计: 7\n算完了\n" || code != 0 {
-		t.Fatalf("内存里直跑得到 %q 码 %d", jit, code)
+		t.Fatalf("in-memory run got %q code %d", jit, code)
 	}
 	out := filepath.Join(t.TempDir(), "shopping.exe")
 	if _, code := runNf(t, nf, "build", src, "-o", out); code != 0 {
-		t.Fatalf("nf build 的退出码是 %d", code)
+		t.Fatalf("nf build exit code is %d", code)
 	}
 	cmd := exec.Command(out)
 	b, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("跑产物失败：%v", err)
+		t.Fatalf("running product failed: %v", err)
 	}
 	if string(b) != jit {
-		t.Fatalf("产物给 %q，内存里直跑给 %q，两条路不一样", string(b), jit)
+		t.Fatalf("product gave %q, in-memory run gave %q, two paths differ", string(b), jit)
 	}
 }
 
-// TestRunPassesArgs 参数要真的进到 `args` 里，脚本名自己不算一个；
-// 一个都不给时 linecount.nf 走 exit (100, …)，那个数得原样变成进程的退出码。
+// TestRunPassesArgs arguments must really reach `args`; the script name itself is not one;
+// when none are given, linecount.nf goes through exit (100, …), and that number must become the
+// process exit code as-is.
 func TestRunPassesArgs(t *testing.T) {
 	nf := nfExe(t)
 	root := repoRoot(t)
 	src := filepath.Join(root, "samples", "linecount.nf")
-	p := filepath.Join(t.TempDir(), "喂进去.txt")
+	p := filepath.Join(t.TempDir(), "input.txt")
 	if err := os.WriteFile(p, []byte("甲\n乙丙\n"), 0o644); err != nil {
-		t.Fatalf("备料失败：%v", err)
+		t.Fatalf("setup failed: %v", err)
 	}
 	got, code := runNf(t, nf, src, p)
 	if code != 0 {
-		t.Fatalf("linecount.nf带参数跑，退出码 %d，输出 %q", code, got)
+		t.Fatalf("linecount.nf with args, exit code %d, output %q", code, got)
 	}
 	for _, w := range []string{"长 1 的行有 1 行", "长 2 的行有 1 行"} {
 		if !strings.Contains(got, w) {
-			t.Fatalf("输出 %q 里缺了 %q", got, w)
+			t.Fatalf("output %q missing %q", got, w)
 		}
 	}
 	none, code := runNf(t, nf, src)
 	if code != 100 || !strings.Contains(none, "要给我一个文件路径") {
-		t.Fatalf("不给参数时得到 %q 码 %d，要那句提醒与码 100", none, code)
+		t.Fatalf("no args got %q code %d, want the reminder and code 100", none, code)
 	}
 }
 
-// TestRunProjectByPath 钉"从工程目录外面指着里面的文件跑"这一条：`nf 某目录/main.nf` 里
-// main.nf 写着 `import ... from "./stock.nf"`，装载、检查、降级排执行顺序三处算出来的路径
-// 必须是同一个名字。若各行其道——filepath.Join 会把 "./" 抹掉，降级只在整条串的头里削
-// "./"——从工程目录外面跑就会报"后端无法识别文件 某目录/./stock.nf"，cd 进目录里跑却是好的。
-// 现在三处共用 check.ResolveImportPath 那一份规则。
+// TestRunProjectByPath pins the "point at a file inside from outside the project directory and
+// run it" rule: `nf someDir/main.nf` where main.nf writes `import ... from "./stock.nf"` - the
+// paths computed by loading, checking, and lowering-to-execution-order must all be the same name.
+// If each goes its own way - filepath.Join strips "./", lowering only trims "./" at the head of
+// the whole string - running from outside the project directory reports "the backend cannot
+// recognize the file someDir/./stock.nf", while cd-ing into the directory and running is fine.
+// Now all three share the one rule from check.ResolveImportPath.
 func TestRunProjectByPath(t *testing.T) {
 	nf := nfExe(t)
 	src := filepath.Join(repoRoot(t), "compiler", "testdata", "toplevel", "main.nf")
 	want := "3 甲乙丙 3\n"
 	jit, code := runNf(t, nf, src)
 	if jit != want || code != 0 {
-		t.Fatalf("按路径直跑这份两文件工程：%q 码 %d，要 %q", jit, code, want)
+		t.Fatalf("running this two-file project directly by path: %q code %d, want %q", jit, code, want)
 	}
 	out := filepath.Join(t.TempDir(), "toplevel.exe")
 	if _, code := runNf(t, nf, "build", src, "-o", out); code != 0 {
-		t.Fatalf("nf build 的退出码是 %d", code)
+		t.Fatalf("the exit code of nf build is %d", code)
 	}
 	b, err := exec.Command(out).Output()
 	if err != nil {
-		t.Fatalf("跑产物失败：%v", err)
+		t.Fatalf("failed to run the product: %v", err)
 	}
 	if string(b) != want {
-		t.Fatalf("产物给 %q，内存里直跑给 %q", string(b), jit)
+		t.Fatalf("the product gives %q, running directly in memory gives %q", string(b), jit)
 	}
 }
 
-// TestRunReportsBadProgram 前端没过时不执行：错误要说清是哪一条，退出码 1。
+// TestRunReportsBadProgram does not execute when the frontend does not pass: the error must say
+// clearly which one it is, exit code 1.
 func TestRunReportsBadProgram(t *testing.T) {
 	nf := nfExe(t)
 	p := filepath.Join(t.TempDir(), "坏程序.nf")
@@ -200,12 +204,13 @@ func TestRunReportsBadProgram(t *testing.T) {
 	}
 	_, code := runNf(t, nf, p)
 	if code != 1 {
-		t.Fatalf("坏程序的退出码是 %d，要 1", code)
+		t.Fatalf("the exit code of the bad program is %d, want 1", code)
 	}
 }
 
-// TestVersionRunsQuietly 固定 `nf version`：脚本里拿它探"装了没有"与"给哪个平台"，
-// 所以不读文件、不写 stderr、退出码恒 0，输出的那一行是"nf <版本号> windows-x64"。
+// TestVersionRunsQuietly pins `nf version`: scripts use it to probe "is it installed" and
+// "for which platform", so it does not read files, does not write to stderr, the exit code is
+// always 0, and the one line it prints is "nf <version> windows-x64".
 func TestVersionRunsQuietly(t *testing.T) {
 	nf := nfExe(t)
 	out, code := runNf(t, nf, "version")

@@ -20,13 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// file.go 是访问操作系统的那几个例程：把路径翻成本机写法、整个文件读进来（按文本、按字节）、等一行输入。
-//
-// 产物只依赖 kernel32，所以宽字符翻译用 MultiByteToWideChar／WideCharToMultiByte
-// 这一对——它们也在 kernel32 里；`CreateFileW` 收 UTF-16，而 nef 的文本一律 UTF-8，
-// 中间一定要翻一次。第五个及以后的实参落回本帧的 [rbp-0xE0] 往下一个位置一个位置，与 @write 同一张表。
-//
-// en: file.go holds the routines that touch the operating system: translate a path into the
+// file.go holds the routines that touch the operating system: translate a path into the
 // local spelling, read a whole file (as text, as bytes), and wait for one line of input. The
 // product depends only on kernel32, so wide-character translation uses the
 // MultiByteToWideChar/WideCharToMultiByte pair - also in kernel32; `CreateFileW` takes UTF-16
@@ -37,19 +31,17 @@ package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// 系统调用要的那些常量与标志，一律写死在指令里。
-//
-// en: The constants and flags the system calls need, all written directly into the
+// The constants and flags the system calls need, all written directly into the
 // instructions.
 const (
 	cpUTF8        = 65001
 	genericRead   = int64(0x80000000)
-	shareAll      = 7 // 读、写、删都允许共享：读取文件时不应锁定其他使用者
+	shareAll      = 7 // read, write, and delete all allow sharing: reading a file should not lock out other users
 	openExisting  = 3
 	attrNormal    = 0x80
 	stdInHandle   = -10
 	invalidHandle = -1
-	wideCap       = 4096 // 缓冲装得下 4096 个宽字符
+	wideCap       = 4096 // the buffer holds 4096 wide characters
 	lineCap       = 65536
 
 	codeNoFile  = 10041
@@ -57,11 +49,7 @@ const (
 	codeBadPath = 10051
 )
 
-// 文本与文件这一支的静态缓冲：只剩标准输入那一个句柄。路径、宽字符与行缓冲那四块
-// 现在在每一条线程自己的状态块里（stateCells 那张清单），行缓冲前面留了 16 字节的占位头，
-// 好让 @read_line 收完整行之后直接叫 @str_sub 造对象，不必再写一遍复制。
-//
-// en: The static data of the text-and-file branch: only the standard-input handle is left. The
+// The static data of the text-and-file branch: only the standard-input handle is left. The
 // four buffers - path, wide characters and the two line buffers - now sit in each thread's own
 // state block (see stateCells). The line buffer is fronted by a placeholder 16-byte header so
 // that @read_line, once a line is complete, can call @str_sub to build the object directly
@@ -70,10 +58,7 @@ func fileData(put func(name string, bs []byte)) {
 	put("hstdin", make([]byte, 8))
 }
 
-// @to_wide(rcx=文本对象, rdx=目标缓冲)：UTF-8 翻成宽字符，末尾补一个 0，
-// 返回 rax=几个宽字符；0 表示翻不成或者装不下。
-//
-// en: @to_wide (rcx = text object, rdx = target buffer): converts UTF-8 into wide characters,
+// @to_wide (rcx = text object, rdx = target buffer): converts UTF-8 into wide characters,
 // appends a zero, and returns rax = how many wide characters; 0 means it could not be converted
 // or did not fit.
 func toWide(b *rt) {
@@ -83,7 +68,7 @@ func toWide(b *rt) {
 	a := b.a
 	b.prologue()
 	b.put(xDst, x64.RDX)
-	a.MovLoad(x64.R9, x64.RCX, 0) // 字节数
+	a.MovLoad(x64.R9, x64.RCX, 0) // byte count
 	a.LeaMem(x64.R8, x64.RCX, strHead)
 	a.MovImm(x64.RCX, cpUTF8)
 	a.Xor(x64.RDX, x64.RDX)
@@ -92,7 +77,7 @@ func toWide(b *rt) {
 	a.MovImm(x64.RAX, wideCap)
 	a.MovStore(x64.RBP, arg6, x64.RAX)
 	b.impCall("MultiByteToWideChar")
-	// 末尾那个 0：宽字符两个字节，一个一个写，避免越过缓冲上界
+	// The trailing 0: a wide character is two bytes, written one at a time to avoid crossing the buffer bound
 	b.get(x64.RDI, xDst)
 	a.ShlImm(x64.RAX, 1)
 	a.Add(x64.RDI, x64.RAX)
@@ -102,11 +87,7 @@ func toWide(b *rt) {
 	b.epilogue()
 }
 
-// @count_runes(rcx=字节地址, rdx=几个字节)：返回 rax=几个码点。
-//
-// 只有一个规则：不是续字节（`(b & 0xC0) != 0x80`）的就是一个码点的开头。
-//
-// en: @count_runes (rcx = byte address, rdx = byte count): returns rax = how many code points.
+// @count_runes (rcx = byte address, rdx = byte count): returns rax = how many code points.
 // One rule only: anything that is not a continuation byte (`(b & 0xC0) != 0x80`) starts a code
 // point.
 func countRunes(b *rt) {

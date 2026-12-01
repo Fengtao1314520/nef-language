@@ -12,20 +12,24 @@ import (
 	"neflang.org/nf/internal/rtfloat"
 )
 
-// 这一组测试是 `@put_float` 的验收测试：参考实现先要跟 strconv 逐位一致，
-// 还要自证"最短"——少一位就必须抄不回来。机器码那一版翻译完成后拿同样的标准再跑一遍。
+// This group of tests is the acceptance test for `@put_float`: the reference implementation
+// must first match strconv bit-for-bit, and it must also prove "shortest" - one fewer digit
+// and it cannot be copied back. After the machine-code version is translated, run it again with
+// the same standard.
 
-// mustParse 把打印出来的字符串读回 double：抄不回来就是测试自己写错了形状。
+// mustParse reads the printed string back into a double: if it cannot be copied back, the test
+// itself wrote the shape wrong.
 func mustParse(t *testing.T, s string) float64 {
 	t.Helper()
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		t.Fatalf("%q 读不回来：%v", s, err)
+		t.Fatalf("%q cannot be read back: %v", s, err)
 	}
 	return v
 }
 
-// digitsOf 挑出有效数字串：比的是数字，不比写法（`1e21` 与 `1000000000000000000000.0` 是一个数）。
+// digitsOf picks out the significant-digit string: what is compared is the number, not the
+// notation (`1e21` and `1000000000000000000000.0` are the same number).
 func digitsOf(s string) string {
 	s = strings.TrimPrefix(s, "-")
 	if i := strings.IndexAny(s, "eE"); i >= 0 {
@@ -40,14 +44,16 @@ func digitsOf(s string) string {
 	return s
 }
 
-// v01/v02 必须是**变量**：写成 0.1 + 0.2 那个字面式，Go 会在编译期把常量折成 0.3，
-// 测的就不是运行时那一次加法了。打印规则要求的正是运行时的形状。
+// v01/v02 must be **variables**: written as the literal expression 0.1 + 0.2, Go would fold the
+// constants into 0.3 at compile time, and what is tested is no longer that one addition at
+// runtime. The printing rule demands exactly the runtime shape.
 var (
 	v01 = 0.1
 	v02 = 0.2
 )
 
-// 打印规则规定的几个形状：3.0 要带小数点、0.1+0.2 不许隐藏误差。
+// A few shapes prescribed by the printing rule: 3.0 must carry a decimal point, 0.1+0.2 must
+// not hide the error.
 func TestSpecifiedShapes(t *testing.T) {
 	cases := []struct {
 		v    float64

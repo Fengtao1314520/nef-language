@@ -1,9 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// narrow_e2e_test.go 实际跑一遍 `if (o is C)` 那一支里的字段读取：窄化之后
-// `o.field` 直接落到 C 的字段偏移上，不必再写 `as C`；`&&` 右半边同样生效。
-//
-// en: narrow_e2e_test.go runs field reads inside `if (o is C)`: after narrowing, o.field lands
+// narrow_e2e_test.go runs field reads inside `if (o is C)`: after narrowing, o.field lands
 // directly on C's field offset with no second `as C`, and the right half of && behaves the same.
 
 package lower_test
@@ -39,11 +36,12 @@ if (b is Pair) {
 `)
 	want := "9 甲\nmany\n7\n"
 	if got != want || code != 0 {
-		t.Fatalf("窄化之后读字段不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("reading fields after narrowing is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestIsNarrowingBranchReturns 覆盖分支里直接 return：窄化只在那一支里，返回值照常算出来。
+// TestIsNarrowingBranchReturns: covers a direct return in a branch: narrowing only exists in that
+// branch, the return value is computed as usual.
 func TestIsNarrowingBranchReturns(t *testing.T) {
 	got, code := run(t, `
 class Cat {
@@ -62,6 +60,6 @@ console.print(lives_of(5 as object))
 `)
 	want := "7\n0\n"
 	if got != want || code != 0 {
-		t.Fatalf("分支里 return 不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("return in a branch is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }

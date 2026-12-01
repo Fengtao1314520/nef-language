@@ -7,17 +7,19 @@ import (
 	"testing"
 )
 
-// TestOverwrittenNameFreesTheOldBlock 验证"覆盖一个名字就析构它换下的旧值"（容器位置的规则应用到名字一侧）。
+// TestOverwrittenNameFreesTheOldBlock: verifies "overwriting a name dismantles the old value it
+// replaced" (the container position rule applied to the name side).
 //
-// 度量的是每多一圈多要几个字节（不用绝对值的原因见 heapSlope 处的说明）。这四行都应是 0；
-// 修复前在同一台机器上的实测：struct 每轮 48、class 16、list 88（两万圈分别 960,160／320,152／1,760,232），
-// dict 那条没有单独量过，与 list 遵循同一条规则。
+// What is measured is how many more bytes each additional round needs (the reason for not using
+// absolute values is explained at heapSlope). All four lines should be 0; pre-fix measurements on
+// the same machine: struct 48 per round, class 16, list 88 (20,000 rounds: 960,160/320,152/
+// 1,760,232 respectively); the dict one was not measured separately, follows the same rule as list.
 func TestOverwrittenNameFreesTheOldBlock(t *testing.T) {
 	cases := []struct {
 		name string
 		tmpl string
 	}{
-		{"struct 名字被覆盖", `struct Row {
+		{"struct name overwritten", `struct Row {
     a:int
     b:float
 }
@@ -27,7 +29,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(r.a)
 `},
-		{"class 名字被覆盖", `class C {
+		{"class name overwritten", `class C {
     n:int
 }
 let c:C = new C()
@@ -36,13 +38,13 @@ for (i:int from 0 until @N@) {
 }
 console.print(c.n)
 `},
-		{"list 名字被覆盖", `let xs:list<int> = []
+		{"list name overwritten", `let xs:list<int> = []
 for (i:int from 0 until @N@) {
     xs = [1, 2]
 }
 console.print(length(xs))
 `},
-		{"dict 名字被覆盖", `let d:dict<string, int> = {}
+		{"dict name overwritten", `let d:dict<string, int> = {}
 for (i:int from 0 until @N@) {
     d = {"甲": i}
 }
@@ -54,18 +56,23 @@ console.print(d["甲"])
 		a := heapAt(t, strings.ReplaceAll(tc.tmpl, "@N@", "200"))
 		b := heapAt(t, strings.ReplaceAll(tc.tmpl, "@N@", "5000"))
 		if slope := float64(b-a) / float64(many-few); slope >= 4 {
-			t.Errorf("%s：每圈还留 %g 字节，覆盖的时候没把换下来的那一份拆掉（两万圈量到过 48～88）", tc.name, slope)
+			t.Errorf("%s: each round still leaves %g bytes, the replaced copy was not dismantled when overwriting (20,000 rounds measured 48-88)", tc.name, slope)
 		}
 	}
 }
 
-// TestStaticLiteralNameIsAHolder 验证：初值是程序里写死的那段文本（`let s:string = "甲"`）的名字
-// 也算持有者。能析构的是换下来的那一份，第一次换下的正是那段字面量——它的占位头全为 0，
-// `@free` 能识别它不在堆上，释放它是空操作，所以登记它不会误析构别人持有的内存。
+// TestStaticLiteralNameIsAHolder: verifies: a name whose initial value is a text segment hardcoded
+// in the program (`let s:string = "甲"`) also counts as a holder. What can be dismantled is the
+// replaced copy; the first replacement is exactly that literal - its placeholder header is all
+// zeros, `@free` can recognize it is not on the heap, releasing it is a no-op, so registering it
+// will not mistakenly dismantle memory held by others.
 //
-// 三段各检查一件事：读出的值仍是最新一份；覆盖只发生在 `if` 里的那条路径也不报错（编译器无法
-// 静态确定该位置此刻装的是哪一份）；每轮赋新文本不再留块（此前每轮 32，两万圈 640,136）。
-// 量堆的两步放在实际运行之后：heapAt 会设 NEF_HEAP，之后的 run() 输出会多一行 `heap …`。
+// Three segments each check one thing: the read value is still the latest copy; overwriting only
+// happening in the `if` path does not error either (the compiler cannot statically determine which
+// copy is in that position at this moment); assigning new text each round no longer leaves blocks
+// (previously 32 per round, 20,000 rounds 640,136).
+// The two heap-measuring steps are placed after the actual run: heapAt sets NEF_HEAP, subsequent
+// run() output will have an extra `heap ...` line.
 func TestStaticLiteralNameIsAHolder(t *testing.T) {
 	const tmpl = `let s:string = "甲"
 for (i:int from 0 until @N@) {
@@ -75,9 +82,11 @@ console.print(length(s))
 `
 	got, code := run(t, strings.ReplaceAll(tmpl, "@N@", "20"))
 	if got != "2\n" || code != 0 {
-		t.Fatalf("覆盖之后的长度不对：\n got %q 码 %d\nwant \"2\\n\"（长度数的是码点）", got, code)
+		t.Fatalf("length after overwriting is wrong:\n got %q code %d\nwant \"2\\n\" (length counts code points)", got, code)
 	}
-	// 那段字面量无法析构、堆上那块要在圈尾释放：两条路径在同一段代码里各跑一千多圈，数值必须正确且不得报错
+	// That literal cannot be dismantled, the block on the heap must be released at the end of the
+	// round: both paths run over a thousand rounds each in the same code, values must be correct
+	// and must not error
 	kept, keptCode := run(t, `
 for (i:int from 0 until 2000) {
     let s:string = "甲"

@@ -1,7 +1,8 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// dbg_test.go 钉发射这一侧的两件事：debug 构建里每一条检查点换成机器码并记下它落在哪一个位置，
-// 不开 debug 时数据段与代码都不该多出一个字节（那 507 条测试量的就是今天这份形状）。
+// dbg_test.go pins two things on the emit side: in a debug build, every checkpoint is turned
+// into machine code and its position is recorded; without debug, neither the data segment nor the
+// code should grow by a single byte (the 507 tests measure today's shape).
 package codegen_test
 
 import (
@@ -22,20 +23,20 @@ func front(t *testing.T, debug bool) *ir.Prog {
 	t.Helper()
 	toks, err := lexer.Lex(src)
 	if err != nil {
-		t.Fatalf("词法：%v", err)
+		t.Fatalf("lex: %v", err)
 	}
 	f, err := parser.Parse("t.nf", toks)
 	if err != nil {
-		t.Fatalf("语法：%v", err)
+		t.Fatalf("parse: %v", err)
 	}
 	prog := &check.Program{Files: []*ast.File{f}, Entry: "t.nf", Debug: debug}
 	errs, facts := check.RunWithFacts(prog, true)
 	if len(errs) > 0 {
-		t.Fatalf("前端：%v", errs)
+		t.Fatalf("frontend: %v", errs)
 	}
 	p, err := lower.Run(prog, facts)
 	if err != nil {
-		t.Fatalf("降级：%v", err)
+		t.Fatalf("lower: %v", err)
 	}
 	return p
 }
@@ -46,7 +47,7 @@ func emit(t *testing.T, p *ir.Prog) (*codegen.Linker, *codegen.DataLayout, int) 
 	d := codegen.BuildData(p)
 	entry, err := codegen.Emit(p, l, d)
 	if err != nil {
-		t.Fatalf("发射：%v\n%s", err, ir.Dump(p))
+		t.Fatalf("emit: %v\n%s", err, ir.Dump(p))
 	}
 	return l, d, entry
 }
@@ -54,30 +55,31 @@ func emit(t *testing.T, p *ir.Prog) (*codegen.Linker, *codegen.DataLayout, int) 
 func TestDebugSitesAreRecorded(t *testing.T) {
 	plain, plainData, _ := emit(t, front(t, false))
 	if got := plain.Sites(); len(got) != 0 {
-		t.Fatalf("不开 debug 也记了检查点：%+v", got)
+		t.Fatalf("checkpoints recorded without debug: %+v", got)
 	}
 
 	l, d, _ := emit(t, front(t, true))
 	got := l.Sites()
 	if len(got) != 3 {
-		t.Fatalf("该有三条检查点（函数体两条、顶层一条），得到 %d 条：%+v", len(got), got)
+		t.Fatalf("should have three checkpoints (two in the function body, one at top level), got %d: %+v", len(got), got)
 	}
 	for _, s := range got {
 		if s.File != "t.nf" {
-			t.Errorf("文件记错：%+v", s)
+			t.Errorf("file recorded wrong: %+v", s)
 		}
 		if s.ID == 0 || s.Offset < 0 {
-			t.Errorf("检查点没带上号或偏移：%+v", s)
+			t.Errorf("checkpoint missing id or offset: %+v", s)
 		}
 	}
-	// 行号集合：第 2、3 行在 twice 那个位置里，第 6 行在顶层那个位置里。
+	// Line number set: lines 2 and 3 are in the twice position, line 6 is in the top-level
+	// position.
 	seen := map[int]bool{}
 	for _, s := range got {
 		seen[s.Line] = true
 	}
 	for _, line := range []int{2, 3, 6} {
 		if !seen[line] {
-			t.Errorf("第 %d 行没有检查点：%+v", line, got)
+			t.Errorf("line %d has no checkpoint: %+v", line, got)
 		}
 	}
 	// 数据段只多那个位置宿主指针，一个位置 8 字节；不开 debug 时一个位置也不多。

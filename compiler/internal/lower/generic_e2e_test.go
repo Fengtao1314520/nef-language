@@ -16,16 +16,7 @@ import (
 	"neflang.org/nf/internal/parser"
 )
 
-// 泛型前两层的端到端：实例的形状、两只实例各一份字段表、方法体各生成一份、归还、
-// 实例套实例、实例进容器、装箱与拆回来。
-//
-// 第一层只做数据形状：`class Box<Content>` 配上 `int` 之后，字段读写、打印与析构都按那一只
-// 实例自己的字段表走。第二层把方法体按实例各生成一份：一份 `class Stack<Item>` 用 `int` 与
-// `float` 就是两个 IR 函数，各自的参数种类按那一只实例摊好的签名发。
-// 生成的是声明的那一份副本（internal/ast/clone.go），不是原文：
-// 检查器那六张按语法节点存档的表要是拿到同一个节点，后一份实例读到的是前一份的类型结论。
-//
-// en: The end-to-end checks for the first two layers of generics: an instance's shape, two
+// The end-to-end checks for the first two layers of generics: an instance's shape, two
 // instances keeping separate field tables, one method body per instance, releasing, instances
 // nested in instances, instances inside containers, boxing and unboxing.
 //
@@ -42,38 +33,32 @@ const boxHead = `class Box<Content> {
 
 `
 
-// dumpIR 把一份源码走完前端与降级两步，返回中间码的文本：泛型那几条要钉的是
-// "两份实参就是两个函数名"，这一处看名字比看运行结果更直接。
-//
-// en: dumpIR runs one source through the front end and lowering and hands back the intermediate
+// dumpIR runs one source through the front end and lowering and hands back the intermediate
 // code as text: several generics checks are about "two argument lists mean two function
 // names", where reading names is more direct than reading output.
 func dumpIR(t *testing.T, src string) string {
 	t.Helper()
 	toks, err := lexer.Lex(src)
 	if err != nil {
-		t.Fatalf("词法：%v", err)
+		t.Fatalf("lex: %v", err)
 	}
 	f, err := parser.Parse("t.nf", toks)
 	if err != nil {
-		t.Fatalf("语法：%v", err)
+		t.Fatalf("parse: %v", err)
 	}
 	prog := &check.Program{Files: []*ast.File{f}, Entry: "t.nf"}
 	errs, facts := check.RunWithFacts(prog, true)
 	if len(errs) > 0 {
-		t.Fatalf("前端：%v", errs)
+		t.Fatalf("frontend: %v", errs)
 	}
 	p, err := lower.Run(prog, facts)
 	if err != nil {
-		t.Fatalf("降级：%v", err)
+		t.Fatalf("lower: %v", err)
 	}
 	return ir.Dump(p)
 }
 
-// TestGenericInstanceShapeEndToEnd 钉住一只实例从造出来到打印的整条路。
-// 打印的是给人看的那一串（`Box<int> { v: 3 }`），字段读的是实例那份字段表。
-//
-// en: TestGenericInstanceShapeEndToEnd pins the whole path of one instance, from allocation to
+// TestGenericInstanceShapeEndToEnd pins the whole path of one instance, from allocation to
 // printing. What prints is the reader-facing string (`Box<int> { v: 3 }`); what fields read is
 // the instance's own field table.
 func TestGenericInstanceShapeEndToEnd(t *testing.T) {

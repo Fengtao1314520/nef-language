@@ -1,7 +1,9 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// server_test.go 把这一层当作两端都测：把一串报文喂进去，把返回来的一串报文拆开看。
-// 编辑器那一侧（VS Code）测不到，所以能在这里固定的都钉在这里。
+// server_test.go tests this layer from both ends: feed in a stream of messages, then take apart
+// the returned stream of messages and look.
+// The editor side (VS Code) cannot be tested, so everything that can be pinned here is pinned
+// here.
 package ls
 
 import (
@@ -13,7 +15,7 @@ import (
 	"testing"
 )
 
-// frame 拼出一条报文，与协议里那一侧一模一样的分帧。
+// frame assembles one message, with the exact same framing as the protocol side.
 func frame(body string) string {
 	return "Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
 }
@@ -28,7 +30,8 @@ type got struct {
 	} `json:"error"`
 }
 
-// exchange 跑一趟服务：喂进已经分好帧的报文，读到 exit 或 EOF 为止，返回全部答复与通知。
+// exchange runs one pass of the service: feed in already-framed messages, read until exit or
+// EOF, and return all replies and notifications.
 func exchange(t *testing.T, requests ...string) []got {
 	t.Helper()
 	var in strings.Builder
@@ -37,7 +40,7 @@ func exchange(t *testing.T, requests ...string) []got {
 	}
 	var out bytes.Buffer
 	if err := Serve(strings.NewReader(in.String()), &out); err != nil {
-		t.Fatalf("服务这一趟就断了：%v", err)
+		t.Fatalf("the service broke on this pass: %v", err)
 	}
 
 	c := NewConn(bytes.NewReader(out.Bytes()), io.Discard)
@@ -48,11 +51,11 @@ func exchange(t *testing.T, requests ...string) []got {
 			break
 		}
 		if err != nil {
-			t.Fatalf("拆不开交回来的第 %d 条报文：%v", len(msgs)+1, err)
+			t.Fatalf("cannot take apart the %dth returned message: %v", len(msgs)+1, err)
 		}
 		var m got
 		if err := json.Unmarshal(body, &m); err != nil {
-			t.Fatalf("交回来的不是合法 JSON：%v\n%s", err, body)
+			t.Fatalf("what was returned is not valid JSON: %v\n%s", err, body)
 		}
 		msgs = append(msgs, m)
 	}
@@ -66,7 +69,7 @@ func find(t *testing.T, msgs []got, method string) got {
 			return m
 		}
 	}
-	t.Fatalf("%s 一条也没交回来：%+v", method, msgs)
+	t.Fatalf("%s did not return a single one: %+v", method, msgs)
 	return got{}
 }
 

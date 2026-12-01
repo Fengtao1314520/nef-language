@@ -1,11 +1,13 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// trace_test.go 钉调用链表在发码这一侧的形状：项数、项的先后、
-// 第 0 个位置那个偏移真的落在被调那一条 call 之后，以及三项文本各自是谁。
+// trace_test.go pins the shape of the call-chain table on the emit side: the number of rows,
+// the order of rows, that the offset in position 0 really lands after the callee's call, and
+// who each of the three text fields is.
 //
-// 表里一项 32 字节：第 0 个位置是返回地址在用户代码里的偏移，后三个是从表起点算起的字节差
-// （调用点位置文本、调用者的名、被调者的名）。那几个常数在 codegen 包里不导出，
-// 这一份测试按包外读者能看到的形状写死；改了布局这里要跟着改。
+// Each row in the table is 32 bytes: position 0 is the return address's offset in user code, and
+// the next three are byte offsets from the table start (call-site position text, caller's name,
+// callee's name). Those constants are not exported in the codegen package, so this test hard-codes
+// the shape as an outside reader sees it; if the layout changes, update here too.
 package codegen_test
 
 import (
@@ -23,41 +25,43 @@ import (
 )
 
 const (
-	traceRowSize   = 32 // 一项的字节数
-	traceRowCode   = 0  // 返回地址那个位置
-	traceRowPos    = 8  // 调用点位置文本那个位置
-	traceRowCaller = 16 // 调用者的名那个位置
-	traceRowCallee = 24 // 被调者的名那个位置
+	traceRowSize   = 32 // bytes per row
+	traceRowCode   = 0  // return address position
+	traceRowPos    = 8  // call-site position text position
+	traceRowCaller = 16 // caller's name position
+	traceRowCallee = 24 // callee's name position
 )
 
-// traceSrc 里有三处调用户函数：wrap 里调 twice 一次，顶层调 wrap 与 twice 各一次。
-// console.print 是内建动作，不进这张表。
+// traceSrc has three calls to user functions: wrap calls twice once, and the top level calls
+// wrap and twice once each.
+// console.print is a built-in action and does not enter this table.
 const traceSrc = "method twice(n: int): int {\n    return n * 2\n}\n\nmethod wrap(n: int): int {\n    return twice(n)\n}\n\nconsole.print(wrap(3) + twice(4))\n"
 
 func traceFront(t *testing.T, src string) *ir.Prog {
 	t.Helper()
 	toks, err := lexer.Lex(src)
 	if err != nil {
-		t.Fatalf("词法：%v", err)
+		t.Fatalf("lex: %v", err)
 	}
 	f, err := parser.Parse("t.nf", toks)
 	if err != nil {
-		t.Fatalf("语法：%v", err)
+		t.Fatalf("parse: %v", err)
 	}
 	prog := &check.Program{Files: []*ast.File{f}, Entry: "t.nf"}
 	errs, facts := check.RunWithFacts(prog, true)
 	if len(errs) > 0 {
-		t.Fatalf("前端：%v", errs)
+		t.Fatalf("frontend: %v", errs)
 	}
 	p, err := lower.Run(prog, facts)
 	if err != nil {
-		t.Fatalf("降级：%v", err)
+		t.Fatalf("lower: %v", err)
 	}
 	return p
 }
 
-// traceTextAt 读出表里第 row 项那个位置指的哪一串字：那个位置存的是从表起点算起的字节差，
-// 指过去是一个文本对象（字节数 8 ＋ 码点数 8 ＋ UTF-8 字节）。
+// traceTextAt reads which string the position in row row of the table points to: that position
+// stores a byte offset from the table start, and pointing there is a text object (8 bytes for
+// byte count + 8 bytes for code point count + UTF-8 bytes).
 func traceTextAt(d *codegen.DataLayout, row, cell int) string {
 	obj := d.TraceBase + int(int64(binary.LittleEndian.Uint64(d.User[d.TraceBase+row*traceRowSize+cell:])))
 	n := int(binary.LittleEndian.Uint64(d.User[obj:]))
@@ -68,10 +72,11 @@ func traceCodeAt(d *codegen.DataLayout, row int) int {
 	return int(int64(binary.LittleEndian.Uint64(d.User[d.TraceBase+row*traceRowSize+traceRowCode:])))
 }
 
-// TestTraceRowsCarryReturnAddresses 是这一步的主干：发码那一步按 BuildData 同一个顺序，
-// 把每一项的第 0 个位置填成那条 call 之后的第一个字节。三处检查各钉住一个错法——
-// 偏移不递增＝两边数的顺序不一样；那一条指令不是 call＝填的不是返回地址；
-// 两次调 twice 的落点不一样＝填的是别处那条 call 的位置。
+// TestTraceRowsCarryReturnAddresses is the main trunk of this step: the emit step, in the same
+// order as BuildData, fills each row's position 0 with the first byte after that call. Three
+// checks each pin one wrong way - offsets not increasing = the two sides count in different
+// orders; the instruction is not a call = what was filled is not a return address; two calls to
+// twice land differently = what was filled is a different call's position.
 func TestTraceRowsCarryReturnAddresses(t *testing.T) {
 	p := traceFront(t, traceSrc)
 	l := codegen.NewLinker()

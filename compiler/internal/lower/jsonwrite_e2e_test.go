@@ -14,16 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// jsonwrite_e2e_test.go 按真实产物验收 json 的构造与写入那一族：空树、往树上放一个位置、
-// 把程序里的一个值变成一棵树，以及这一族在检查阶段就该拒绝的几种写法。
-//
-// 四条各钉一件事：
-//   - 写进去再渲染出来，与手打的那一段 JSON 文本一字不差；
-//   - 原生容器变成树只读源，不动它的归属，套两万圈一块内存不留；
-//   - 形状用错（数组的动作打在对象上）当场抛 10114 号；
-//   - 写不进 JSON 的那几种类型（bytes、hashset、另一棵树）在编译期就说清是哪一层。
-//
-// en: jsonwrite_e2e_test.go accepts the construction and writing side of json against real
+// jsonwrite_e2e_test.go accepts the construction and writing side of json against real
 // products: empty trees, putting one position on a tree, turning a program value into a tree, and
 // the spellings the checking phase must refuse. Four things each get a nail: what goes in renders
 // byte for byte like the hand-written text; making a native container into a tree only reads it,
@@ -40,17 +31,17 @@ import (
 	"testing"
 )
 
-// TestJSONWriteRoundTrip 钉构造与写入：写进去什么就渲染出什么。
+// TestJSONWriteRoundTrip: pins construction and writing: what goes in renders out.
 func TestJSONWriteRoundTrip(t *testing.T) {
 	cases := []struct{ name, src, want string }{
-		{"对象按写的顺序出，覆盖那一个位置不变", `
+		{"object comes out in written order, overwriting that position does not change it", `
 let body:Json = json.empty_object()
 body.set("name", "nef")
 body.set("count", 2)
 body.set("name", "NEF")
 console.print(body.to_json())
 `, "{\"name\":\"NEF\",\"count\":2}\n"},
-		{"数组的三条：尾巴上放、中间插、按下标盖", `
+		{"three array operations: put at the tail, insert in the middle, overwrite by index", `
 let row:Json = json.empty_array()
 row.add(2)
 row.add(3)
@@ -58,24 +49,24 @@ row.insert_at(0, 1)
 row[1] = 9
 console.print(row.to_json())
 `, "[1,9,3]\n"},
-		{"下标赋值两条都认：文本走对象，整数走数组", `
+		{"index assignment accepts both: text goes to object, integer goes to array", `
 let body:Json = json.empty_object()
 body["a"] = [1, 2]
 console.print(body.to_json())
 `, "{\"a\":[1,2]}\n"},
-		{"摘出来那两条：remove 答真与假，remove_at 交出那一棵", `
+		{"the two take-out operations: remove answers true and false, remove_at hands out that one", `
 let body:Json = json.parse("{ \"a\": 1, \"b\": 2 }")
 console.print(body.remove("a"), body.remove("丁"))
 let row:Json = json.parse("[7, 8]")
 let last:Json = row.remove_at(0)
 console.print(last.to_int(0), row.to_json())
 `, "true false\n7 [8]\n"},
-		{"清空之后还在，长度是 0", `
+		{"still there after clearing, length is 0", `
 let body:Json = json.parse("{ \"a\": [1, 2] }")
 body.clear()
 console.print(body.to_json(), length(body))
 `, "{} 0\n"},
-		{"嵌套着写：对象里放数组，数组里放对象", `
+		{"writing nested: array inside object, object inside array", `
 let row:Json = json.empty_array()
 let one:Json = json.empty_object()
 one.set("k", true)

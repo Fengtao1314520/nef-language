@@ -1,10 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// signature_test.go 钉参数提示那一条：自己写的函数与方法、标准库的组动作、具体容器上的成员
-// 三种写法各答什么，光标在第几格，认不出被叫的是谁时答"没有提示"，
-// 以及 initialize 有没有把触发键报给编辑器。
-//
-// en: signature_test.go pins parameter help: what a declared function or method, a standard-library
+// signature_test.go pins parameter help: what a declared function or method, a standard-library
 // action and a member on a particular container each answer, which slot the cursor sits in, that an
 // unrecognised callee answers "no help", and that initialize sends the trigger characters.
 package ls
@@ -21,22 +17,23 @@ func TestSignatureHelpForOwnFunction(t *testing.T) {
 }
 console.print(twice(1))
 `
-	// 光标在 `twice(` 的左括号后面一点：`console.print(twice(1))` 里那一个实参的位置。
+	// The cursor is a bit after the left parenthesis of `twice(`: the position of that one
+	// argument in `console.print(twice(1))`.
 	help := SignatureHelpInfo("p.nf", text, Position{Line: 3, Character: 20})
 	if help == nil {
-		t.Fatal("twice( 里没有给出参数提示")
+		t.Fatal("no parameter help given in twice(")
 	}
 	if len(help.Signatures) != 1 {
-		t.Fatalf("该只有一行签名：%+v", help.Signatures)
+		t.Fatalf("there should be only one line of signature: %+v", help.Signatures)
 	}
 	if got := help.Signatures[0].Label; got != "twice(n: int): int" {
-		t.Errorf("签名那行不对：得到 %q", got)
+		t.Errorf("the signature line is wrong: got %q", got)
 	}
 	if got := help.Signatures[0].Parameters; len(got) != 1 || got[0].Label != "n: int" {
-		t.Errorf("每一格没列出来：%+v", got)
+		t.Errorf("each slot is not listed: %+v", got)
 	}
 	if help.ActiveParameter != 0 {
-		t.Errorf("光标在第一格，activeParameter 该是 0，得到 %d", help.ActiveParameter)
+		t.Errorf("the cursor is in the first slot, activeParameter should be 0, got %d", help.ActiveParameter)
 	}
 }
 
@@ -48,21 +45,21 @@ let k:int = between(1, 2)
 `
 	help := SignatureHelpInfo("p.nf", text, Position{Line: 3, Character: 23})
 	if help == nil {
-		t.Fatal("between( 里没有给出参数提示")
+		t.Fatal("no parameter help given in between(")
 	}
 	if help.ActiveParameter != 1 {
-		t.Errorf("逗号后面该指向第二格，得到 %d（签名 %+v）", help.ActiveParameter, help.Signatures[0])
+		t.Errorf("after the comma it should point to the second slot, got %d (signature %+v)", help.ActiveParameter, help.Signatures[0])
 	}
 	if got := help.Signatures[0].Parameters; len(got) != 2 || got[1].Label != "b: int" {
-		t.Errorf("两格没列出来：%+v", got)
+		t.Errorf("the two slots are not listed: %+v", got)
 	}
-	// 括号里再套一次调用：里层的逗号不算在这一条上。
+	// Nesting another call inside the parentheses: the inner comma does not count for this one.
 	inner := SignatureHelpInfo("p.nf", text, Position{Line: 3, Character: 20})
 	if inner == nil {
-		t.Fatal("光标在左括号右边一点也该有提示")
+		t.Fatal("the cursor a bit to the right of the left parenthesis should also have help")
 	}
 	if inner.ActiveParameter != 0 {
-		t.Errorf("第一个实参之前该是第 0 格，得到 %d", inner.ActiveParameter)
+		t.Errorf("before the first argument it should be slot 0, got %d", inner.ActiveParameter)
 	}
 }
 
@@ -71,13 +68,13 @@ func TestSignatureHelpForStdGroupAndContainerMember(t *testing.T) {
 `
 	help := SignatureHelpInfo("p.nf", printText, Position{Line: 0, Character: 18})
 	if help == nil {
-		t.Fatal("console.print( 里没有给出参数提示")
+		t.Fatal("no parameter help given in console.print(")
 	}
 	if !strings.HasPrefix(help.Signatures[0].Label, "console.print(") {
-		t.Errorf("组动作的签名头不对：%q", help.Signatures[0].Label)
+		t.Errorf("the signature head of the group action is wrong: %q", help.Signatures[0].Label)
 	}
 	if got := help.Signatures[0].Parameters; len(got) != 1 || !strings.HasPrefix(got[0].Label, "...") {
-		t.Errorf("变长的那种该只列一格（`...values`）：%+v", got)
+		t.Errorf("the variadic kind should list only one slot (`...values`): %+v", got)
 	}
 	if help.ActiveParameter != 0 {
 		t.Errorf("一格也只有一个可指的位置，得到 %d", help.ActiveParameter)

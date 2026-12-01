@@ -1,9 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// tokens_test.go 钉语义着色那一条：声明出来的名字、参数、字段、调用点与读到的字段各报哪一档，
-// 关键字与内建名字一律不报（那一档由语法文件负责），以及 initialize 的图例与序号是不是同一份约定。
-//
-// en: tokens_test.go pins semantic colours: which kind a declared name, a parameter, a field, a
+// tokens_test.go pins semantic colours: which kind a declared name, a parameter, a field, a
 // call site and a field read each report, that keywords and built-in names are never reported (the
 // grammar owns those), and that initialize's legend and the numbers sent share one convention.
 package ls
@@ -28,19 +25,17 @@ let rows:list<int> = [1]
 console.print(twice(1), rows)
 `
 
-// oneToken 是一条解码后的记号：位置、长度、种类与附加属性。
+// oneToken is one decoded token: position, length, kind and modifiers.
 type oneToken struct {
 	line, char, length, kind, modifiers int
 }
 
-// decodeTokens 把协议里的差值串还原成绝对位置，方便一条条比对。
-//
-// en: decodeTokens turns the protocol's deltas back into absolute positions so each token can be
+// decodeTokens turns the protocol's deltas back into absolute positions so each token can be
 // compared one by one.
 func decodeTokens(t *testing.T, data []int) []oneToken {
 	t.Helper()
 	if len(data)%5 != 0 {
-		t.Fatalf("语义着色的数据不是五个数一组：%d 个数", len(data))
+		t.Fatalf("the semantic tokens data is not in groups of five: %d numbers", len(data))
 	}
 	out := make([]oneToken, 0, len(data)/5)
 	line, char := 0, 0
@@ -67,12 +62,12 @@ func TestSemanticTokensClassifyNames(t *testing.T) {
 		line, char, kind   int
 		wantDeclarationMod bool
 	}{
-		{"class 的名字", 0, 6, tokType.class, true},
-		{"字段的名字", 1, 4, tokType.property, true},
-		{"方法的名字", 2, 11, tokType.method, true},
-		{"函数名", 7, 7, tokType.function, true},
-		{"参数名", 7, 13, tokType.parameter, true},
-		{"顶层 let 的名字", 11, 4, tokType.variable, true},
+		{"the class name", 0, 6, tokType.class, true},
+		{"the field name", 1, 4, tokType.property, true},
+		{"the method name", 2, 11, tokType.method, true},
+		{"the function name", 7, 7, tokType.function, true},
+		{"the parameter name", 7, 13, tokType.parameter, true},
+		{"the top-level let name", 11, 4, tokType.variable, true},
 	}
 	for _, w := range wants {
 		var hit *oneToken
@@ -87,7 +82,7 @@ func TestSemanticTokensClassifyNames(t *testing.T) {
 		}
 		declared := hit.modifiers&modDeclaration != 0
 		if declared != w.wantDeclarationMod {
-			t.Errorf("%s 的 declaration 属性不对：%+v", w.what, hit)
+			t.Errorf("the declaration modifier of %s is wrong: %+v", w.what, hit)
 		}
 	}
 }

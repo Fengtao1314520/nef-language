@@ -1,21 +1,29 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// heap_stress_test.go 钉的是"每一块只管自己那段"这条最底线的账。
+// heap_stress_test.go pins the bottom-line account of "each block only manages its own segment".
 //
-// 这条测试覆盖的是：dict 长出第二块桶数组曾引发一次崩溃，读三段汇编读不出来——
-// `@alloc` 从空闲链表取块时只看档、不看块自己头里记的尺寸，而档是按 2 的
-// 幂上界分的，同一档里挂着比这一笔小的块（数据 128 与数据 192 同在上界 256 那一档），于是
-// 128 那一块被交给要 192 的桶数组，尾巴 64 字节写在隔壁块上。**任何一段输出都没变**，
-// 一直到再散列去读那个被越界写过的位置才段错误。
+// What this test covers: dict growing a second bucket array once caused a crash that could not be
+// read out of three segments of assembly - `@alloc` when taking a block from the free list only
+// looks at the tier, not the size recorded in the block's own header, and tiers are divided by
+// powers-of-2 upper bounds; the same tier holds blocks smaller than this one (data 128 and data
+// 192 are both in the upper-bound-256 tier), so the 128 block was handed to the bucket array
+// needing 192, and the trailing 64 bytes were written onto the neighboring block. **No output
+// segment changed at all**, until rehashing went to read that out-of-bounds-written position and
+// segfaulted.
 //
-// 所以这一条测试不问"打印出来的对不对"，只问一件事：**每一块自己的字节有没有被动过**。
-// 做法是随机尺寸（专挑同一档里凑得出大小一对的那些）反复要块、整块写入只属于自己的标记、
-// 随机还掉一批、再要、再从头验一遍所有还在手上的块。
+// So this test does not ask "is what is printed correct", it asks only one thing: **have each
+// block's own bytes been touched**.
+// The approach is random sizes (specifically picking those that can form a size pair in the same
+// tier) repeatedly requesting blocks, writing a marker belonging only to itself across the whole
+// block, randomly returning a batch, requesting again, then verifying from scratch all blocks
+// still in hand.
 //
-// 随机是定死的种子：同一份文件在任何机器上生成同一串指令，失败就能复现。
+// The random is a fixed seed: the same file generates the same instruction sequence on any
+// machine, so failures can be reproduced.
 //
-// 反向验证过：把 `internal/runtime/runtime.go` 的 `alloc` 里"偏小就挂回档头"那一判拆掉
-// （`a.Jcc(x64.AE, fit)` 改成 `a.Jmp(fit)`），这一条立即失败，报出对不上的字数。
+// Reverse-verified: removing the "if too small, hang back at the tier head" check in `alloc` of
+// `internal/runtime/runtime.go` (changing `a.Jcc(x64.AE, fit)` to `a.Jmp(fit)`), this test fails
+// immediately, reporting the mismatched word count.
 
 package runtime_test
 
@@ -28,17 +36,21 @@ import (
 	"neflang.org/nf/internal/x64"
 )
 
-// stressSizes 里每一对**同档**的大小都是精心挑的：还进链的那一块会正好卡在下一笔下面。
+// Each pair of **same-tier** sizes in stressSizes is carefully chosen: the block returned to the
+// list will sit exactly under the next one.
 //
-// 低段（总尺寸 ≤512）是**一档一种尺寸**，里头不存在"同档两大一小"，那种形状只能在高段造
-// ——所以成对的那几组全在 512 以上
-// （600／1000 同在上界 1024，1100／1900 同在 2048，2100／3000 与 3500／4000 同在 4096）。
-// 低段那些数照旧留着，测的是精确档本身（16 与 24 各归各档，互不占用）与切块的清零规则。
+// The low segment (total size ≤512) is **one tier, one size**, there is no "same tier, two large
+// one small" in it; that shape can only be made in the high segment - so the paired groups are all
+// above 512 (600/1000 both in upper-bound 1024, 1100/1900 both in 2048, 2100/3000 and 3500/4000
+// both in 4096).
+// The low-segment numbers are kept as-is, testing the exact tier itself (16 and 24 each in their
+// own tier, not occupying each other) and the zero-clear rule for splitting blocks.
 var stressSizes = []int64{8, 16, 24, 60, 100, 128, 192, 264, 384, 500, 600, 1000, 1100, 1900, 2100, 3000, 3500, 4000}
 
-// 帧里的第 30 格数"对不上的字"，第 31 格数"验过的字"（24 格给在手的块，留几格余量）。
+// The 30th cell in the frame counts "mismatched words", the 31st cell counts "verified words"
+// (24 cells for in-hand blocks, leaving a few cells of margin).
 const (
-	slotLive  = 24 // 在手的块最多占 0..23 这二十四格
+	slotLive  = 24 // in-hand blocks occupy at most the twenty-four cells 0..23
 	slotCheck = 30
 	slotBad   = 31
 )
@@ -46,23 +58,25 @@ const (
 func TestHeapStressOverwrite(t *testing.T) {
 	rnd := rand.New(rand.NewSource(20261003))
 	d := newDrv(t)
-	// 两个计数器先清零（写在帧槽里，之后每块都靠编号取回自己的地址）
+	// Zero the two counters first (written in frame slots; afterwards each block retrieves its own
+	// address by number)
 	d.a.MovImm(x64.RAX, 0)
 	d.a.MovStore(x64.RBP, int32(-8*(slotCheck+1)), x64.RAX)
 	d.a.MovStore(x64.RBP, int32(-8*(slotBad+1)), x64.RAX)
 
 	type hold struct {
-		id    int // 全局编号，标记按它算，两块不可能撞出同一份内容
-		words int // 这一块验几个字
+		id    int // global number, the marker is computed from it; two blocks cannot collide into the same content
+		words int // how many words this block verifies
 	}
-	var inHand = make([]*hold, slotLive) // 下标就是帧槽号，nil 表示那个位置空着
+	var inHand = make([]*hold, slotLive) // the index is the frame slot number; nil means that position is empty
 	blocks := 0
 
 	pattern := func(h *hold, j int) int64 {
 		return int64(uint64(h.id)*0x10000 + uint64(j))
 	}
 
-	// fill 往这一块写满只属于它的标记：每格是"块号 × 65536 ＋ 第几格"。
+	// fill writes a marker belonging only to this block across the whole block: each cell is
+	// "block number × 65536 + which cell".
 	fill := func(slot int, h *hold) {
 		d.a.MovLoad(x64.RSI, x64.RBP, int32(-8*(slot+1)))
 		for j := 0; j < h.words; j++ {
@@ -71,7 +85,7 @@ func TestHeapStressOverwrite(t *testing.T) {
 		}
 	}
 
-	// check 把这一块再读一遍，对不上就往 slotBad 那个位置加一笔。
+	// check reads this block again; if it does not match, adds one entry to the slotBad position.
 	check := func(slot int, h *hold) {
 		d.a.MovLoad(x64.RSI, x64.RBP, int32(-8*(slot+1)))
 		for j := 0; j < h.words; j++ {

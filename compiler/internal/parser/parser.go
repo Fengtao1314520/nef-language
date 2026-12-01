@@ -14,13 +14,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package parser 把记号流读成语法树。
+// Package parser parses a Nef token stream into an abstract syntax tree.
 //
-// 语句到行尾结束，分号可写可不写，所以 nl 与 `;` 都算终止符。
-//
-// en: Package parser reads a token stream into a syntax tree.
-// Statements end at the line feed and a semicolon is optional, so both nl and `;` count as a
-// terminator.
+// Statements terminate at line endings with optional semicolons, so both NL
+// tokens and ';' operators act as statement terminators.
 package parser
 
 import (
@@ -38,7 +35,7 @@ type Error struct {
 	Msg  string
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("第 %d 行第 %d 列：%s", e.Line, e.Col, e.Msg) }
+func (e *Error) Error() string { return fmt.Sprintf("%d:%d: error: %s", e.Line, e.Col, e.Msg) }
 
 type parser struct {
 	toks []lexer.Tok
@@ -46,9 +43,7 @@ type parser struct {
 	file string
 }
 
-// Parse 读一个文件的记号，返回语法树。
-//
-// en: Parse reads the tokens of one file and returns its syntax tree.
+// Parse parses the token stream of a single .nf file into an AST.
 func Parse(path string, toks []lexer.Tok) (*ast.File, error) {
 	p := &parser{toks: toks, file: path}
 	f := &ast.File{Path: path}
@@ -67,8 +62,8 @@ func Parse(path string, toks []lexer.Tok) (*ast.File, error) {
 				return nil, err
 			}
 			f.Defs = append(f.Defs, d)
-			// 顶层的 let／const 同时进语句流：顶层是一层作用域，
-			// 按书写顺序执行，与函数体没有区别。
+			// Top-level let/const declarations also enter the statement stream
+			// so file-scope initializers execute in source order.
 			if dc, ok := d.(*ast.Decl); ok {
 				f.Stmts = append(f.Stmts, dc)
 			}
@@ -87,7 +82,7 @@ func Parse(path string, toks []lexer.Tok) (*ast.File, error) {
 	return f, nil
 }
 
-// ---- 记号层的小工具 ----
+// ---- Token stream helpers ----
 
 func (p *parser) cur() lexer.Tok { return p.toks[p.i] }
 func (p *parser) atEOF() bool    { return p.cur().Kind == lexer.EOF }
@@ -111,11 +106,8 @@ func (p *parser) isName(w string) bool {
 	return t.Kind == lexer.Name && t.Text == w
 }
 
-// nameAhead 跳过行尾看下一个记号是不是那一个名字：`}` 之后换行再写 `finally { … }`，
-// 那一段仍然属于上面这一句 try。
-//
-// en: nameAhead looks past line ends at the next token: a `finally { … }` written on the following
-// line still belongs to the try above.
+// nameAhead looks past newline tokens to check whether the next non-newline
+// token matches w (for example, a `finally` clause placed on the line after `}`).
 func (p *parser) nameAhead(w string) bool {
 	for k := 0; ; k++ {
 		t := p.peek(k)
@@ -151,13 +143,13 @@ func (p *parser) expectOp(op string) error {
 	if p.eatOp(op) {
 		return nil
 	}
-	return p.err("想要 %q，实际看到 %s", op, p.describe(p.cur()))
+	return p.err("expected %q, found %s", op, p.describe(p.cur()))
 }
 
 func (p *parser) expectName() (lexer.Tok, error) {
 	t := p.cur()
 	if t.Kind != lexer.Name {
-		return t, p.err("想要一个名字，实际看到 %s", p.describe(t))
+		return t, p.err("expected identifier, found %s", p.describe(t))
 	}
 	p.advance()
 	return t, nil
@@ -170,17 +162,15 @@ func (p *parser) err(format string, args ...any) error {
 func (p *parser) describe(t lexer.Tok) string {
 	switch t.Kind {
 	case lexer.EOF:
-		return "文件末尾"
+		return "EOF"
 	case lexer.NL:
-		return "行尾"
+		return "newline"
 	default:
 		return fmt.Sprintf("%s %q", t.Kind, t.Text)
 	}
 }
 
-// isTerminator 识别行尾与分号两种终止符。
-//
-// en: isTerminator recognises the two terminators, the line feed and the semicolon.
+// isTerminator reports whether the current token is a newline or semicolon.
 func (p *parser) isTerminator() bool {
 	return p.opIs(";") || p.cur().Kind == lexer.NL
 }
@@ -191,23 +181,16 @@ func (p *parser) skipTerminators() {
 	}
 }
 
-// skipLines 在一对还没闭合的括号里把行尾当空白跳过：容器字面量、struct 字面量、`new` 的字段初值
-// 与实参表都可以跨行写。只跳行尾，不跳分号——分号是一条语句的结束，跨行写不改变这件事。
-// 括号闭合之后，行尾照旧是一条语句的结束（一条语句到行尾结束这一条规则）。
-//
-// en: skipLines treats a line feed as whitespace inside an unclosed bracket, so a container
-// literal, a struct literal, the field values of `new` and an argument list can each span lines.
-// Only line feeds are skipped, never a semicolon - that still ends a statement. Once the bracket
-// closes, a line feed ends a statement as before.
+// skipLines skips newline tokens inside unclosed delimiters or after `=`,
+// allowing collection literals, struct literals, `new(...)` arguments, and call
+// argument lists to span multiple lines without treating `;` as whitespace.
 func (p *parser) skipLines() {
 	for p.cur().Kind == lexer.NL {
 		p.advance()
 	}
 }
 
-// endOfStmt 要求一条语句以终止符或 `}` 收尾。
-//
-// en: endOfStmt requires a statement to close with a terminator or with `}`.
+// endOfStmt requires the current statement to end at EOF, a statement terminator, or `}`.
 func (p *parser) endOfStmt() error {
 	if p.atEOF() || p.cur().Kind == lexer.NL || p.opIs(";") || p.opIs("}") {
 		for p.eatOp(";") {
@@ -219,10 +202,10 @@ func (p *parser) endOfStmt() error {
 		p.skipTerminators()
 		return nil
 	}
-	return p.err("这一行还没完：%s", p.describe(p.cur()))
+	return p.err("unexpected token %s at end of statement", p.describe(p.cur()))
 }
 
-// ---- 顶层 ----
+// ---- Top-level declarations ----
 
 func (p *parser) atDefStart() bool {
 	if p.isName("export") || p.isName("import") {
@@ -240,14 +223,14 @@ func (p *parser) parseImport() (*ast.Import, error) {
 	tok := p.advance() // import
 	imp := &ast.Import{Pos: posOf(tok), PathPos: posOf(tok)}
 	if !p.opIs("{") {
-		// 整块导入的形式：`import a from "libs/a"`。访问其成员一律写 `a.成员`。
+		// Package import form: `import a from "libs/a"`.
 		nameTok, err := p.expectName()
 		if err != nil {
 			return nil, err
 		}
 		imp.Package = nameTok.Text
 		if !p.eatName("from") {
-			return nil, p.err("挂名后面要跟 from")
+			return nil, p.err("expected 'from' after package alias")
 		}
 	} else {
 		p.advance() // {
@@ -273,12 +256,12 @@ func (p *parser) parseImport() (*ast.Import, error) {
 			return nil, err
 		}
 		if !p.eatName("from") {
-			return nil, p.err(`花括号后面要跟 from`)
+			return nil, p.err("expected 'from' after '}'")
 		}
 	}
 	strTok := p.cur()
 	if strTok.Kind != lexer.Str {
-		return nil, p.err("from 后面要跟一条带引号的路径")
+		return nil, p.err("expected quoted import path after 'from'")
 	}
 	p.advance()
 	imp.Path = strTok.Text
@@ -305,15 +288,10 @@ func (p *parser) parseDef() (ast.Def, error) {
 	case p.isName("let"), p.isName("const"), p.isName("shared"):
 		return p.parseDecl(export)
 	}
-	return nil, p.err("export 后面要跟 method／struct／class／interface／enum／type／let／const")
+	return nil, p.err("expected declaration (method, struct, class, interface, enum, type, let, or const) after 'export'")
 }
 
-// parseTypeAlias 处理 `type 名字 = 类型`：给一个已经存在的类型另起一个名字。
-// 只能写在文件顶层，不能写在函数体内。
-//
-// en: parseTypeAlias parses `type Name = SomeType`: it gives an existing type
-// another name. It may only be written at file top level; there is no such statement inside a
-// function body.
+// parseTypeAlias parses a top-level `type Name = ExistingType` declaration.
 func (p *parser) parseTypeAlias(export bool) (*ast.TypeAlias, error) {
 	kw := p.advance() // type
 	a := &ast.TypeAlias{Pos: posOf(kw), Export: export}
@@ -340,11 +318,8 @@ func (p *parser) parseFunc(export, isMethod bool) (*ast.Func, error) {
 	}
 	fn.NameText = nameTok.Text
 	fn.NamePos = posOf(nameTok)
-	// 名字后面那一对尖括号是类型参数表：`class`、`struct`、顶层函数与类体内的方法四类都收，
-	// 接口里的方法声明那一处不收（那里的签名由 parseSignature 读，它不看尖括号）。
-	// The angle brackets after the name are the type parameter table: class, struct, top-level
-	// function and class-body method all take it; an interface's method declaration does not,
-	// since its signature is read by parseSignature, which never looks at brackets.
+	// Top-level functions and class methods accept optional type parameters `<...>`;
+	// interface method signatures are parsed by parseSignature and reject type parameters.
 	tps, err := p.parseTypeParams()
 	if err != nil {
 		return nil, err
@@ -410,9 +385,8 @@ func (p *parser) parseObject(export bool) (*ast.Object, error) {
 		return nil, err
 	}
 	obj.NameText = nameTok.Text
-	// `class Box<Content>` 与 `struct Pair<First, Second>`：类型参数在名字后面、`base` 前面。
-	// Type parameters sit after the name and before `base`: `class Box<Content>`,
-	// `struct Pair<First, Second>`.
+	// Optional type parameters appear after the type name and before `base`
+	// (e.g., `class Box<Content>`, `struct Pair<First, Second>`).
 	tps, err := p.parseTypeParams()
 	if err != nil {
 		return nil, err
@@ -479,18 +453,13 @@ func (p *parser) parseInterface(export bool) (*ast.Interface, error) {
 		case p.isName("method"):
 			tok := p.cur()
 			return nil, &Error{Line: tok.Line, Col: tok.Col,
-				Msg: "接口里的方法声明不写 method，只写签名"}
+				Msg: "interface method declaration must omit 'method' keyword"}
 		case p.cur().Kind == lexer.Name && p.peek(1).Kind == lexer.Op && p.peek(1).Text == "<":
-			// 名字后面直接跟尖括号的就是带类型参数的方法声明。接口里的方法声明不收类型参数，
-			// 所以要单独报这一句：不拦在这里，往下走会当字段读，报出来的是 `想要 ":"`，
-			// 那一句说不出"为什么不许"。
-			// A name followed by angle brackets is a declaration with type parameters. Interface
-			// method declarations take none, and this needs its own sentence: left to the field
-			// path the report says it wanted ":", which never explains why the brackets are not
-			// allowed.
+			// Reject generic method signatures in interfaces explicitly rather than
+			// falling through to field parsing and reporting a misleading missing ':'.
 			tok := p.cur()
 			return nil, &Error{Line: tok.Line, Col: tok.Col,
-				Msg: "接口里的方法声明不能带类型参数"}
+				Msg: "interface method declaration cannot have type parameters"}
 		case p.isSignatureAhead():
 			m, err := p.parseSignature()
 			if err != nil {
@@ -515,21 +484,13 @@ func (p *parser) parseInterface(export bool) (*ast.Interface, error) {
 	return iface, nil
 }
 
-// isSignatureAhead 识别接口里的 `add(v:float):float`：名字紧跟左括号是方法声明，
-// 名字后面跟冒号是字段。
-//
-// en: isSignatureAhead picks out `add(v:float):float` inside an interface: a name followed by
-// `(` is a method declaration, a name followed by `:` is a field.
+// isSignatureAhead distinguishes an interface method signature (`add(v:float):float`)
+// from a field declaration (`name:type`).
 func (p *parser) isSignatureAhead() bool {
 	return p.cur().Kind == lexer.Name && p.peek(1).Kind == lexer.Op && p.peek(1).Text == "("
 }
 
-// parseSignature 是接口里的方法声明：只有名字、参数、返回类型，没有体。
-// 可以只写 `add(v:float):float`，前面带 method 也识别。
-//
-// en: parseSignature is a method declaration inside an interface: only a name, parameters and a
-// return type, no body. Writing `add(v:float):float` is enough; a
-// leading `method` is accepted too.
+// parseSignature parses an interface method signature (name, parameters, and optional return type, without a body).
 func (p *parser) parseSignature() (*ast.Func, error) {
 	kw := p.cur()
 	if p.isName("method") {
@@ -553,7 +514,7 @@ func (p *parser) parseSignature() (*ast.Func, error) {
 			return nil, err
 		}
 		if pm.Default != nil {
-			return nil, &Error{Line: pm.Pos.Line, Col: pm.Pos.Col, Msg: "接口里的方法声明不带默认值"}
+			return nil, &Error{Line: pm.Pos.Line, Col: pm.Pos.Col, Msg: "interface method parameter cannot have a default value"}
 		}
 		fn.Params = append(fn.Params, pm)
 		if !p.eatOp(",") {
@@ -617,7 +578,7 @@ func (p *parser) parseEnum(export bool) (*ast.Enum, error) {
 		}
 		p.skipTerminators()
 	}
-	// 最后一个成员后面可以换行再写 `}`，先跳过行尾记号。
+	// Allow a trailing newline before the closing `}`.
 	p.skipTerminators()
 	if err := p.expectOp("}"); err != nil {
 		return nil, err
@@ -626,10 +587,10 @@ func (p *parser) parseEnum(export bool) (*ast.Enum, error) {
 }
 
 func (p *parser) parseDecl(export bool) (*ast.Decl, error) {
-	if p.isName("shared") { // export shared 名:类型 = 值，不写 let／const
+	if p.isName("shared") { // `export shared name:Type = value` (without `let` or `const`)
 		sh := p.advance()
 		if !export {
-			return nil, &Error{Line: sh.Line, Col: sh.Col, Msg: "shared 必须与 export 一起写"}
+			return nil, &Error{Line: sh.Line, Col: sh.Col, Msg: "'shared' declaration must also be marked 'export'"}
 		}
 		nameTok, err := p.expectName()
 		if err != nil {
@@ -645,7 +606,7 @@ func (p *parser) parseDecl(export bool) (*ast.Decl, error) {
 		if err := p.expectOp("="); err != nil {
 			return nil, err
 		}
-		p.skipLines() // `=` 之后语法必有一个值：换行不算语句结束（见 skipLines 那条规矩）
+		p.skipLines() // allow line continuation immediately after `=`
 		if d.Value, err = p.parseExpr(); err != nil {
 			return nil, err
 		}
@@ -660,7 +621,7 @@ func (p *parser) parseDecl(export bool) (*ast.Decl, error) {
 	d.NameText = nameTok.Text
 	if err := p.expectOp(":"); err != nil {
 		return nil, &Error{Line: nameTok.Line, Col: nameTok.Col,
-			Msg: fmt.Sprintf("声明 %s 必须标类型", nameTok.Text)}
+			Msg: fmt.Sprintf("declaration of %s requires an explicit type annotation", nameTok.Text)}
 	}
 	if d.Typ, err = p.parseType(); err != nil {
 		return nil, err
@@ -668,27 +629,17 @@ func (p *parser) parseDecl(export bool) (*ast.Decl, error) {
 	if err := p.expectOp("="); err != nil {
 		return nil, err
 	}
-	p.skipLines() // 同上：`=` 之后语法必有一个值，换行不算语句结束
+	p.skipLines() // allow line continuation immediately after `=`
 	if d.Value, err = p.parseExpr(); err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
-// ---- 类型 ----
+// ---- Types ----
 
-// parseTypeParams 收声明名字后面那一对尖括号里的类型参数表：`class Box<Content>` 与
-// `method twice<Element>(v:Element)`。没有左尖括号就返回空表，普通声明的读法一字不变。
-// 表里每一项是一个名字：名字本身不限制长短与写法（`T` 与 `Content` 都收），撞上内建名字才算错，
-// 那一条由检查那一层拒。参数只能是类型，所以这里收不下嵌套的尖括号，
-// `class Box<list<int>>` 那种写法会在记号那一步就报出来。
-//
-// en: parseTypeParams reads the angle-bracket list after a declaration name: `class Box<Content>`
-// and `method twice<Element>(v:Element)`. Without a `<` it returns an empty table, so the way an
-// ordinary declaration is read does not change by one byte. Each entry is a name; the spelling is
-// unrestricted (`T` and `Content` both parse) and only a collision with a built-in name is wrong,
-// which the checker refuses. Entries are types, so nested brackets do not fit here -
-// `class Box<list<int>>` is refused at the mark itself.
+// parseTypeParams parses an optional `<T1, T2>` type parameter list after a declaration name.
+// Collisions with built-in or reserved names are diagnosed later during type checking.
 func (p *parser) parseTypeParams() ([]*ast.TypeParam, error) {
 	if !p.opIs("<") {
 		return nil, nil
@@ -713,8 +664,7 @@ func (p *parser) parseTypeParams() ([]*ast.TypeParam, error) {
 }
 
 func (p *parser) parseType() (ast.Type, error) {
-	// `fn(参数类型, …):返回类型` 是函数值的类型；不写返回类型就是没有返回值，与声明那一侧同一条。
-	// `fn` 后面不接 `(` 不算函数类型，留给下面那一支按名字处理，检查层会说 `fn` 是关键字。
+	// `fn(T1, T2):Ret` denotes a function type; omitting `:Ret` indicates no return value.
 	if p.isName("fn") && p.peek(1).Kind == lexer.Op && p.peek(1).Text == "(" {
 		return p.parseFuncType()
 	}
@@ -723,8 +673,8 @@ func (p *parser) parseType() (ast.Type, error) {
 		return nil, err
 	}
 	t := &ast.NamedType{Pos: posOf(tok), Name: tok.Text}
-	// 包里的类型写两个名字：`a.Pair`。这里连续收下点号后面的名字，
-	// 超过一层的点交给检查阶段报"只点一层"——比在这里报"想要 ="的报错位置更准确。
+	// Accept package-qualified type names (`pkg.Type`); multi-dot chains are
+	// consumed here so the type checker can report a precise diagnostic on the type name.
 	for p.opIs(".") && p.peek(1).Kind == lexer.Name {
 		p.advance() // .
 		inner := p.advance()
@@ -750,12 +700,7 @@ func (p *parser) parseType() (ast.Type, error) {
 	return t, nil
 }
 
-// parseFuncType 读 `fn(参数类型, …):返回类型`。参数类型前面不写任何记号：实参一律是只读借用，
-// 借用不需要在类型里说出来。冒号与返回类型都没有时就是没有返回值，与 `method f(x:int)` 同一条。
-//
-// en: parseFuncType reads `fn(param types…):return type`. Nothing sits in front of a parameter
-// type - an argument is always a read-only borrow, so the type does not have to say so. With
-// neither a colon nor a return type the function returns nothing, the same as `method f(x:int)`.
+// parseFuncType parses `fn(paramTypes...):returnType`.
 func (p *parser) parseFuncType() (ast.Type, error) {
 	t := p.advance() // fn
 	p.advance()      // (
@@ -788,26 +733,22 @@ func (p *parser) parseFuncType() (ast.Type, error) {
 	return ft, nil
 }
 
-// expectCloseAngle 消费一个 `>`。词法层把 `list<dict<string, int>>` 末尾的 `>>` 读成一个右移运算符，
-// 在类型位置上按两个尖括号算，所以这里把它拆开。
-//
-// en: expectCloseAngle consumes one `>`. The lexer reads the trailing `>>` of
-// `list<dict<string, int>>` as a single right-shift operator; in a type position it counts as
-// two angle brackets, so this is where it gets split apart.
+// expectCloseAngle consumes a closing `>` in a type parameter or type argument list,
+// splitting a lexed `>>` shift token into two `>` tokens for nested generics such as `list<dict<string, int>>`.
 func (p *parser) expectCloseAngle() error {
 	if p.opIs(">>") {
 		t := p.cur()
 		p.toks[p.i] = lexer.Tok{Kind: lexer.Op, Text: ">", Line: t.Line, Col: t.Col}
 		rest := append([]lexer.Tok{{Kind: lexer.Op, Text: ">", Line: t.Line, Col: t.Col + 1}}, p.toks[p.i+1:]...)
 		p.toks = append(p.toks[:p.i+1], rest...)
-		p.advance() // 这一层消费一个 `>`，剩下的那个交给外层
+		p.advance() // consume one `>` and leave the second for the enclosing type list
 		return nil
 	}
 	if p.opIs(">") {
 		p.advance()
 		return nil
 	}
-	return p.err("尖括号没有完成，看到 %s", p.describe(p.cur()))
+	return p.err("unclosed type argument list '<...>', found %s", p.describe(p.cur()))
 }
 
 func typeAsExpr(t ast.Type) ast.Expr {
@@ -819,7 +760,7 @@ func typeAsExpr(t ast.Type) ast.Expr {
 
 func posOf(t lexer.Tok) ast.Pos { return ast.Pos{Line: t.Line, Col: t.Col} }
 
-// ---- 语句 ----
+// ---- Statements ----
 
 func (p *parser) parseBraceStmts() ([]ast.Stmt, error) {
 	if err := p.expectOp("{"); err != nil {
@@ -829,7 +770,7 @@ func (p *parser) parseBraceStmts() ([]ast.Stmt, error) {
 	p.skipTerminators()
 	for !p.opIs("}") {
 		if p.atEOF() {
-			return nil, p.err("花括号没有完成")
+			return nil, p.err("unclosed '{'")
 		}
 		s, err := p.parseStmt()
 		if err != nil {
@@ -882,7 +823,7 @@ func (p *parser) parseStmt() (ast.Stmt, error) {
 		return p.parseThrowExit()
 	}
 
-	// 剩下的都是「以表达式开头」的语句：赋值、自增自减、调用
+	// The remaining forms are expression-led statements: assignment, increment/decrement, and call.
 	first, err := p.parseExpr()
 	if err != nil {
 		return nil, err
@@ -890,7 +831,7 @@ func (p *parser) parseStmt() (ast.Stmt, error) {
 	switch {
 	case p.opIs("="):
 		p.advance()
-		p.skipLines() // 与声明同一条：`=` 之后语法必有一个值，换行不算语句结束
+		p.skipLines() // Same rule as declarations: a value must follow `=`, so a newline does not end the statement.
 		v, err := p.parseExpr()
 		if err != nil {
 			return nil, err
@@ -927,7 +868,7 @@ func (p *parser) parseIf() (ast.Stmt, error) {
 		case p.isName("else"):
 			p.advance()
 			if p.isName("if") {
-				// else if：剩余部分由下一层 if 解析
+				// else if: the remaining chain is parsed by the next if level
 				inner, err := p.parseIf()
 				if err != nil {
 					return nil, err
@@ -984,16 +925,16 @@ func (p *parser) parseFor() (ast.Stmt, error) {
 	}
 	d := &ast.Decl{Pos: posOf(nameTok), NameText: nameTok.Text}
 	if err := p.expectOp(":"); err != nil {
-		return nil, &Error{Line: nameTok.Line, Col: nameTok.Col, Msg: "循环变量必须标类型"}
+		return nil, &Error{Line: nameTok.Line, Col: nameTok.Col, Msg: "loop variable requires an explicit type annotation"}
 	}
 	if d.Typ, err = p.parseType(); err != nil {
 		return nil, err
 	}
 	f.Var = d
-	// 计数形式写 `from`，遍历形式写 `in`：一句话里两个介词（`in 0 until 10`）读起来别扭，
-	// 而且两种 for 的读法完全不同。`in` 在计数形式里仍然认，老程序不作废。
+	// The counting form uses `from` and the iteration form uses `in`; `in` is still accepted in
+	// the counting form so existing programs remain valid.
 	if !p.eatName("in") && !p.eatName("from") {
-		return nil, p.err("for 的循环变量后面要跟 in 或 from")
+		return nil, p.err("for loop variable must be followed by 'in' or 'from'")
 	}
 	start := p.cur()
 	first, err := p.parseExpr()
@@ -1088,8 +1029,8 @@ func (p *parser) parseTry() (ast.Stmt, error) {
 			return nil, err
 		}
 	}
-	// `}` 之后换行再写 `finally { … }` 也算这一句；没有这个关键字就把行尾留给上一条语句收尾，
-	// 不然下一个 `try` 会被当成"这一行还没完"。
+	// A `finally { ... }` on the line after `}` still belongs to this statement; without the
+	// keyword the line ending closes the previous statement so the next `try` is not swallowed.
 	if p.nameAhead("finally") {
 		p.skipTerminators()
 		p.advance()
@@ -1100,17 +1041,14 @@ func (p *parser) parseTry() (ast.Stmt, error) {
 		return tr, nil
 	}
 	if !tr.HasCatch {
-		return nil, p.err("try 后面要跟 catch 或 finally：两句都不写，这一句就等于没有 try")
+		return nil, p.err("try must be followed by catch or finally")
 	}
 	return tr, nil
 }
 
-// parseCatchInto 读完 `catch (code, msg, at, trace) { … }` 那一段，填进已经建好的 try 节点。
-// 前三个名字都要写；第四个（整条调用链的那一份文本）可以省，右括号接着就来也算收完。
-//
-// en: parseCatchInto reads the `catch (code, msg, at, trace) { … }` stretch into the try node
-// built so far. The first three names are required; the fourth (the call chain as one text) may
-// be left out - a closing right paren right after the third is a complete list.
+// parseCatchInto reads the `catch (code, msg, at, trace) { ... }` clause into the try node
+// built so far. The first three names are required; the fourth (the call-chain trace text) is
+// optional - a closing parenthesis right after the third name is a complete list.
 func (p *parser) parseCatchInto(tr *ast.Try) error {
 	p.advance() // catch
 	tr.HasCatch = true
@@ -1156,7 +1094,7 @@ func (p *parser) parseCatchInto(tr *ast.Try) error {
 	return nil
 }
 
-// ---- 表达式：运算符按优先级分层解析，`is` 与 ==、!= 同档 ----
+// ---- Expressions: operators are parsed in precedence layers; `is` shares a layer with == and != ----
 
 func (p *parser) parseExpr() (ast.Expr, error) { return p.parseOr() }
 
@@ -1200,7 +1138,7 @@ func (p *parser) parseEquality() (ast.Expr, error) {
 	for p.opIs("==") || p.opIs("!=") || p.isName("is") {
 		op := p.advance()
 		var right ast.Expr
-		if op.Kind == lexer.Name { // is 后面是类型
+		if op.Kind == lexer.Name { // `is` is followed by a type
 			t, err := p.parseType()
 			if err != nil {
 				return nil, err
@@ -1343,11 +1281,8 @@ func (p *parser) parsePostfix() (ast.Expr, error) {
 				left = &ast.Call{Pos: m.Pos, Callee: m, Args: args}
 				continue
 			}
-			// 方法自己带类型参数时写法与顶层函数同一条：`cell.take<string>(v)`。
-			// 同样只在"尖括号配成一对、后面接着 `(`"时才算这一种。
-			// A method with its own type parameters spells it the way a top-level function
-			// does: `cell.take<string>(v)`, and again only when the brackets close and a `(`
-			// follows.
+			// A method with its own type parameters uses the same spelling as a top-level
+			// function: `cell.take<string>(v)`, and only when the brackets close and a `(` follows.
 			if p.opIs("<") {
 				if targs, ok := p.tryTypeArgsAhead(); ok && p.opIs("(") {
 					args, err := p.parseArgs()
@@ -1445,7 +1380,8 @@ func (p *parser) parsePrimary() (ast.Expr, error) {
 			}
 			return e, nil
 		case "{":
-			// 空的 `{}` 靠类型标注区分 dict／hashset；`{"a": 1}` 是 dict；`{1, 2}` 是 hashset
+			// An empty `{}` is disambiguated by type annotation (dict vs hashset);
+			// `{"a": 1}` is a dict; `{1, 2}` is a hashset.
 			p.advance()
 			p.skipLines()
 			if p.eatOp("}") {
@@ -1507,7 +1443,7 @@ func (p *parser) parsePrimary() (ast.Expr, error) {
 			}
 			return set, nil
 		case "[":
-			// `[1, 2]` 是 list，`[]` 是空 list
+			// `[1, 2]` is a list; `[]` is an empty list.
 			p.advance()
 			p.skipLines()
 			lit := &ast.ListLit{Pos: posOf(t)}
@@ -1535,17 +1471,15 @@ func (p *parser) parsePrimary() (ast.Expr, error) {
 			}
 			return &ast.Unary{Pos: posOf(t), Op: "-", What: what}, nil
 		}
-		return nil, p.err("这里不该出现 %q", t.Text)
+		return nil, p.err("unexpected %q in expression", t.Text)
 	case lexer.Name:
 		return p.parseNameStart()
 	}
-	return nil, p.err("这里该有的不是一个值，实际看到 %s", p.describe(t))
+	return nil, p.err("expected an expression, found %s", p.describe(t))
 }
 
-// parseNameStart 处理名字开头的表达式：普通名字、true/false/null、`new C`、`C { 字段 }`。
-//
-// en: parseNameStart handles the expressions that begin with a name: an ordinary name,
-// true/false/null, `new C`, `C { fields }`.
+// parseNameStart handles expressions that begin with a name: an ordinary name,
+// true/false/null, `new C`, and `C { fields }`.
 func (p *parser) parseNameStart() (ast.Expr, error) {
 	t := p.advance()
 	switch t.Text {
@@ -1557,10 +1491,8 @@ func (p *parser) parseNameStart() (ast.Expr, error) {
 			return nil, err
 		}
 		n := &ast.New{Pos: posOf(t), Type: nameTok.Text}
-		// `new Box<int>(v: 3)`：名字后面那一对尖括号里填的是实例的实参类型。
-		// 记号与类型位置那一段（parseType 收 `list<int>`）同一条，`>>` 也照样拆得开。
 		// `new Box<int>(v: 3)`: the angle brackets after the name hold the instance's argument
-		// types, the same mark parseType uses for `list<int>`, with `>>` split the same way.
+		// types, using the same syntax parseType uses for `list<int>`, with `>>` split the same way.
 		if p.opIs("<") {
 			p.advance()
 			for {
@@ -1578,7 +1510,7 @@ func (p *parser) parseNameStart() (ast.Expr, error) {
 				return nil, err
 			}
 		}
-		// `new C` 后面语法必有那一对圆括号：名字（或尖括号）与 `(` 之间换行不算语句结束。
+		// `new C` is always followed by parentheses; a newline between the name (or brackets) and `(` does not end the statement.
 		p.skipLines()
 		if err := p.expectOp("("); err != nil {
 			return nil, err
@@ -1602,13 +1534,13 @@ func (p *parser) parseNameStart() (ast.Expr, error) {
 		return n, nil
 	case "throw", "exit":
 		return nil, &Error{Line: t.Line, Col: t.Col,
-			Msg: fmt.Sprintf("%s 是语句，只能自成一条，不能出现在取值的位置", t.Text)}
+			Msg: fmt.Sprintf("%s is a statement and cannot appear in an expression position", t.Text)}
 	}
 
-	// `{` 紧跟在一个具名类型后面，就是 struct 字面量。
-	// 判据：花括号里必须是 `}` 或 `名字 : 值`，否则那个 `{` 是语句块开头（switch 的分支按此区分）。
-	// 名字与花括号之间允许换行：跨行时只有那对花括号确实满足上面的判据才认成字面量，
-	// 不满足就把游标退回换行之前，名字自成一条表达式语句、行尾照常结束一条语句。
+	// A `{` immediately after a named type is a struct literal. The test: the braces must hold
+	// `}` or `name: value`; otherwise the `{` opens a statement block (this is how switch
+	// branches are distinguished). A newline between the name and the braces is allowed: the
+	// braces must still satisfy the test, or the cursor rewinds and the name stands alone.
 	braceSave := p.i
 	p.skipLines()
 	if !(p.opIs("{") && p.structLitAhead()) {
@@ -1617,13 +1549,10 @@ func (p *parser) parseNameStart() (ast.Expr, error) {
 	if p.opIs("{") && p.structLitAhead() {
 		return p.parseStructLit(posOf(t), t.Text, nil)
 	}
-	// 名字后面紧跟 `<`：那是调用处或字面量处写的类型实参（`twice<int>(1)`、`Pnt<int>{x: 1}`）。
-	// 只有"一对完整的尖括号后面接着 `(` 或 `{`"才算这一种；否则那一个 `<` 还是比较运算符，
-	// 记号位置原样退回，`a < b` 那种写法一个字不变。
-	// A `<` right after a name is a type-argument list at a call or a literal
+	// A `<` right after a name is a type-argument list at a call or literal site
 	// (`twice<int>(1)`, `Pnt<int>{x: 1}`). Only a complete pair of brackets followed by `(` or
-	// `{` counts; otherwise that `<` stays the comparison operator, the token position is put
-	// back and `a < b` does not change by one byte.
+	// `{` counts; otherwise the `<` stays the comparison operator and the token position is
+	// restored so `a < b` is unaffected.
 	if p.opIs("<") {
 		if args, ok := p.tryTypeArgsAhead(); ok {
 			if p.opIs("(") {
@@ -1640,10 +1569,7 @@ func (p *parser) parseNameStart() (ast.Expr, error) {
 	return &ast.Name{Pos: posOf(t), Text: t.Text}, nil
 }
 
-// parseStructLit 读 `Point{x: 1, y: 2}` 与 `Pnt<int>{x: 1}` 那一段的花括号；
-// 尖括号里那几段类型由调用方递进来（没有就是普通 struct）。
-//
-// en: parseStructLit reads the braces of `Point{x: 1, y: 2}` and `Pnt<int>{x: 1}`. The types
+// parseStructLit reads the braces of `Point{x: 1, y: 2}` and `Pnt<int>{x: 1}`. The types
 // inside the brackets come from the caller; without them it is an ordinary struct.
 func (p *parser) parseStructLit(at ast.Pos, typeName string, args []ast.Type) (ast.Expr, error) {
 	lit := &ast.StructLit{Pos: at, Type: typeName, TypeArgs: args}
@@ -1667,12 +1593,9 @@ func (p *parser) parseStructLit(at ast.Pos, typeName string, args []ast.Type) (a
 	return lit, nil
 }
 
-// tryTypeArgsAhead 试读一对尖括号里的类型列表。读得下去（一对完整的尖括号，后面接着 `(` 或 `{`）
-// 才把记号停在尖括号之后；读不下去就把位置退回 `<` 那一个记号上，那一个 `<` 归比较运算符。
-//
-// en: tryTypeArgsAhead attempts to read a bracketed type list. Only a complete pair followed by
+// tryTypeArgsAhead attempts to read a bracketed type list. Only a complete pair followed by
 // `(` or `{` counts - then the position stops after the brackets; otherwise it rewinds to the
-// `<` itself, which belongs to the comparison operator.
+// `<` token, which belongs to the comparison operator.
 func (p *parser) tryTypeArgsAhead() ([]ast.Type, bool) {
 	save := p.i
 	p.advance() // <
@@ -1700,14 +1623,10 @@ func (p *parser) tryTypeArgsAhead() ([]ast.Type, bool) {
 	return out, true
 }
 
-// structLitAhead 检查花括号里是否为 `}` 或 `名字 : 值`——是才算 struct 字面量，
-// 否则那个 `{` 是一个语句块的开头（switch 的分支按此区分）。
-// 跨过行尾去看：`Point {` 换行再写字段也算 struct 字面量，判据不变，只是中间的行尾不算内容。
-//
-// en: structLitAhead checks whether the braces hold `}` or `name: value` - only then is it a
-// struct literal, otherwise that `{` opens a statement block. This is what tells the branches
-// of switch apart. Line feeds are stepped over while looking: a `Point {` whose fields start on
-// the next line is still a struct literal, the test itself does not change.
+// structLitAhead checks whether the braces hold `}` or `name: value` - only then is it a
+// struct literal, otherwise the `{` opens a statement block (this is how switch branches are
+// distinguished). Newlines are stepped over: a `Point {` whose fields start on the next line
+// is still a struct literal.
 func (p *parser) structLitAhead() bool {
 	t := p.peekPastLines(1)
 	if t.Kind == lexer.Op && t.Text == "}" {
@@ -1719,10 +1638,8 @@ func (p *parser) structLitAhead() bool {
 	return p.peekPastLines(2).Kind == lexer.Op && p.peekPastLines(2).Text == ":"
 }
 
-// peekPastLines 从第 off 个"不是行尾"的记号往前看，off=1 就是花括号里第一个真正的内容。
-//
-// en: peekPastLines looks at the off-th token that is not a line feed; off=1 is the first real
-// content inside the brace.
+// peekPastLines looks at the off-th non-newline token ahead; off=1 is the first real content
+// inside the brace.
 func (p *parser) peekPastLines(off int) lexer.Tok {
 	seen := 0
 	for i := p.i + 1; i < len(p.toks); i++ {
@@ -1753,12 +1670,9 @@ func (p *parser) parseNamedValue() (*ast.StructLitField, error) {
 	return f, nil
 }
 
-// parseNumeral 把字面量原文算成整数：支持 `_` 分组与 `0x`。
-// 小数一律保留原文，交给静态检查层按 float 处理，因为值可能超出 int64 的整数范围。
-//
-// en: parseNumeral turns the text of a literal into an integer, supporting `_` digit groups and
-// `0x`. Decimals keep their original text and are handled as float by the static
-// checker, because the value may lie outside the integer range of int64.
+// parseNumeral turns the text of a literal into an integer, supporting `_` digit groups and
+// `0x`. Decimals keep their original text and are handled as float by the static checker,
+// because the value may lie outside the integer range of int64.
 func parseNumeral(text string) (int64, error) {
 	clean := strings.ReplaceAll(text, "_", "")
 	if strings.Contains(clean, ".") {
@@ -1774,17 +1688,14 @@ func parseNumeral(text string) (int64, error) {
 	}
 	v, err := strconv.ParseInt(clean, base, 64)
 	if err != nil {
-		return 0, fmt.Errorf("数字 %s 存不下", text)
+		return 0, fmt.Errorf("integer literal %s overflows int64", text)
 	}
 	return v, nil
 }
 
-// parseThrowExit 读 `throw (码, 话)` 与 `exit (码, 话)`。两者都是语句，
-// 只有 parseStmt 在语句开头才调这里；出现在取值位置上由 parseNameStart 拒绝。
-//
-// en: parseThrowExit reads `throw (code, text)` and `exit (code, text)`. Both are statements,
-// so only parseStmt calls this, and only at the start of a statement; appearing
-// in a value position they are rejected by parseNameStart.
+// parseThrowExit reads `throw (code, msg)` and `exit (code, msg)`. Both are statements,
+// so only parseStmt calls this at the start of a statement; appearing in a value position
+// they are rejected by parseNameStart.
 func (p *parser) parseThrowExit() (ast.Stmt, error) {
 	t := p.advance()
 	if err := p.expectOp("("); err != nil {

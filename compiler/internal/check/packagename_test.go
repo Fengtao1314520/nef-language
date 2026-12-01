@@ -1,10 +1,12 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// packagename_test.go 覆盖名字表带包限定之后的两件事：两份同名的东西各归各的包；
-// 门面不能把依赖里的类型交出去。
+// packagename_test.go covers two things after the name table carries package qualification:
+// two same-named things each belong to their own package; a facade cannot hand out a type from a
+// dependency.
 //
-// 与 packageimport_test.go 同一做法：不读盘，包根与那句引入的对应关系由装载那一侧填进
-// Program 的三张表（PkgRefs、PkgRoots、Facades），检查这一层只认这三张表。
+// Same approach as packageimport_test.go: no disk reading; the correspondence between package
+// roots and import statements is filled into Program's three tables (PkgRefs, PkgRoots,
+// Facades) by the loading side; the checker layer only recognizes these three tables.
 
 package check
 
@@ -19,8 +21,9 @@ const aaRoot = "C:/p/libs/aa.nfpack"
 const bbFacade = "C:/p/libs/bb.nfpack/bb.nf"
 const bbRoot = "C:/p/libs/bb.nfpack"
 
-// aaSrc 与 bbSrc 各有一只 `Pair`，字段不一样。名字表按裸名字存的时候，第二只会被
-// "Pair 已经定义过了"拒绝；带包限定以后两只各归各的包根。
+// aaSrc and bbSrc each have a `Pair` with different fields. When the name table stores by bare
+// name, the second one is rejected with "Pair is already defined"; with package qualification,
+// the two each belong to their own package root.
 const aaSrc = `export struct Pair {
     left:int
 }
@@ -39,7 +42,7 @@ export method make():Pair {
 }
 `
 
-// twoPkg 拼一个"入口 + 两份包"的程序。
+// twoPkg assembles an "entry + two packages" program.
 func twoPkg(t *testing.T, mainSrc string) *Program {
 	t.Helper()
 	aa := mustFile(t, aaFacade, aaSrc)
@@ -56,7 +59,7 @@ func twoPkg(t *testing.T, mainSrc string) *Program {
 	}
 }
 
-// 两个包各有一只 Pair，一起用不该撞。
+// Two packages each have a Pair; using them together should not collide.
 func TestTwoPackagesSameTypeName(t *testing.T) {
 	errs := Run(twoPkg(t, `import aa from "libs/aa"
 import bb from "libs/bb"
@@ -66,14 +69,15 @@ let y:bb.Pair = bb.make()
 console.print(x.left, y.name)
 `))
 	if len(errs) > 0 {
-		t.Fatalf("两只同名的 Pair 该各归各的包，实际报错：%v", msgs(errs))
+		t.Fatalf("two same-named Pairs should each belong to their own package, actual errors: %v", msgs(errs))
 	}
 }
 
-// 各归各的包根就是两个类型：拿 aa.Pair 接 bb.make() 返回的那一只要拒绝，
-// 而且这一句要把各自的包根带出来——只看原名分不出是哪一个。
+// Belonging to different package roots means two types: catching bb.make()'s return with
+// aa.Pair must be rejected, and the message must carry each package root - looking only at the
+// bare name cannot tell which one it is.
 func TestSameTypeNameFromTwoPackagesNotInterchangeable(t *testing.T) {
-	want := "这里要的是 " + aaRoot + "/Pair，给的是 " + bbRoot + "/Pair；类型之间不自动转换"
+	want := "expected " + aaRoot + "/Pair, got " + bbRoot + "/Pair; types do not convert automatically"
 	expectMsg(t, Run(twoPkg(t, `import aa from "libs/aa"
 import bb from "libs/bb"
 

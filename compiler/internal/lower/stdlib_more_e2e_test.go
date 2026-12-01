@@ -9,13 +9,16 @@ import (
 	"neflang.org/nf/internal/exetest"
 )
 
-// stdlib_more_e2e_test.go 覆盖标准库中除目录相关之外的成员：
-// text.to_float、文本两头补位、dict.get、list 的头尾与清空、hashset 的三条集合运算、
-// 五条数学成员、以及 console.print_error。每条都是实际运行：编译、启动子进程、比对打印出的文本。范围一侧（哪些类型能 union、返回什么）
-// 由 internal/check 的 member_range_test.go 验证，这一份不覆盖。
+// stdlib_more_e2e_test.go covers standard library members other than directory-related ones:
+// text.to_float, text padding on both ends, dict.get, list head/tail and clear, hashset's three set
+// operations, five math members, and console.print_error. Each one is an actual run: compile, start
+// a subprocess, compare the printed text. The range side (which types can union, what they return)
+// is verified by internal/check's member_range_test.go; this file does not cover it.
 
-// TestStrToFloat 覆盖可接受的形式：小数点两侧、指数两侧、符号、前导零，以及有效数字超过 17 位的那种。
-// 大数打印就是二十几位，所以那两个极端值直接打印出来固定（布尔比对结果说明不了位数）。
+// TestStrToFloat: covers acceptable forms: both sides of the decimal point, both sides of the
+// exponent, signs, leading zeros, and the kind with more than 17 significant digits.
+// Large numbers print as twenty-plus digits, so those two extreme values are printed directly to
+// pin them (boolean comparison results cannot indicate digit count).
 func TestStrToFloat(t *testing.T) {
 	got, code := run(t, `
 console.print(text.to_float("1.5"), text.to_float("-0.25"), text.to_float(".5"), text.to_float("5."))
@@ -34,23 +37,26 @@ console.print(text.to_float("0.000000000000000000001"))
 		"1234567890123456800000.0\n" +
 		"0.000000000000000000001\n"
 	if got != want || code != 0 {
-		t.Fatalf("小数读进来不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("decimal reading is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestStrToFloatRefused 覆盖不可识别的形式，一律抛 10012 号，与 text.to_int 同一条规则：
-// 前后含空白、"1e" 这种不完整的指数、多个小数点、空文本、只有符号都被拒绝。
+// TestStrToFloatRefused: covers unrecognizable forms, all throw error 10012, same rule as
+// text.to_int: leading/trailing whitespace, incomplete exponents like "1e", multiple decimal
+// points, empty text, and sign-only are all refused.
 func TestStrToFloatRefused(t *testing.T) {
 	for _, s := range []string{"abc", "1e", " 1.5", "1.5 ", "1..2", "", "-", "1.5x", "1.5e"} {
 		got, code := run(t, `console.print(text.to_float("`+s+`"))`)
-		if code != 1 || !strings.Contains(got, "10012）：文本读不成数字") {
-			t.Fatalf("%q 得到 %q 码 %d，要 10012 那一句", s, got, code)
+		if code != 1 || !strings.Contains(got, "10012): text cannot be read as a number") {
+			t.Fatalf("%q got %q code %d, want the 10012 message", s, got, code)
 		}
 	}
 }
 
-// TestStringPad 覆盖两头补位：宽度按码点数计（与 length 同一单位）；已经够长时原样返回一份新文本；
-// 填充比剩余宽度长时只补到齐数；填充是空文本时也返回一份新文本。
+// TestStringPad: covers padding on both ends: width is counted in code points (same unit as
+// length); when already long enough, returns a new copy of the text as-is; when the fill is longer
+// than the remaining width, only pads to the exact count; when the fill is empty text, also returns
+// a new copy.
 func TestStringPad(t *testing.T) {
 	got, code := run(t, `
 console.print("ab".pad_start(5, "-"), "|", "ab".pad_end(4, "0"), "|")
@@ -66,18 +72,20 @@ console.print("".pad_start(3, "z"), "|")
 		"甲乙○○○ | 5\n" +
 		"zzz |\n"
 	if got != want || code != 0 {
-		t.Fatalf("两头补位不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("padding on both ends is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestStringPadKeepsHeap 验证补位结果是当场新建的（扩容过程的中间产物也是）；两万圈不增长，说明无人引用的都已释放。
+// TestStringPadKeepsHeap: verifies that the padding result is newly created on the spot (intermediate
+// products of the expansion process too); 20,000 rounds without growth means everything unreferenced
+// has been released.
 func TestStringPadKeepsHeap(t *testing.T) {
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
     let s:string = ("甲乙" + "丙丁").pad_start(40, "○")
 }
 `); used > 2000 {
-		t.Fatalf("两万圈各补出一段，峰值 %d 字节：那几份翻倍用的文本大概没拆", used)
+		t.Fatalf("20,000 rounds each padding out a segment, peak %d bytes: those doubling texts probably have not been dismantled", used)
 	}
 }
 

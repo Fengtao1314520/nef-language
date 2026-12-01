@@ -20,27 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// net.go 实现 `net` 组：TCP 客户端与服务器。
-//
-// 三个事实决定这一层的形状：
-//
-//   - **一切都要经由操作系统**。winsock 位于 `ws2_32.dll`，初始化步骤（`@winsock_start`）
-//     已发在 `nef.main` 的第一条指令上，所以这里每一条例程都能直接使用套接字。
-//   - **没有线程**。`recv` 只能原地等待，所以超时是这一层的必需项：连接用"非阻塞 ＋ select"，
-//     收与发用 `SO_RCVTIMEO`／`SO_SNDTIMEO`。`accept` 不提供超时——该成员的定义就是
-//     "等待一个连接进来"，"等多久就走"需要另行定义一条规则。
-//   - **句柄是一类新资源**。它不是堆上的一块，所以不进空闲链表、不进容器、不装箱：
-//     名字到达作用域尽头时由 `@net_close` 调用一次 `closesocket`（资源归属账目中多出的一类）。
-//
-// 错误答复只占六个号（10100～10105），消息里一律带上系统给的原号码：winsock 有
-// 一千多个码，逐条赋号会超出文档与站上速查表的容量，一个不给又只能让用户猜测具体原因。
-//
-// 这一层共用同一条寄存器纪律：每一次 call 之后都视为 rax／rcx／rdx／r8～r11 已被踩过，
-// 要保留的值一律写入帧上的槽（`b.put`／`b.get`），使用时再取回——与 file.go 开头的理由相同。
-// 那几格临时数据（netHints／netRes／netFd／…）在每一条线程自己的状态块里，只被本组使用，用户无法命名：没有线程，
-// 同一时刻只有一件事在运行，与 `wPath`／`aWide` 同一个道理。
-//
-// en: net.go implements the `net` group: TCP client and server. Three facts decide this
+// net.go implements the `net` group: TCP client and server. Three facts decide this
 // layer's shape. It can only go through the operating system: winsock lives in ws2_32.dll and
 // the start-up step (@winsock_start) is already emitted as the first instruction of nef.main,
 // so every routine here may use a socket directly. There are no threads: recv can only wait in
@@ -62,26 +42,24 @@ package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// winsock 侧的常数按 Microsoft 公开的值写死，不引用头文件：产物不依赖本机安装了什么。
-//
-// en: winsock's constants are hardcoded at Microsoft's published values; no header file is
+// winsock's constants are hardcoded at Microsoft's published values; no header file is
 // imported, so nothing depends on what is installed on this machine.
 const (
-	afInet      = 2 // 自行布置 sockaddr_in 时使用（listen 只绑定 IPv4 这一族）
-	afUnspec    = 0 // 给 getaddrinfo 的提示：家族不限，v4 与 v6 都列出，逐个尝试
+	afInet      = 2 // used when laying out sockaddr_in by hand (listen binds only the IPv4 family)
+	afUnspec    = 0 // hint to getaddrinfo: no family restriction, list both v4 and v6, try each in turn
 	sockStream  = 1
 	ipProtoTCP  = 6
-	sockAnyType = 0 // 提示里协议填 0 表示"由 socket 类型决定"，本版填 TCP，不使用它
+	sockAnyType = 0 // protocol 0 in the hint means "decided by the socket type"; this version fills in TCP and does not use it
 
-	invalidSocket = int64(-1) // socket()／accept() 返回 INVALID_SOCKET 即失败
+	invalidSocket = int64(-1) // socket()/accept() returning INVALID_SOCKET means failure
 	solSocket     = 0xffff
-	soError       = 0x1004 // getsockopt 查询"该连接是否已建立"
-	soRcvTimeo    = 0x1006 // 接收方向的等待时长（一个 DWORD，毫秒）
-	soSndTimeo    = 0x1007 // 发送方向的等待时长
+	soError       = 0x1004 // getsockopt query "has this connection been established"
+	soRcvTimeo    = 0x1006 // wait duration in the receive direction (one DWORD, milliseconds)
+	soSndTimeo    = 0x1007 // wait duration in the send direction
 
-	fionBio = int64(0x4004667e) // ioctlsocket：设置／撤销非阻塞
+	fionBio = int64(0x4004667e) // ioctlsocket: set/clear non-blocking
 
-	wsaWouldblock   = int64(10035) // 非阻塞 connect 的"仍在连接"状态，不是错误
+	wsaWouldblock   = int64(10035) // the "still connecting" state of a non-blocking connect, not an error
 	wsaTimedOut     = int64(10060)
 	wsaRefused      = int64(10061)
 	wsaReset        = int64(10054)
@@ -102,7 +80,7 @@ const (
 	wsaNoHost2      = int64(11004)
 	wsaBadFlags     = int64(11010)
 
-	addrInfoSize  = 48 // Win64 的 ADDRINFOW：四个 int ＋ size_t ＋ 三个指针
+	addrInfoSize  = 48 // Win64 ADDRINFOW: four ints + size_t + three pointers
 	aiFamilyOff   = 4
 	aiTypeOff     = 8
 	aiProtoOff    = 12
@@ -110,33 +88,31 @@ const (
 	aiAddrOff     = 32
 	aiNextOff     = 40
 	sockAddrSize  = int64(16)         // sockaddr_in
-	listenBacklog = int64(0x7fffffff) // SOMAXCONN：队列长度由系统决定
+	listenBacklog = int64(0x7fffffff) // SOMAXCONN: queue length decided by the system
 )
 
-// netData 定义本组那几句报错文案。本组那九格临时数据在每一条线程的状态块里（stateCells 那张清单）。
-//
-// en: netData lays out this group's error sentences. The nine scratch cells are in each
+// netData lays out this group's error sentences. The nine scratch cells are in each
 // thread's state block (see stateCells).
 func netData(put func(name string, bs []byte)) {
-	put("sNetRefuse", strObject("连不上这个地址"))
-	put("sNetTimeout", strObject("等回应等超时了"))
-	put("sNetParse", strObject("解析不到 "))
-	put("sNetParseTail", strObject(" 这个地址"))
-	put("sNetAddr", strObject("这个地址或端口不行"))
-	put("sNetDead", strObject("这一条连接不能用了"))
-	put("sNetAsk", strObject("网络这一处没办成"))
-	put("sNetNum", strObject("（系统的号码 "))
-	put("sNetClose", strObject("）"))
+	put("sNetRefuse", strObject("cannot connect to this address"))
+	put("sNetTimeout", strObject("timed out waiting for a reply"))
+	put("sNetParse", strObject("cannot resolve "))
+	put("sNetParseTail", strObject(" (this address)"))
+	put("sNetAddr", strObject("this address or port is not usable"))
+	put("sNetDead", strObject("this connection is no longer usable"))
+	put("sNetAsk", strObject("network operation failed"))
+	put("sNetNum", strObject(" (system code "))
+	put("sNetClose", strObject(")"))
 	put("sNetDot", strObject("."))
 }
 
-// netCodeOf 是错误号码映射表：入参 rcx＝系统号码，返回 rax＝10100 段里的号码、
-// rdx＝对应句子的地址、r8＝1 表示该条要把名字拼进句子中间（只有解析失败那一条需要）。
+// netCodeOf is the error-number mapping table: input rcx = system number, returns rax = the code in the 10100 band,
+// rdx = the address of the corresponding sentence, r8 = 1 means this entry needs the name spliced into the middle of the sentence (only the parse-failure entry needs it).
 //
-// 这张表与站上 tools/ 的码表是同一份，改一处要同步改另一处。
-// 两套系统各占一段：winsock 的十九行是 `net` 组会遇到的（号码取自 WSAGetLastError），
-// winhttp 的八行是 `http` 组会遇到的（号码取自 GetLastError）；两段的号码不重叠，
-// 一张表即可走完。都未命中时落到默认码 10100 上：不新增号码，但系统原号码照原样带进消息。
+// This table is the same one as the code table in tools/ on the site; a change in one place must be synced to the other.
+// The two systems each occupy a band: the nineteen winsock rows are what the `net` group meets (numbers from WSAGetLastError),
+// the eight winhttp rows are what the `http` group meets (numbers from GetLastError); the two bands do not overlap,
+// so one table covers both. When nothing matches, it falls to the default code 10100: no new code is added, but the system's original number is carried into the message as-is.
 //
 // en: netCodeOf is the error-number table: rcx in = the system number, rax out = the code in
 // the 10100 band, rdx = the address of the message sentence, r8 = 1 meaning this one splices

@@ -14,17 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package dap 是跟编辑器说话的那一侧：标准输入收调试请求，标准输出回答复与事件。
-//
-// 报文形状是调试协议定好的：与语言服务器同一套分帧（Content-Length 加一段 JSON），
-// 里面是 seq、type（request／response／event）与 command。请求要么回成功要么回失败，
-// 停住与程序结束是这一侧主动报出去的事件。
-//
-// 真正在跑的程序不在本进程里：它跑完会自己叫操作系统结束整个进程（exit），
-// 同一进程的话协议就跟着它一起断了。所以这一侧只管翻译，子进程由命令行那一侧起，
-// 两侧之间是本机回环上的一条线（internal/debug 的 Link）。
-//
-// en: Package dap is the side that talks to the editor: it takes debug requests on standard
+// Package dap is the side that talks to the editor: it takes debug requests on standard
 // input and answers with responses and events on standard output. The message shape is fixed by
 // the Debug Adapter Protocol: the same framing as the language server (Content-Length plus a
 // JSON body), carrying seq, type (request/response/event) and command. A request gets either a
@@ -50,22 +40,14 @@ import (
 	"neflang.org/nf/internal/ls"
 )
 
-// Start 由命令行那一侧交进来：起一个被调试的子进程。port 是这一侧等它连回来的端口，
-// throwStop 是 launch.json 里 breakOnThrow 开没开（开了才在没人接住的那一次抛出停），
-// onOutput 收程序写到标准输出与标准错误上的文本，category 是 "stdout" 或 "stderr"。
-// 返回的 wait 等那个进程结束，给出它的退出码。
-//
-// en: Start is handed in by the command-line side and starts one debugged child process. port
+// Start is handed in by the command-line side and starts one debugged child process. port
 // is the port this side waits for it to connect back to, throwStop carries launch.json's
 // breakOnThrow (stop on the throw nobody catches), onOutput receives the text the program writes
 // to the screen and to standard error, and category is "stdout" or "stderr". The returned wait
 // waits for that process to end and gives its exit code.
 type Start func(program string, args []string, port string, throwStop bool, onOutput func(category, text string)) (wait func() int, err error)
 
-// 与编辑器约定的那一个线程号：调试只跟程序自己那一条线程，起出来的那一条不停，
-// 所以协议里从头到尾只有这一号。真要让两条都能停，要的是线程列表与停住事件带上各自的号。
-//
-// en: The thread id agreed with the editor: debugging follows the program's own thread only, and a
+// The thread id agreed with the editor: debugging follows the program's own thread only, and a
 // started thread never stops, so this single id is all the protocol ever sends. Letting both threads
 // stop would need a thread list and stopped events carrying each id.
 const threadID = 1

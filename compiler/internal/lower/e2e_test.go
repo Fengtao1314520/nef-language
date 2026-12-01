@@ -18,36 +18,36 @@ import (
 	"neflang.org/nf/internal/parser"
 )
 
-// build 走完整条链：词法 → 语法 → 静态检查 → 中间码 → 机器码 → PE。
-// 任何一步失败都打印中间产物，以免失败时只剩一句"跑不出来"。
+// build walks the full chain: lex → parse → static check → IR → machine code → PE.
+// Any step failure prints the intermediate product, so a failure is not just "cannot run".
 func build(t *testing.T, src string) []byte {
 	t.Helper()
 	toks, err := lexer.Lex(src)
 	if err != nil {
-		t.Fatalf("词法：%v", err)
+		t.Fatalf("lex: %v", err)
 	}
 	f, err := parser.Parse("t.nf", toks)
 	if err != nil {
-		t.Fatalf("语法：%v", err)
+		t.Fatalf("parse: %v", err)
 	}
 	prog := &check.Program{Files: []*ast.File{f}, Entry: "t.nf"}
 	errs, facts := check.RunWithFacts(prog, true)
 	if len(errs) > 0 {
-		t.Fatalf("前端：%v", errs)
+		t.Fatalf("frontend: %v", errs)
 	}
 	p, err := lower.Run(prog, facts)
 	if err != nil {
-		t.Fatalf("降级：%v", err)
+		t.Fatalf("lower: %v", err)
 	}
 	l := codegen.NewLinker()
 	d := codegen.BuildData(p)
 	entry, err := codegen.Emit(p, l, d)
 	if err != nil {
-		t.Fatalf("发射：%v\n%s", err, ir.Dump(p))
+		t.Fatalf("emit: %v\n%s", err, ir.Dump(p))
 	}
 	exe, err := l.Build(d.User, entry)
 	if err != nil {
-		t.Fatalf("装配：%v\n%s", err, ir.Dump(p))
+		t.Fatalf("assemble: %v\n%s", err, ir.Dump(p))
 	}
 	return exe
 }
@@ -61,14 +61,14 @@ func run(t *testing.T, src string) (string, int) {
 func TestPrintArithmetic(t *testing.T) {
 	got, code := run(t, "console.print(1 + 2 * 3)\n")
 	if got != "7\n" || code != 0 {
-		t.Fatalf("得到 %q 码 %d，要 \"7\\n\" 码 0", got, code)
+		t.Fatalf("got %q code %d, want \"7\\n\" code 0", got, code)
 	}
 }
 
 func TestPrintSeveralValues(t *testing.T) {
 	got, _ := run(t, "console.print(1, 2, 3)\nconsole.print()\n")
 	if got != "1 2 3\n\n" {
-		t.Fatalf("得到 %q，要 \"1 2 3\\n\\n\"", got)
+		t.Fatalf("got %q, want \"1 2 3\\n\\n\"", got)
 	}
 }
 
@@ -81,7 +81,7 @@ for (i:int from 0 until 10) {
 console.print(total)
 `)
 	if got != "45\n" {
-		t.Fatalf("得到 %q，要 \"45\\n\"", got)
+		t.Fatalf("got %q, want \"45\\n\"", got)
 	}
 }
 
@@ -96,7 +96,7 @@ method fib(n:int):int {
 console.print(fib(10), fib(1))
 `)
 	if got != "55 1\n" {
-		t.Fatalf("得到 %q，要 \"55 1\\n\"", got)
+		t.Fatalf("got %q, want \"55 1\\n\"", got)
 	}
 }
 
@@ -106,7 +106,7 @@ let name:string = "阿明"
 console.print(name, '中', true, false)
 `)
 	if got != "阿明 中 true false\n" {
-		t.Fatalf("得到 %q", got)
+		t.Fatalf("got %q", got)
 	}
 }
 
@@ -121,22 +121,23 @@ if (n == 1 || n == 7) {
 }
 `)
 	if got != "在区间里\nfalse\n" {
-		t.Fatalf("得到 %q", got)
+		t.Fatalf("got %q", got)
 	}
 }
 
 func TestExitCode(t *testing.T) {
 	_, code := run(t, "exit (100, \"要给我一个路径\")\n")
 	if code != 100 {
-		t.Fatalf("退出码 %d，要 100", code)
+		t.Fatalf("exit code %d, want 100", code)
 	}
 }
 
-// 溢出与除零必须当场抛出，形状与手写 throw 完全相同。
+// Overflow and division by zero must throw on the spot, with the same shape as a hand-written
+// throw.
 func TestIntOverflowThrows(t *testing.T) {
 	got, code := run(t, "console.print(9223372036854775807 + 1)\n")
-	if code != 1 || !strings.Contains(got, "出错了（10021）") {
-		t.Fatalf("得到 %q 码 %d，要印「出错了（10021）」并以 1 收场", got, code)
+	if code != 1 || !strings.Contains(got, "error (10021)") {
+		t.Fatalf("got %q code %d, want to print \"error (10021)\" and exit with 1", got, code)
 	}
 }
 
@@ -145,54 +146,58 @@ func TestDivZeroThrows(t *testing.T) {
 let d:int = 0
 console.print(6 / d)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10022）") {
-		t.Fatalf("得到 %q 码 %d，要印「出错了（10022）」并以 1 收场", got, code)
+	if code != 1 || !strings.Contains(got, "error (10022)") {
+		t.Fatalf("got %q code %d, want to print \"error (10022)\" and exit with 1", got, code)
 	}
 }
 
-// 最小值除以 -1 在 CPU 上是硬件异常，必须被捕获并转成 10021 号。
+// Minimum value divided by -1 is a hardware exception on the CPU; it must be caught and
+// converted to 10021.
 func TestMinDivMinusOneThrows(t *testing.T) {
 	got, code := run(t, `
 let a:int = -9223372036854775807 - 1
 let b:int = 0 - 1
 console.print(a / b)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10021）") {
-		t.Fatalf("得到 %q 码 %d", got, code)
+	if code != 1 || !strings.Contains(got, "error (10021)") {
+		t.Fatalf("got %q code %d", got, code)
 	}
 }
 
-// 不支持的写法要当场点明是哪一条，不许悄悄发出少做检查的码。
-// 样本随实现进度更换：list、dict、switch、struct、`++`／`--`、参数默认值、number.to_string、
-// 文本动作那一组、算数组（含 `math.random`）、时钟那两条、path 与 environment 两组、
-// 往外写的那四条、regular_expression 组的基本款、整只容器与盒子的打印法
-// （见 print_e2e_test.go）都已实现；剩的是它的完整语法——这一版只做子集，所以样本换成它。
-// 式子是运行期的值，编译期拒绝不了，接住它的是 10071 号那句点名的报错。
+// Unsupported forms must be named on the spot; no quietly emitting code that does fewer checks.
+// Samples change with implementation progress: list, dict, switch, struct, `++`/`--`, parameter
+// defaults, number.to_string, the text action group, the math group (including `math.random`),
+// the two clock ones, the path and environment groups, the four write-out ones, the basic
+// regular_expression group, and the print form for whole containers and boxes (see
+// print_e2e_test.go) are all implemented; what remains is its full syntax - this version only
+// does a subset, so the sample is switched to it.
+// The expression is a runtime value, cannot be rejected at compile time; what catches it is the
+// 10071 named error.
 func TestUnsupportedSaysSo(t *testing.T) {
 	got, code := run(t, "console.print(regular_expression.matches(\"a\", "+nfLit("(?=a)")+"))\n")
-	if code != 1 || !strings.Contains(got, "出错了（10071）") || !strings.Contains(got, "先行断言") {
-		t.Fatalf("没做的那一条该点名，实际 got %q 码 %d", got, code)
+	if code != 1 || !strings.Contains(got, "error (10071)") || !strings.Contains(got, "lookahead assertion") {
+		t.Fatalf("the unimplemented one should be named, actually got %q code %d", got, code)
 	}
-	// 容器的打印法已实现：同一写法现在要实际运行得出数值
+	// Container print form is implemented: the same form now actually runs and produces values
 	got, code = run(t, "let items:list<string> = [\"甲\"]\nconsole.print(items, number.to_string(items))\n")
 	if got != "[\"甲\"] [\"甲\"]\n" || code != 0 {
-		t.Fatalf("整只容器的印法没跑对：got %q 码 %d", got, code)
+		t.Fatalf("whole container print form did not run correctly: got %q code %d", got, code)
 	}
 	got, code = run(t, "console.print(regular_expression.matches(\"abc\", \"\\\\d\"), \"|\", regular_expression.matches(\"a1\", \"\\\\d\"))\n")
 	if got != "false | true\n" || code != 0 {
-		t.Fatalf("regular_expression 没跑对：got %q 码 %d", got, code)
+		t.Fatalf("regular_expression did not run correctly: got %q code %d", got, code)
 	}
 	got, code = run(t, "console.print(math.random(7, 8))\n")
 	if got != "7\n" || code != 0 {
-		t.Fatalf("math.random 没跑对：got %q 码 %d", got, code)
+		t.Fatalf("math.random did not run correctly: got %q code %d", got, code)
 	}
 	got, code = run(t, "let i:int = 0\ni++\ni++\ni--\nconsole.print(i)\n")
 	if got != "1\n" || code != 0 {
-		t.Fatalf("++ 没跑对：got %q 码 %d", got, code)
+		t.Fatalf("++ did not run correctly: got %q code %d", got, code)
 	}
 	got, code = run(t, "let n:int = 3\nconsole.print(number.to_string(n) + \" 件\")\n")
 	if got != "3 件\n" || code != 0 {
-		t.Fatalf("number.to_string 没跑对：got %q 码 %d", got, code)
+		t.Fatalf("number.to_string did not run correctly: got %q code %d", got, code)
 	}
 }
 

@@ -7,13 +7,16 @@ import (
 	"testing"
 )
 
-// TestFileWriteRoundTrip 是往外写四条成员的一次实际运行：写、读回、追加、再读回、覆盖、删掉。
-// 文件位于 %TMP% 之下，测试结束前删除，不留残余。
+// TestFileWriteRoundTrip: an actual run of the four write-out members: write, read back, append,
+// read back again, overwrite, delete.
+// The file is under %TMP%, deleted before the test ends, leaving no residue.
 //
-// 这三处行为容易被"看着对"掩盖，这条测试逐一覆盖：`file.write` 是覆盖不是追加（覆盖后只读到
-// 新内容那一行）、`file.append` 往文件末尾续接（文件不存在时先把它建出来）、
-// `length` 数的是码点不是字节（追加完那份是 8 个码点，不是 16 个字节）。
-// 最后一段验证"行尾不翻译"：写入的 `\r\n` 读回来仍是两个字符。
+// These three behaviors are easily masked by "looks right"; this test covers them one by one:
+// `file.write` is overwrite not append (after overwriting, only the new content line is read),
+// `file.append` continues at the end of the file (creates it first if it does not exist),
+// `length` counts code points not bytes (the appended copy is 8 code points, not 16 bytes).
+// The last segment verifies "line endings are not translated": the written `\r\n` reads back as
+// two characters.
 func TestFileWriteRoundTrip(t *testing.T) {
 	got, code := run(t, `let where:string = path.join(environment.get("TMP"), "nef_io_demo.txt")
 file.write(where, "第一行\n")
@@ -40,37 +43,39 @@ file.remove(crlf)
 `)
 	want := "true true\n第一行\n\n第一行\n第二行\n\n8\n覆盖了\n\nfalse\n头一遍就建\n\nfalse\n5\n"
 	if got != want || code != 0 {
-		t.Fatalf("往外写那四条不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("the four write-out members are wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestFileWriteThrows 固定错误码：写不进 10042、删不掉 10041、
-// 路径无法传递 10051、空句柄 10092——与 `file.read` 的 10041 号分工一致，每一个都固定不变。
+// TestFileWriteThrows: pins error codes: cannot write 10042, cannot delete 10041,
+// path cannot be passed 10051, empty handle 10092 - consistent with `file.read`'s 10041 division
+// of labor, each one fixed and unchanging.
 func TestFileWriteThrows(t *testing.T) {
 	cases := []struct {
 		name string
 		src  string
 		want string
 	}{
-		{"底下没有那一层目录", `file.write(path.join(environment.get("TMP"), "nef_io_none/sub.txt"), "一行")` + "\n", "出错了（10042）：写不进去这个文件"},
-		{"往目录上追加", `file.append(environment.current_directory(), "一行")` + "\n", "出错了（10042）：写不进去这个文件"},
-		{"删一个没有的", `file.remove(path.join(environment.get("TMP"), "nef_io_gone.txt"))` + "\n", "出错了（10041）：删不掉这个文件"},
-		{"删一个目录", "file.remove(environment.current_directory())\n", "出错了（10041）：删不掉这个文件"},
-		{"空路径写不出去", `file.write("", "一行")` + "\n", "出错了（10051）：这条路径本机用不了"},
-		{"空路径当一问", `console.print(file.exists(""))` + "\n", "出错了（10051）：这条路径本机用不了"},
-		{"内容是空句柄", "let z:string = null\nfile.write(\"a.txt\", z)\n", "出错了（10092）"},
-		{"路径是空句柄", "let z:string = null\nfile.remove(z)\n", "出错了（10092）"},
+		{"no such directory level below", `file.write(path.join(environment.get("TMP"), "nef_io_none/sub.txt"), "一行")` + "\n", "error (10042): cannot write to this file"},
+		{"append to a directory", `file.append(environment.current_directory(), "一行")` + "\n", "error (10042): cannot write to this file"},
+		{"delete one that does not exist", `file.remove(path.join(environment.get("TMP"), "nef_io_gone.txt"))` + "\n", "error (10041): cannot delete this file"},
+		{"delete a directory", "file.remove(environment.current_directory())\n", "error (10041): cannot delete this file"},
+		{"empty path cannot write out", `file.write("", "一行")` + "\n", "error (10051): this path is not usable on this machine"},
+		{"empty path as a query", `console.print(file.exists(""))` + "\n", "error (10051): this path is not usable on this machine"},
+		{"content is an empty handle", "let z:string = null\nfile.write(\"a.txt\", z)\n", "error (10092)"},
+		{"path is an empty handle", "let z:string = null\nfile.remove(z)\n", "error (10092)"},
 	}
 	for _, one := range cases {
 		got, c := run(t, one.src)
 		if c != 1 || !strings.Contains(got, one.want) {
-			t.Fatalf("%s：got %q 码 %d，要含 %q 码 1", one.name, got, c, one.want)
+			t.Fatalf("%s: got %q code %d, want to contain %q code 1", one.name, got, c, one.want)
 		}
 	}
 }
 
-// TestFileWriteBorrow 验证写出去的内容与路径都是只读借用：调用之后原来两个名字仍在，
-// 还能继续拿去做追加——写文件不应收走交进去的那段文本。
+// TestFileWriteBorrow: verifies that the content and path written out are both read-only borrows:
+// after the call, the original two names are still there and can still be used for appending -
+// writing a file should not take away the text handed in.
 func TestFileWriteBorrow(t *testing.T) {
 	got, code := run(t, `let where:string = path.join(environment.get("TMP"), "nef_io_borrow.txt")
 let body:string = "借一下\n"

@@ -20,36 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// http.go 实现 `http` 组的运行期入口：HTTP 客户端。
-//
-// 这一层不构造请求行、不做分帧计数，全部交给系统的 `winhttp.dll`：TLS、重定向、证书
-// 这三件事自行实现要排到 `1.0` 之后，而它们恰恰是"拷走就能跑"的脚本真正要用的。
-// winhttp 是同步接口，与没有线程的设定一致；`WinHttpSetTimeouts` 四个阶段
-// （解析、连接、发送、接收）都接收同一个毫秒数，比 `net.connect` 多管一段——
-// 那一侧 `getaddrinfo` 不接受超时，这一侧接受。
-//
-// **一次请求拆成五条例程**，由降级侧排成固定顺序（`internal/lower/lower.go` 的 `httpAction`）：
-//
-//	@http_begin(网址, 要发送的块或 0, 超时毫秒)   拆网址、打开会话、设置超时、连接、打开请求、发送、接收响应
-//	@http_status(那块 Response)              把状态码写入第一个槽
-//	@http_headers(那块 Response)             把整块原始头拆成 list<string> 写入第二个槽
-//	@http_body(那块 Response)                一圈读取一段，构造 bytes 块写入第三个槽
-//	@http_close()                              关闭那三只句柄
-//
-// 拆分的理由：一次请求要调用系统九步，中间还要拆头部、循环接收正文——全部塞进一条例程，
-// 帧上的槽要二十几个，寄存器每一次 call 之后都要重新装载，错一处就覆写别人的内存。
-// 拆开之后每一段只使用自己的那几个槽；句柄与网址保存在这一条线程的状态块里（没有线程，
-// 同一时刻只有一件事在运行，与 wPath／aBuf 同一个道理）。拆成五段同时把归属理清：
-// 三样值都由运行期直接写入那一块，降级侧没有中间值要登记，句子结束时析构的是那一块，
-// 按形状表递归。
-//
-// 错误答复沿用 `net` 那六个号（10100～10105）：winhttp 的号码由 `GetLastError`
-// 取得，折算表与 winsock 那二十行合并在 `netCodeOf` 那一张表里，消息一律带上系统原号码。
-//
-// 寄存器纪律与 net.go 相同：每一次 call 之后都视为 rax／rcx／rdx／r8～r11 已被踩过，
-// 要保留的值一律写入帧上的槽。
-//
-// en: http.go implements the runtime entries of the `http` group: an HTTP client. This layer
+// http.go implements the runtime entries of the `http` group: an HTTP client. This layer
 // neither builds a request line nor counts framing: all of it is handed to the system's
 // `winhttp.dll`. TLS, redirects and certificates would take until after 1.0 to do oneself, and
 // those three are exactly what a copy-and-run script needs. winhttp is synchronous, which fits
@@ -78,36 +49,35 @@ package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// winhttp 侧的常数按 Microsoft 公开的值写死，不引用头文件。
-//
-// en: winhttp's constants are written as Microsoft's published values; no header file is
+// winhttp's constants are written as Microsoft's published values; no header file is
 // imported.
 const (
-	portHTTP  = 80  // 网址省略端口时 http 使用的默认端口
-	portHTTPS = 443 // 同上，https 的默认端口
+	portHTTP  = 80  // default port used by http when the URL omits the port
+	portHTTPS = 443 // same, for https
 
-	accessDefaultProxy = 0          // 沿用本机的 WinHTTP 代理设置，不自行配置
-	flagSecure         = 0x00800000 // WinHttpOpenRequest：该请求走 TLS
-	crByte             = 13         // 头部区的行分隔符是 CR 紧跟 LF
+	accessDefaultProxy = 0          // use the machine's WinHTTP proxy settings, do not configure one
+	flagSecure         = 0x00800000 // WinHttpOpenRequest: this request goes over TLS
+	crByte             = 13         // the line separator in the header area is CR followed by LF
 
 	queryStatusCode     = 0x13       // WINHTTP_QUERY_STATUS_CODE
-	queryFlagNumber     = 0x20000000 // 返回的是数值，不是 "200" 三个字符
-	queryRawHeadersCRLF = 0x16       // 整块原始头，行与行之间是 CRLF
+	queryFlagNumber     = 0x20000000 // the return value is a number, not the three characters "200"
+	queryRawHeadersCRLF = 0x16       // the whole raw header block, lines separated by CRLF
 
-	// winhttp 的错误号码（winhttp.h 里 ERROR_WINHTTP_*）。前面三个本组代码自己会产生；
-	// 后面几个只出现在 `net.go` 的折算表里——它们是系统可能返回的号码。
-	// 未折算的那些落到默认码 10100 上：不新增号码，但系统原号码一律带在消息里。
-	errHttpTimeout       = 12002 // 等待响应超时
-	errHttpInternal      = 12004 // winhttp 内部错误
-	errHttpInvalidU      = 12005 // 网址无法解析（拆不出主机、端口非法、超出缓冲都归这一条）
-	errHttpNoName        = 12007 // 主机名解析失败
-	errHttpCannotConnect = 12029 // 无法建立连接
-	errHttpBadResponse   = 12030 // 服务器响应格式非法
-	errHttpConnError     = 12031 // 该连接已断开
-	errHttpSecure        = 12175 // TLS 与证书协商失败
+	// winhttp error numbers (ERROR_WINHTTP_* in winhttp.h). The first three are produced by
+	// this group's own code; the rest appear only in net.go's conversion table - they are
+	// numbers the system may return. Unconverted ones fall to the default code 10100: no new
+	// code is added, but the system's original number is always carried in the message.
+	errHttpTimeout       = 12002 // timed out waiting for a response
+	errHttpInternal      = 12004 // winhttp internal error
+	errHttpInvalidU      = 12005 // the URL cannot be parsed (no host, illegal port, or buffer overflow all map here)
+	errHttpNoName        = 12007 // host name resolution failed
+	errHttpCannotConnect = 12029 // cannot establish a connection
+	errHttpBadResponse   = 12030 // the server response is malformed
+	errHttpConnError     = 12031 // this connection has been dropped
+	errHttpSecure        = 12175 // TLS and certificate negotiation failed
 
-	httpHostCap = 256  // 主机名缓冲：宽字符个数（含结尾那个 0）
-	httpPathCap = 2048 // 路径缓冲：同上（查询串就在路径末尾，一并收下）
+	httpHostCap = 256  // host name buffer: wide character count (including the trailing 0)
+	httpPathCap = 2048 // path buffer: same (the query string sits at the end of the path and is taken along)
 	httpChunk   = 4096 // 一次 WinHttpReadData 最多读取这么多字节
 	httpFirst   = 8192 // 正文累加缓冲的初始档位
 	// 头部区转成 UTF-8 后写入这一条线程的 aBuf（正文侧是 lineCap=65536 个字节）。

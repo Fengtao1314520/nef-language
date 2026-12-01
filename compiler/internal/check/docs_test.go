@@ -11,69 +11,76 @@ import (
 	"neflang.org/nf/internal/parser"
 )
 
-// 每条示例都得编译通过（只要求通过检查，不实际运行：网络、进程、文件那几条运行要搭沙盒）。
-// 语法报错在这里也算失败，所以不复用 mustFile——那一条是 t.Fatalf，一份示例坏了会让整轮测试中断。
+// Every example must compile (only required to pass the checker, not actually run: network,
+// process, and file entries need a sandbox to run).
+// Syntax errors also count as failure here, so mustFile is not reused - that one is t.Fatalf,
+// and one broken example would abort the whole test round.
 func TestEveryStdExampleCompiles(t *testing.T) {
 	for _, k := range StdDocKeys() {
 		src := StdExample(k)
 		toks, err := lexer.Lex(src)
 		if err != nil {
-			t.Errorf("%s 的例子词法不过：%v", k, err)
+			t.Errorf("%s example does not lex: %v", k, err)
 			continue
 		}
 		f, err := parser.Parse("e.nf", toks)
 		if err != nil {
-			t.Errorf("%s 的例子语法不过：%v", k, err)
+			t.Errorf("%s example does not parse: %v", k, err)
 			continue
 		}
 		if errs := Run(&Program{Files: []*ast.File{f}, Entry: "e.nf"}); len(errs) > 0 {
-			t.Errorf("%s 的例子编译不过：%s\n原文：%s", k, strings.Join(msgs(errs), "；"), src)
+			t.Errorf("%s example does not compile: %s\nsource: %s", k, strings.Join(msgs(errs), "; "), src)
 		}
 	}
 }
 
-// 每一条内建动作都要有中文一句、英文一句、用法示例一段；表里也不许留着实际已经不存在的条目。
-// 这张表与 params.go 那张参数名表用同一批落点名，所以两边的键必须一字不差地一样。
+// Every built-in action must have a Chinese sentence, an English sentence, and a usage example;
+// the table must not keep entries that no longer exist.
+// This table and the parameter name table in params.go use the same set of landing point names,
+// so the keys on both sides must be identical.
 func TestEveryBuiltinHasBilingualDocAndExample(t *testing.T) {
 	for k, d := range stdDocs {
 		if d.Zh == "" || d.En == "" || d.Eg == "" {
-			t.Errorf("%s 三样不齐：中文 %q、英文 %q、示例 %q", k, d.Zh, d.En, d.Eg)
+			t.Errorf("%s is missing one of three: Chinese %q, English %q, example %q", k, d.Zh, d.En, d.Eg)
 		}
 		if _, ok := stdParamNames[k]; !ok {
-			t.Errorf("%s 在 stdDocs 里有，params.go 那张表里没有", k)
+			t.Errorf("%s is in stdDocs but not in the params.go table", k)
 		}
 	}
 	for k := range stdParamNames {
 		if _, ok := stdDocs[k]; !ok {
-			t.Errorf("%s 有参数名却没有说明，屏幕上会出现只有签名那一条", k)
+			t.Errorf("%s has parameter names but no description, the screen would show only the signature", k)
 		}
 	}
 
-	// 组名那一段：十四组每组的中文与英文都要有，且组名都在 stdGroups 里。
+	// The group name section: each of the fourteen groups must have Chinese and English, and all
+	// group names must be in stdGroups.
 	if len(groupDocs) != len(stdGroups) {
-		t.Errorf("组说明 %d 组，stdGroups %d 组", len(groupDocs), len(stdGroups))
+		t.Errorf("group docs %d groups, stdGroups %d groups", len(groupDocs), len(stdGroups))
 	}
 	for _, g := range stdGroups {
 		d, ok := groupDocs[g]
 		if !ok || d.Zh == "" || d.En == "" {
-			t.Errorf("组 %s 缺说明", g)
+			t.Errorf("group %s missing description", g)
 		}
 	}
 }
 
-// 落点名要能在两张真表上找得到：说明表里不许造一条语言里不存在的动作。
+// Landing point names must be findable in the two real tables: the description table must not
+// invent an action that does not exist in the language.
 func TestDocKeysResolveToRealActions(t *testing.T) {
 	for k := range stdDocs {
 		if _, ok := stdFuncs[k]; ok {
 			continue
 		}
 		if !resolvesAsMember(k) {
-			t.Errorf("%s 既不是 stdFuncs 里的落点名，也不是任何一个形状身上的成员", k)
+			t.Errorf("%s is neither a landing point name in stdFuncs nor a member on any shape", k)
 		}
 	}
 }
 
-// resolvesAsMember 识别 "list.add"、"string.slice" 这一种"形状.名字"：按那张表逐个查一遍。
+// resolvesAsMember recognizes the "shape.name" kind like "list.add", "string.slice": checks each
+// entry in that table one by one.
 func resolvesAsMember(dotName string) bool {
 	for i := 0; i < len(dotName); i++ {
 		if dotName[i] != '.' {
@@ -100,21 +107,22 @@ func resolvesAsMember(dotName string) bool {
 	return false
 }
 
-// 说明原文的写法必须与 ls 识别的那两个前缀一致：中文一段、`en: ` 一段、`例：` 一段。
+// The writing of the doc raw text must match the two prefixes that ls recognizes: a Chinese
+// segment, an `en: ` segment, and an `例：` segment.
 func TestStdDocRawShapeMatchesTheEditorPrefixes(t *testing.T) {
 	got := StdDocRaw("console.print")
 	parts := strings.Split(got, "\n\n")
 	if len(parts) != 3 {
-		t.Fatalf("说明原文该是三段，得到 %d 段：%q", len(parts), got)
+		t.Fatalf("the doc raw text should be three segments, got %d segments: %q", len(parts), got)
 	}
 	if !strings.HasSuffix(parts[0], "。") || strings.Contains(parts[0], "en:") {
-		t.Errorf("第一段该是中文那一句：%q", parts[0])
+		t.Errorf("the first segment should be the Chinese sentence: %q", parts[0])
 	}
 	if !strings.HasPrefix(parts[1], "en: ") {
-		t.Errorf("第二段该以 en: 起头：%q", parts[1])
+		t.Errorf("the second segment should start with en:: %q", parts[1])
 	}
 	if !strings.HasPrefix(parts[2], "例：\n") {
-		t.Errorf("第三段该以 例： 起头，下面一行就是示例：%q", parts[2])
+		t.Errorf("the third segment should start with 例：, and the next line is the example: %q", parts[2])
 	}
 	if StdDocRaw("没有这一条") != "" {
 		t.Error("认不出的落点名要交回空串")

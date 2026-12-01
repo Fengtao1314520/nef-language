@@ -1,22 +1,27 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// webtest_test.go 覆盖 `webtest/libs/web_test` 这两层：底下到浏览器进程那一层（启动进程、建立连接、
-// 帧的收发配对、一条命令一个编号），上面到页面与元素那一层（五种定位方式、点击与填写、断言、等待）。
+// webtest_test.go covers the two layers of `webtest/libs/web_test`: the lower layer down to the
+// browser process (spawning the process, establishing the connection, frame send/receive pairing,
+// one number per command), and the upper layer up to pages and elements (five locating methods,
+// clicking and filling, assertions, waiting).
 //
-// 七份自测用 .nf 写成，放在仓库根的 webtest/selftest 下面：
-// frame_check.nf     不启动浏览器：帧的编码与解码，拿定值逐字节比对
-// socket_check.nf    不启动浏览器：自己 listen、自己 connect，验证收到为止、两段拼成一条、ping 回 pong、答复跟在通知后面
-// page_check.nf      不启动浏览器：拿 selftest/data 那四份真实答复原文验证字段读取，以及截图写成 png
-// error_check.nf     不启动浏览器：程序不存在（10111）与等不到端口文件（200）
-// live_check.nf      启动一个 headless 浏览器：两条命令、打开一页、读标题、截一张图
-// element_check.nf   启动一个 headless 浏览器：打开 webtest/fixtures 那两份本地页面，定位、动作、断言、等待、关闭一页那三十九项
-// site_check.nf      启动一个 headless 浏览器访问真实网站：https://example.com 那八项（需要网络，失败也不跳过）
+// Seven self-tests are written in .nf and live under webtest/selftest at the repo root:
+// frame_check.nf     no browser: frame encoding and decoding, byte-by-byte against fixed values
+// socket_check.nf    no browser: own listen, own connect, verify until received, two segments join into one, ping back pong, reply follows notification
+// page_check.nf      no browser: verify field reads against the four real reply texts in selftest/data, and screenshot written as png
+// error_check.nf     no browser: program not found (10111) and port file not arriving (200)
+// live_check.nf      spawns a headless browser: two commands, open a page, read title, take a screenshot
+// element_check.nf   spawns a headless browser: open the two local pages in webtest/fixtures, locate, act, assert, wait, close a page - 39 items
+// site_check.nf      spawns a headless browser visiting a real site: the eight items at https://example.com (needs network, not skipped on failure)
 //
-// 还有一份不在 selftest 下面：webtest/cases/login.nf 是给人看的"脚本运行那一层"用例，
-// 钉在 TestWebTestRunCheck 里（六行结果：通过、通过、通过、跳过、失败、重试后通过，两份报告与一张截图）。
+// One more is not under selftest: webtest/cases/login.nf is a human-readable "script run layer"
+// case, pinned in TestWebTestRunCheck (six result lines: pass, pass, pass, skip, fail, pass after
+// retry, two reports and one screenshot).
 //
-// 启动浏览器那三条用这台机器上装着的 Chrome 或 Edge（找不到就失败，不做跳过）。
-// 只能实际启动子进程（与这个位置里别的测试同一条理由）：产物收尾是 ExitProcess。
+// The three that spawn a browser use the Chrome or Edge installed on this machine (fail if not
+// found, no skipping).
+// Can only actually spawn subprocesses (same reason as other tests here): the artifact's exit is
+// ExitProcess.
 package main
 
 import (
@@ -27,99 +32,108 @@ import (
 	"testing"
 )
 
-// webtestDir 是仓库根那个位置 webtest。
+// webtestDir is the webtest location at the repo root.
 func webtestDir(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(repoRoot(t), "webtest")
 	if _, err := os.Stat(dir); err != nil {
-		t.Fatalf("找不到 %s：%v", dir, err)
+		t.Fatalf("cannot find %s: %v", dir, err)
 	}
 	return dir
 }
 
-// runSelftest 跑一份自测，要它返回退出码 0 且最后一行是"全部通过"。
-// 不比对整份输出：那几份里"过  …"那一串会随检查项增加而变，红了看的是最后那一行与尾巴。
+// runSelftest runs a self-test, requiring exit code 0 and the last line to be "all passed".
+// Does not compare the full output: the "pass  …" sequence in those files changes as checks are
+// added; when red, look at the last line and the tail.
 func runSelftest(t *testing.T, nf string, script string, args ...string) string {
 	t.Helper()
 	argv := append([]string{filepath.Join(webtestDir(t), "selftest", script)}, args...)
 	out, code := runNf(t, nf, argv...)
 	if code != 0 {
-		t.Fatalf("%s 没跑过：退出码 %d，输出 %q", script, code, out)
+		t.Fatalf("%s did not pass: exit code %d, output %q", script, code, out)
 	}
-	if !strings.HasSuffix(out, "全部通过\n") {
-		t.Fatalf("%s 的最后一行不是\"全部通过\"：%q", script, out)
+	if !strings.HasSuffix(out, "all passed\n") {
+		t.Fatalf("%s last line is not \"all passed\": %q", script, out)
 	}
-	if strings.Contains(out, "\n不对") || strings.HasPrefix(out, "不对") {
-		t.Fatalf("%s 的输出里有失败的行：%q", script, out)
+	if strings.Contains(out, "\nfail") || strings.HasPrefix(out, "fail") {
+		t.Fatalf("%s output has a failing line: %q", script, out)
 	}
 	return out
 }
 
-// passedCount 数"通过  "那一串，少一项就是有一条检查没被执行到。
+// passedCount counts the "pass  " sequence; one fewer means a check was not executed.
 func passedCount(out string) int {
 	return strings.Count(out, "通过  ")
 }
 
-// TestWebTestFrameCheck 钉帧的编码与解码：定值两头都要一样，直跑与产物也要一样。
-// 定值的出处写在 frame_check.nf 头上那一段（RFC 6455 第 5 节那三个长度档与掩码的例子，
-// 加上从本机 Edge 155 真收下来的答复帧的形状）。
+// TestWebTestFrameCheck pins frame encoding and decoding: fixed values must match on both ends,
+// and in-memory run and product must also match.
+// The source of the fixed values is written in the header of frame_check.nf (the three length
+// tiers and mask examples from RFC 6455 section 5, plus the shape of reply frames actually
+// received from local Edge 155).
 func TestWebTestFrameCheck(t *testing.T) {
 	nf := nfExe(t)
 	out := runSelftest(t, nf, "frame_check.nf")
 	if got := passedCount(out); got != 24 {
-		t.Fatalf("帧自测跑了 %d 项，要 24 项", got)
+		t.Fatalf("frame self-test ran %d items, want 24", got)
 	}
 	src := filepath.Join(webtestDir(t), "selftest", "frame_check.nf")
 	exe := filepath.Join(t.TempDir(), "frame_check.exe")
 	if _, code := runNf(t, nf, "build", src, "-o", exe); code != 0 {
-		t.Fatalf("nf build 的退出码是 %d", code)
+		t.Fatalf("nf build exit code is %d", code)
 	}
 	built, err := exec.Command(exe).Output()
 	if err != nil {
-		t.Fatalf("跑产物失败：%v", err)
+		t.Fatalf("running product failed: %v", err)
 	}
 	if string(built) != out {
-		t.Fatalf("产物与内存里直跑不一样：产物 %q，直跑 %q", tail(string(built)), tail(out))
+		t.Fatalf("the product differs from the in-memory direct run: product %q, direct run %q", tail(string(built)), tail(out))
 	}
 }
 
-// TestWebTestSocketCheck 不起浏览器，用一对回环套接字验四件：两万个字节送出去对面
-// 收回来一模一样、一条消息被切成两段时拼得回来、对面发 ping 这一侧回 pong、
-// 答复前面先来一条不带 id 的通知时也认得回自己那一条。
+// TestWebTestSocketCheck: does not start a browser; uses a pair of loopback sockets to verify
+// four things: twenty thousand bytes sent out come back exactly the same on the other end; a
+// message split into two segments can be reassembled; when the other end sends a ping, this side
+// replies with a pong; when a notification without an id arrives before the reply, it still
+// recognizes its own one.
 func TestWebTestSocketCheck(t *testing.T) {
 	nf := nfExe(t)
 	out := runSelftest(t, nf, "socket_check.nf")
 	if got := passedCount(out); got != 8 {
-		t.Fatalf("收发那一组跑了 %d 项，要 8 项", got)
+		t.Fatalf("the send/receive group ran %d items, want 8", got)
 	}
 }
 
-// TestWebTestPageCheck 拿 selftest/data 那四份真答复原文（从本机 Chrome 155
-// 取的）验取字段与截图落成 png：不浏览器也能固定"sessionId 在 result 那个位置里"这件事。
+// TestWebTestPageCheck: takes the four real reply originals from selftest/data (captured from
+// local Chrome 155) to verify field extraction and screenshot saved as png: even without a
+// browser, it pins the fact that "sessionId is in that position in result".
 func TestWebTestPageCheck(t *testing.T) {
 	nf := nfExe(t)
 	dataDir := filepath.Join(webtestDir(t), "selftest", "data")
 	shot := filepath.Join(t.TempDir(), "shot.png")
 	out := runSelftest(t, nf, "page_check.nf", dataDir, shot)
 	if got := passedCount(out); got != 10 {
-		t.Fatalf("取字段与截图那一组跑了 %d 项，要 10 项", got)
+		t.Fatalf("the field extraction and screenshot group ran %d items, want 10", got)
 	}
 }
 
-// TestWebTestErrorCheck 钉两种起不来的情形：那个程序根本不在（语言那一侧 10111）、
-// 程序在但不是浏览器、永远不写那个端口文件（库这一侧 200）。
-// 后一种还顺带走过"失败那一趟把起的进程收掉"那一条（漏的时候实测留下 9 个进程，修完留 0 个）。
+// TestWebTestErrorCheck: pins two situations where it cannot start: the program does not exist at
+// all (language side 10111), the program exists but is not a browser and never writes that port
+// file (library side 200).
+// The latter also walks through the "the failed pass cleans up the started process" rule (when
+// missed, 9 processes were left behind in testing; after the fix, 0).
 func TestWebTestErrorCheck(t *testing.T) {
 	nf := nfExe(t)
 	profile := filepath.Join(t.TempDir(), "profiles")
 	out := runSelftest(t, nf, "error_check.nf", profile)
 	if got := passedCount(out); got != 2 {
-		t.Fatalf("起不来的两种情形跑了 %d 项，要 2 项", got)
+		t.Fatalf("the two cannot-start situations ran %d items, want 2", got)
 	}
 }
 
-// browserPath 找这台机器上那两个默认装上去的位置之一。
-// 找不到就失败，不做跳过：这个位置的测试没实际运行就等于没验证过，静默跳过最容易被当成通过。
+// browserPath finds one of the two default installation locations on this machine.
+// If not found, fail; do not skip: a test at this location that is not actually run is the same
+// as not verified; a silent skip is most easily mistaken for a pass.
 func browserPath(t *testing.T) string {
 	t.Helper()
 	candidates := []string{

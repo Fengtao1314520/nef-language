@@ -1,13 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// symbols.go 是编辑器的大纲那一条：它问"这份文件里有什么"，答复是一棵树——顶层的
-// 类型、函数与常量各自带着身上的字段与方法。
-//
-// 树的形状取自解析结果（`ast`），名字的行列取自词法层的记号，一块的结束取自那一对花括号
-// 配上的位置：这一份不另定一套"什么算声明"的规则，编辑器看到的大纲与编译器认的是同一份结构。
-// 括号还没闭合的那一份文本先补上右括号再算（见 repair.go）；补不出来的（字符串没有收尾）就答空表。
-//
-// en: symbols.go answers documentSymbol: the editor asks what a file holds and gets a tree - top
+// symbols.go answers documentSymbol: the editor asks what a file holds and gets a tree - top
 // level types, functions and constants, each carrying its own fields and methods. The shape comes
 // from the parsed AST, a name's position from the lexer's tokens, and the end of a block from where
 // its braces match up; nothing here re-decides what counts as a declaration, so the outline and the
@@ -23,17 +16,13 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// 协议里 SymbolKind 的那些数，写在这儿是为了这份文件里每一处都能对着读。
-//
-// en: The SymbolKind numbers of the protocol, kept here so every use in this file can be read
+// The SymbolKind numbers of the protocol, kept here so every use in this file can be read
 // against one table.
 var symKind = struct {
 	class, method, field, enum, intf, function, variable, constant, enumMember, structKind int
 }{5, 6, 8, 10, 11, 12, 13, 14, 22, 23}
 
-// DocumentSymbol 是大纲里的一条：名字、种类、整条声明占的行、名字本身占的行，加上孩子。
-//
-// en: DocumentSymbol is one outline entry: the name, its kind, the lines the whole declaration
+// DocumentSymbol is one outline entry: the name, its kind, the lines the whole declaration
 // spans, the lines of the name itself, and the children.
 type DocumentSymbol struct {
 	Name           string           `json:"name"`
@@ -44,10 +33,7 @@ type DocumentSymbol struct {
 	Children       []DocumentSymbol `json:"children,omitempty"`
 }
 
-// source 是一份文件在算大纲、折叠、语义着色与参数提示时要反复用到的三样东西：整份文本、
-// 它的每一行、它切出来的记号。检查算得出来时再带上那两份结果（程序与账），算不出来就是空的。
-//
-// en: source carries the three things the outline, folding, semantic colours and parameter hints
+// source carries the three things the outline, folding, semantic colours and parameter hints
 // keep needing: the whole text, its lines and its tokens. When the check does run it also carries
 // those two results - the program and its tables; otherwise they stay empty.
 type source struct {
@@ -64,10 +50,7 @@ func newSource(text string) source {
 	return source{text: text, lines: splitLines(text), toks: toks}
 }
 
-// newChecked 走一遍前端，把这一份文件的解析结果与账一并带上。原文过不去就先补上没配对的
-// 右括号再走一次（那一篇的说明在 repair.go）：屏幕上的文本与行列仍以原文为准。
-//
-// en: newChecked runs the front end and attaches this file's parsed program and tables. When the
+// newChecked runs the front end and attaches this file's parsed program and tables. When the
 // text as written cannot be parsed it first appends the unmatched closing brackets and tries again
 // (see repair.go); the text on screen and every line and column still come from the original.
 func newChecked(path, text string) source {

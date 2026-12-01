@@ -7,25 +7,30 @@ import (
 	"testing"
 )
 
-// 规则：一个式子中间那几步当场产生的值，语句走到尽头按产生的反序释放。
+// Rule: the values produced on the spot by the intermediate steps of an expression are released
+// in reverse order of production when the statement reaches its end.
 //
-// 这一族的错误形态不是"泄漏"而是"释放过早"：中间那一步的值若被下一句、桶里那个位置、
-// 或接住它的一侧还要使用，当场释放就是继续使用一个已释放的句柄。所以每一段都先把值
-// 读出来核对，再量堆。读一个位置不交出那个值，中间那几步里
-// 拼接、切出、拷出的那几块仍按这一条归还；下面每一段都只把同一个位置读一次或读两次，
-// 读两遍的段落用来证明那个位置没被读空。
+// The error form of this family is not "leak" but "release too early": if the value of an
+// intermediate step is still to be used by the next statement, the position in the bucket, or the
+// side that catches it, releasing it on the spot is continuing to use an already-released handle.
+// So each segment first reads out the values to verify, then measures the heap. Reading a position
+// does not hand out that value; the blocks concatenated, sliced out, and copied out in the
+// intermediate steps are still returned according to this rule; each segment below only reads the
+// same position once or twice, and the segments that read twice are used to prove that position
+// was not read empty.
 //
-// 顺序有要求：run() 的断言都放在 heapSlope 之前——heapSlope 会设 NEF_HEAP，
-// 之后的 run() 输出会多一行 `heap …`。
+// Order matters: all run() assertions are placed before heapSlope - heapSlope sets NEF_HEAP,
+// subsequent run() output will have an extra `heap ...` line.
 
-// TestMidReadValuesStillRight 九种写法各跑一遍，值一个都不能变。
+// TestMidReadValuesStillRight: runs each of the nine spellings once; not a single value may
+// change.
 func TestMidReadValuesStillRight(t *testing.T) {
 	got, code := run(t, `let xs:list<list<int>> = [[1, 2], [3, 4]]
 xs[0][0];
 console.print(length(xs), xs[1][0])
 `)
 	if got != "2 3\n" || code != 0 {
-		t.Fatalf("这一句没人接住、中间那一步读走的那一条：\n got %q 码 %d\nwant \"2 3\\n\"", got, code)
+		t.Fatalf("this statement is not caught, the one read out by the intermediate step:\n got %q code %d\nwant \"2 3\\n\"", got, code)
 	}
 
 	got, code = run(t, `let d:dict<string, list<int>> = {"甲": [1, 2], "乙": [3]}
@@ -33,7 +38,7 @@ d["甲"][0];
 console.print(length(d), d["乙"][0])
 `)
 	if got != "2 3\n" || code != 0 {
-		t.Fatalf("字典那一格再点一下：\n got %q 码 %d\nwant \"2 3\\n\"", got, code)
+		t.Fatalf("the dict cell poked again:\n got %q code %d\nwant \"2 3\\n\"", got, code)
 	}
 
 	got, code = run(t, `struct Rec {
@@ -45,7 +50,7 @@ cs[1].n;
 console.print(cs[0].n, cs[1].n)
 `)
 	if got != "7 8\n" || code != 0 {
-		t.Fatalf("值类型那一格读出来的拷贝拆掉之后，那一格照旧读得到：\n got %q 码 %d\nwant \"7 8\\n\"", got, code)
+		t.Fatalf("after the copy read out of the value-type cell is dismantled, that cell is still readable:\n got %q code %d\nwant \"7 8\\n\"", got, code)
 	}
 
 	got, code = run(t, `let xs:list<list<int>> = [[1, 2], [3, 4]]
@@ -53,7 +58,7 @@ console.print(xs[0][0], xs[0][1])
 console.print(length(xs))
 `)
 	if got != "1 2\n2\n" || code != 0 {
-		t.Fatalf("读两遍都读得到，容器那一格不空：\n got %q 码 %d\nwant \"1 2\\n2\\n\"", got, code)
+		t.Fatalf("reading twice both succeed, the container cell is not empty:\n got %q code %d\nwant \"1 2\\n2\\n\"", got, code)
 	}
 
 	got, code = run(t, `let xs:list<list<int>> = [[1, 2]]
@@ -61,7 +66,7 @@ let t:int = xs[0][0];
 console.print(t)
 `)
 	if got != "1\n" || code != 0 {
-		t.Fatalf("声明的初值里中间那一步：\n got %q 码 %d\nwant \"1\\n\"", got, code)
+		t.Fatalf("the intermediate step in a declaration's initial value:\n got %q code %d\nwant \"1\\n\"", got, code)
 	}
 
 	got, code = run(t, `method tail(rows:list<list<int>>):list<int> {
@@ -71,7 +76,7 @@ let back:list<int> = tail([[5, 6]])
 console.print(back[0], back[1])
 `)
 	if got != "5 6\n" || code != 0 {
-		t.Fatalf("return 交回的是摘出来的那一格：\n got %q 码 %d\nwant \"5 6\\n\"", got, code)
+		t.Fatalf("what return hands back is the cell that was taken out:\n got %q code %d\nwant \"5 6\\n\"", got, code)
 	}
 
 	got, code = run(t, `class Node {

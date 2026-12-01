@@ -14,14 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// server.go 是那一条循环：读一条报文，该答的答，该推诊断的推，直到编辑器说 exit
-// 或者把那一侧关掉（`nf lsp`）。
-//
-// 只处理这一截用得上的方法。无法识别的请求按 JSON-RPC 回 -32601，无法识别的通知直接丢：
-// 编辑器会发一大串这边根本没有的方法（代码动作、代码透镜、拖拽），回它一条"没有这个方法"
-// 比断掉那条对话好。
-//
-// en: server.go is the loop: read one message, answer what needs answering, push diagnostics
+// server.go is the loop: read one message, answer what needs answering, push diagnostics
 // when they changed, until the editor says exit or closes that end (`nf lsp`).
 // Only the methods this slice uses are handled: an unrecognised request gets JSON-RPC -32601,
 // an unrecognised notification is dropped outright. Editors send a long list of methods this
@@ -38,22 +31,15 @@ import (
 	"strings"
 )
 
-// serverVersion 是 initialize 答复里报给编辑器的版本号。编译器启动时用 SetVersion 注入，
-// 测试不注入就保持 dev——ll 包不能反过来 import cmd/nf，所以用这一个全局量接线。
-//
-// en: serverVersion is the version reported in the initialize reply. The compiler injects it at
+// serverVersion is the version reported in the initialize reply. The compiler injects it at
 // start-up through SetVersion; tests that do not inject keep "dev". The ls package cannot import
 // cmd/nf back, so this one global is the wiring.
 var serverVersion = "dev"
 
-// SetVersion 设置 initialize 答复里的版本号。只在启动时调一次。
-//
-// en: SetVersion sets the version reported by initialize. Called once at start-up.
+// SetVersion sets the version reported by initialize. Called once at start-up.
 func SetVersion(v string) { serverVersion = v }
 
-// Serve 从 r 读报文、往 w 写答复，读到 exit 或 r 到尽头就返回。
-//
-// en: Serve reads messages from r and writes replies to w, returning when exit arrives or r
+// Serve reads messages from r and writes replies to w, returning when exit arrives or r
 // reaches its end.
 func Serve(r io.Reader, w io.Writer) error {
 	s := &server{conn: NewConn(r, w), docs: map[string]string{}, checked: map[string][]string{}}
@@ -67,10 +53,11 @@ func Serve(r io.Reader, w io.Writer) error {
 		}
 		var m request
 		if err := json.Unmarshal(body, &m); err != nil {
-			// 报文连 JSON 都不是：按 JSON-RPC 的解析错误回一条，id 无从得知就写 null。
-			// 从前这里直接 continue，编辑器以为请求丢了，排查时什么线索都没有。
+			// The message is not even JSON: reply with a JSON-RPC parse error; when the id is
+			// unknown, write null. Previously this just continued, and the editor assumed the
+			// request was lost with no clue to go on.
 			s.conn.ReplyError(json.RawMessage("null"), ErrParseError,
-				"报文不是合法的 JSON-RPC 请求："+err.Error())
+				"the message is not a valid JSON-RPC request: "+err.Error())
 			continue
 		}
 		if s.handle(m) {

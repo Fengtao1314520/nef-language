@@ -1,10 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// defhover_test.go 钉光标停在定义那一行的名字上时悬停答什么：顶层函数、类体内的方法、
-// 方法自己带一层类型参数的、接口里的方法声明四种都要答得出签名，写在声明上面那段注释跟着上屏。
-// 带类型参数的函数答的是模板那一份（类型参数写自己的名字），不是文件里某一次调用落到的实例。
-//
-// en: defhover_test.go pins what hover answers when the cursor rests on the name in a definition
+// defhover_test.go pins what hover answers when the cursor rests on the name in a definition
 // line: top-level functions, methods inside a class body, methods carrying their own type
 // parameters, and method declarations inside an interface all answer with a signature, and the
 // comment written above the declaration reaches the screen. A function with type parameters
@@ -53,15 +49,13 @@ let s:string = twice("甲")
 let k:string = c.take("乙")
 `
 
-// hoverDef 问定义那一行：锚点写到名字写完为止，光标正好压在名字后面那一个字符之前。
-//
-// en: hoverDef asks about a definition line: the anchor runs to the end of the name, so the
+// hoverDef asks about a definition line: the anchor runs to the end of the name, so the
 // cursor sits right after it.
 func hoverDef(t *testing.T, anchor string) *HoverResult {
 	t.Helper()
 	h := Hover("/p/def.nf", defSrc, cursorAfter(defSrc, anchor))
 	if h == nil {
-		t.Fatalf("定义那一行上问 %q 没有答复", anchor)
+		t.Fatalf("asking about %q on the definition line got no answer", anchor)
 	}
 	return h
 }
@@ -70,7 +64,7 @@ func TestHoverOnAFunctionDefinition(t *testing.T) {
 	h := hoverDef(t, "method plain")
 	for _, w := range []string{"plain(a: int): int", "把传进来的那一个数原样返回。", "Returns the number it was given."} {
 		if !strings.Contains(h.Contents.Value, w) {
-			t.Errorf("悬停里没有 %q：%q", w, h.Contents.Value)
+			t.Errorf("hover does not contain %q: %q", w, h.Contents.Value)
 		}
 	}
 }

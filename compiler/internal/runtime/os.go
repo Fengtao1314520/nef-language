@@ -20,25 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// os.go 是 time、path、environment 这三组：问时钟、摆路径、读环境变量。
-//
-// 与 file.go 同一套前提：产物只依赖 kernel32，第五个及以后的实参落回本帧
-// [rsp+0x20] 也就是 [rbp-0xE0] 那个位置往 rbp 方向一个位置一个位置。
-//
-// 文本进来只有一条路：@to_wide 翻成宽字符摆进宽字符缓冲（`aWide`／`wPath`，各 4096 个宽字符，
-// 在每一条线程自己的状态块里）。
-// 文本出去也只有一条：先 WideCharToMultiByte 问一遍要几个字节，再翻进 aBuf 那块
-// 「占位头 16 ＋ 正文」，最后交 @str_sub 就地造对象——与 @args 那一条完全同一个写法。
-// 码点数由 @str_sub 自己数，不在这里另数一遍（规则只有一处）。
-//
-// 系统调用返回的是 **DWORD**（四个字节），rax 上面那半截是未定义的数据：凡是要拿来比大小、
-// 当长度、判成败的，一律先 zeroExtend32 洗一遍。@read_line 就出过这回事：按八个字节读了
-// `ReadFile` 的"读到了几个"，产物自己跑对、宿主在内存里直跑就错——这里统一零扩展，不再出这类错。
-//
-// 分隔符读写都认 `\` 与 `/`，补的时候补本机习惯的那个 `\`。两个都是 ASCII，而 UTF-8 的
-// 续字节一律 ≥ 0x80，所以在字节上扫不会扫进一个多字节字符中间（与 @str_case 同一条理由）。
-//
-// en: os.go is the three groups time, path and environment: ask the clock,
+// os.go is the three groups time, path and environment: ask the clock,
 // arrange a path, read the environment. Same premise as file.go: the product depends only on
 // kernel32, and the fifth and later arguments fall back to this frame's [rsp+0x20],
 // i.e. [rbp-0xE0], one slot toward rbp at a time. Text comes in through one door only: @to_wide
@@ -59,57 +41,44 @@ package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// 这三组要的那些常数。
-//
-// en: The constants those three groups need.
+// The constants those three groups need.
 const (
-	unixEpoch  = 116444736000000000 // 1601 到 1970 之间隔了多少个 100 纳秒
-	hundredNap = 10000000           // 一秒里几个 100 纳秒
-	sepA       = '\\'               // 补的时候补它
-	sepB       = '/'                // 读的时候两个都认
+	unixEpoch  = 116444736000000000 // how many 100-nanosecond units between 1601 and 1970
+	hundredNap = 10000000           // how many 100-nanosecond units in one second
+	sepA       = '\\'               // the one added when missing
+	sepB       = '/'                // both are recognised when reading
 	dotByte    = '.'
-	attrMiss   = int64(0xFFFFFFFF) // GetFileAttributesW 返回这个就是"不在"
-	codeNoEnv  = 10061             // 没有这个环境变量
-	codeEnvAsk = 10060             // 环境那一组的默认错误码
-	// wideToText 与 env／current_directory 那几条预留的位置：调用方的槽一律排在 0～9，
-	// 这两个槽固定给它们用，不与调用方的槽重叠
+	attrMiss   = int64(0xFFFFFFFF) // GetFileAttributesW returning this means "not present"
+	codeNoEnv  = 10061             // no such environment variable
+	codeEnvAsk = 10060             // the default error code for the environment group
+	// Reserved slots for wideToText and the env/current_directory routines: the caller's slots
+	// are always 0-9, and these two are fixed for them, never overlapping the caller's slots
 	wBytes = 22
 	wSrc   = 23
 )
 
-// osData 摆这一组的静态数据：那一条反斜杠、两句运行期要说的话。
-// 计时的起点与频率都在每一条线程的状态块里（stateCells 那张清单的 `perfStart`／`perfFreq`）。
-// 频率原本留静态，结果第二线程看见它非零就跳过初始化，拿本线程还是 0 的起点报出开机至今的
-// 秒数；两个格放进同一作用域才自洽。
-//
-// en: osData lays out this group's static data: that one backslash and the two runtime sentences.
+// osData lays out this group's static data: that one backslash and the two runtime sentences.
 // Both the timing origin and the frequency live in each thread's state block (perfStart/perfFreq
 // in stateCells). The frequency used to be static: a second thread saw it non-zero, skipped
 // initialization, and reported uptime since boot using its own still-zero origin. Keeping both
 // cells in the same scope makes the guard sound.
 func osData(put func(name string, bs []byte)) {
 	put("sSep", []byte{'\\'})
-	put("sNoEnv", strObject("没有这个环境变量"))
-	put("sEnvAsk", strObject("环境这一处没办成"))
+	put("sNoEnv", strObject("no such environment variable"))
+	put("sEnvAsk", strObject("environment operation failed"))
 }
 
-// @env_names()：返回 rax=一份 list<string>，装着当前进程所有环境变量的名字。
-//
-// GetEnvironmentStringsW 给出一块 "NAME=VALUE\0NAME=VALUE\0…\0\0" 的宽字符块，
-// 每条取等号前面的名字，经 WideCharToMultiByte 翻成 UTF-8，@str_sub 造文本、@list_add 收进表。
-// 只列名字，不列值。遍历完 FreeEnvironmentStringsW 归还那块内存。
-//
-// en: @env_names(): returns rax = a list<string> of every environment variable name in this
+// @env_names(): returns rax = a list<string> of every environment variable name in this
 // process. GetEnvironmentStringsW yields a wide block of "NAME=VALUE\0...\0\0"; each entry's
 // name (before the '=') is converted to UTF-8 and added to the list. Names only, no values;
 // the block is returned with FreeEnvironmentStringsW when done.
 func envNames(b *rt) {
 	const (
-		nOut  = 0 // 生成的 list
-		nBlk  = 1 // 环境块起点
-		nCur  = 2 // 当前扫到的宽字符位置
-		nName = 3 // 名字起点（块的当前位置）
-		nWide = 4 // 名字有几个宽字符
+		nOut  = 0 // the generated list
+		nBlk  = 1 // start of the environment block
+		nCur  = 2 // the current wide-character position being scanned
+		nName = 3 // start of the name (current position in the block)
+		nWide = 4 // how many wide characters the name has
 	)
 	a := b.a
 	b.prologue()
@@ -118,7 +87,7 @@ func envNames(b *rt) {
 	b.call("@list_new")
 	b.put(nOut, x64.RAX)
 
-	b.impCall("GetEnvironmentStringsW") // 无参，返回 rax=宽字符块
+	b.impCall("GetEnvironmentStringsW") // no arguments, returns rax = wide-character block
 	b.put(nBlk, x64.RAX)
 	b.get(x64.RAX, nBlk)
 	b.put(nCur, x64.RAX)
@@ -127,11 +96,11 @@ func envNames(b *rt) {
 	done := b.label()
 	a.Mark(top)
 	b.get(x64.RSI, nCur)
-	a.MovZX16(x64.RDX, x64.RSI, 0) // 当前宽字符
+	a.MovZX16(x64.RDX, x64.RSI, 0) // the current wide character
 	a.Test(x64.RDX, x64.RDX)
-	a.Jcc(x64.E, done) // 双零结尾
+	a.Jcc(x64.E, done) // double-zero terminator
 
-	// 记下名字起点，一路扫到 '=' 或 '\0'，数出宽字符个数。
+	// Record the name's start, scan to '=' or '\0', and count the wide characters.
 	b.get(x64.RAX, nCur)
 	b.put(nName, x64.RAX)
 	nameScan := b.label()
@@ -144,11 +113,11 @@ func envNames(b *rt) {
 	a.Test(x64.RDX, x64.RDX)
 	a.Jcc(x64.E, endName)
 	b.get(x64.RAX, nCur)
-	a.AddImm(x64.RAX, 2) // 一个宽字符两个字节
+	a.AddImm(x64.RAX, 2) // one wide character is two bytes
 	b.put(nCur, x64.RAX)
 	a.Jmp(nameScan)
 
-	// 名字的宽字符数 = (当前位置 - 名字起点) / 2
+	// The name's wide-character count = (current position - name start) / 2
 	a.Mark(endName)
 	b.get(x64.RAX, nCur)
 	b.get(x64.RDX, nName)
@@ -156,22 +125,23 @@ func envNames(b *rt) {
 	a.ShrImm(x64.RAX, 1)
 	b.put(nWide, x64.RAX)
 
-	// 把名字翻成 UTF-8：wideToText 从 nName/nWide 两格读，结果放在 rax。
+	// Convert the name to UTF-8: wideToText reads from the nName/nWide cells, result in rax.
 	b.get(x64.RAX, nName)
-	b.put(5, x64.RAX) // wide 起点
+	b.put(5, x64.RAX) // wide start
 	b.get(x64.RAX, nWide)
-	b.put(6, x64.RAX) // 宽字符数
+	b.put(6, x64.RAX) // wide-character count
 	b.get(x64.RAX, nWide)
 	a.Test(x64.RAX, x64.RAX)
 	skip := b.label()
-	a.Jcc(x64.E, skip) // 空名字不收
+	a.Jcc(x64.E, skip) // an empty name is not collected
 	wideToText(b, 5, 6)
 	b.get(x64.RCX, nOut)
 	a.Mov(x64.RDX, x64.RAX)
 	b.call("@list_add")
 	a.Mark(skip)
 
-	// 跳过 '=' 与后面的值，走到这一条的结尾 '\0'，再往后一个宽字符是下一条起点。
+	// Skip '=' and the value that follows, walk to this entry's trailing '\0', and the next
+	// wide character is the start of the next entry.
 	skipValue := b.label()
 	a.Mark(skipValue)
 	b.get(x64.RSI, nCur)
@@ -185,7 +155,7 @@ func envNames(b *rt) {
 	a.Jmp(skipValue)
 	a.Mark(nextEntry)
 	b.get(x64.RAX, nCur)
-	a.AddImm(x64.RAX, 2) // 越过结尾的 NUL，来到下一条（或双零的第二个）
+	a.AddImm(x64.RAX, 2) // step past the trailing NUL to the next entry (or the second of the double zero)
 	b.put(nCur, x64.RAX)
 	a.Jmp(top)
 
@@ -196,12 +166,7 @@ func envNames(b *rt) {
 	b.epilogue()
 }
 
-// @time_now()：返回 rax=从 1970-01-01 零点（UTC）到此刻的秒数。
-//
-// Windows 返回的是"从 1601 年起算的 100 纳秒位置数"，减掉中间那 369 年再除一千万。
-// 只到整数秒；语言里没有日期类型，算"跨了几天"要自己除。
-//
-// en: @time_now(): returns rax = seconds from 1970-01-01 00:00 UTC to now. Windows
+// @time_now(): returns rax = seconds from 1970-01-01 00:00 UTC to now. Windows
 // reports 100-nanosecond units since 1601, so the 369 years in between are subtracted and the
 // rest divided by ten million. Whole seconds only; there is no date type, and
 // "how many days passed" is left to the caller's own division.
@@ -213,26 +178,15 @@ func timeNow(b *rt) {
 	b.get(x64.RAX, 0)
 	a.MovImm(x64.RCX, unixEpoch)
 	a.Sub(x64.RAX, x64.RCX)
-	// 这一段一定非负（现在晚于 1970），所以走无符号除法，不碰 idiv 的符号那一套
+	// This value is always non-negative (now is after 1970), so use unsigned division and avoid
+	// idiv's sign handling
 	a.Xor(x64.RDX, x64.RDX)
 	a.MovImm(x64.RCX, hundredNap)
 	a.Div1(x64.RCX)
 	b.epilogue()
 }
 
-// @time_parts(rcx=秒, rdx=那一块 `Calendar`)：把从 1970-01-01 零点（UTC）起算的秒数拆成
-// 年、月、日、时、分、秒、星期，一个一个写进那块。什么都不返回。
-//
-// 秒数可以为负（1970 年以前）。日数与星期按"向下取整"算：`-1` 秒是 1969-12-31 的 23:59:59，
-// 不是 1970-01-01 的 -1 秒。x86 的除法向零截断、余数跟着被除数的符号，所以那两处各补一次。
-//
-// 七个偏移写死在下面：0 年、8 月、16 日、24 时、32 分、40 秒、48 星期（0 = 星期一），
-// 与 `check.calendarFields` 那张表一一对应——改字段顺序要连着改这里，反过来也是。
-//
-// 日子那一套是 Howard Hinnant 的 civil_from_days：先把位置数挪到"3 月 1 日起算"那一套，
-// 闰日就落在这一段的最后一个位置，剩下的只有除 146097、36524、1460、365、153、5 这六道。
-//
-// en: @time_parts (rcx = seconds, rdx = that `Calendar` block): split seconds since 1970-01-01
+// @time_parts (rcx = seconds, rdx = that `Calendar` block): split seconds since 1970-01-01
 // 00:00 UTC into year, month, day, hour, minute, second and weekday, writing each into the
 // block. Returns nothing. Seconds may be negative (before 1970). Day number
 // and weekday use FLOOR division: `-1` second is 1969-12-31 23:59:59, not 1970-01-01 minus one
@@ -246,13 +200,15 @@ func timeNow(b *rt) {
 func timeParts(b *rt) {
 	a := b.a
 	b.prologue()
-	// 槽位一路排开：0 秒、1 块、2 日数、3 当天第几秒、4 z、5 era、6 doe、7 yoe、
-	// 8 y、9 doy、10 mp、11 月、12 累加器、13 term、14/15 除法腾出来的手
+	// Slots laid out in order: 0 seconds, 1 block, 2 day count, 3 second-of-day, 4 z, 5 era,
+	// 6 doe, 7 yoe, 8 y, 9 doy, 10 mp, 11 month, 12 accumulator, 13 term, 14/15 hands freed
+	// by division
 	b.put(0, x64.RCX)
 	b.put(1, x64.RDX)
-	b.get(x64.RDI, 1) // 整趟只用 RDI 拿块地址：除法只动 RAX 与 RDX
+	b.get(x64.RDI, 1) // RDI holds the block address for the whole routine: division only touches RAX and RDX
 
-	// 日数 = 秒数往下取整除 86400；余数负的说明商退过了一个位置，补一次
+	// Day count = seconds floor-divided by 86400; a negative remainder means the quotient
+	// stepped back one position, so correct once
 	b.get(x64.RAX, 0)
 	a.Cqo()
 	a.MovImm(x64.RCX, 86400)
@@ -265,7 +221,7 @@ func timeParts(b *rt) {
 	a.AddImm(x64.RAX, -1)
 	b.put(2, x64.RAX)
 	a.Mark(posDay)
-	// 当天第几秒 = 秒数 - 日数*86400，落在 0～86399
+	// Second-of-day = seconds - day_count*86400, landing in 0-86399
 	b.get(x64.RAX, 2)
 	a.MovImm(x64.RCX, 86400)
 	a.Imul(x64.RAX, x64.RCX)
@@ -275,7 +231,7 @@ func timeParts(b *rt) {
 	a.Sub(x64.RAX, x64.RCX)
 	b.put(3, x64.RAX)
 
-	// 时、分、秒
+	// Hour, minute, second
 	b.get(x64.RAX, 3)
 	a.Xor(x64.RDX, x64.RDX)
 	a.MovImm(x64.RCX, 3600)
@@ -289,7 +245,8 @@ func timeParts(b *rt) {
 	a.MovStore(x64.RDI, 32, x64.RAX)
 	a.MovStore(x64.RDI, 40, x64.RDX)
 
-	// 星期：1970-01-01 是星期四，所以日数加三再对 7 取余；余数是负的就补上一个位置
+	// Weekday: 1970-01-01 was a Thursday, so add three to the day count and take mod 7; a
+	// negative remainder gets one position added back
 	b.get(x64.RAX, 2)
 	a.AddImm(x64.RAX, 3)
 	a.Cqo()
@@ -302,11 +259,11 @@ func timeParts(b *rt) {
 	a.Mark(posWeek)
 	a.MovStore(x64.RDI, 48, x64.RDX)
 
-	// z = 日数 + 719468（挪到 0000-03-01 起算）
+	// z = day count + 719468 (shift to counting from 0000-03-01)
 	b.get(x64.RAX, 2)
 	a.AddImm(x64.RAX, 719468)
 	b.put(4, x64.RAX)
-	// era = z / 146097，负的那一侧同样先退一个位置
+	// era = z / 146097; the negative side also steps back one position first
 	b.get(x64.RAX, 4)
 	a.Test(x64.RAX, x64.RAX)
 	posEra := b.label()
@@ -317,7 +274,7 @@ func timeParts(b *rt) {
 	a.MovImm(x64.RCX, 146097)
 	a.Idiv(x64.RCX)
 	b.put(5, x64.RAX)
-	// doe = z - era*146097，0～146096
+	// doe = z - era*146097, in 0-146096
 	b.get(x64.RAX, 5)
 	a.MovImm(x64.RCX, 146097)
 	a.Imul(x64.RAX, x64.RCX)
@@ -355,7 +312,7 @@ func timeParts(b *rt) {
 	a.MovImm(x64.RCX, 365)
 	a.Div1(x64.RCX)
 	b.put(7, x64.RAX)
-	// y = yoe + era*400（1 月与 2 月要再加一年，那一步在最后）
+	// y = yoe + era*400 (January and February need one more year added, that step is at the end)
 	b.get(x64.RAX, 5)
 	a.MovImm(x64.RCX, 400)
 	a.Imul(x64.RAX, x64.RCX)
@@ -385,7 +342,7 @@ func timeParts(b *rt) {
 	b.get(x64.RCX, 13)
 	a.Sub(x64.RAX, x64.RCX)
 	b.put(9, x64.RAX)
-	// mp = (5*doy + 2) / 153，这一段里 3 月是第 0 个月
+	// mp = (5*doy + 2) / 153; in this run March is month 0
 	b.get(x64.RAX, 9)
 	a.MovImm(x64.RCX, 5)
 	a.Imul(x64.RAX, x64.RCX)
@@ -394,7 +351,7 @@ func timeParts(b *rt) {
 	a.MovImm(x64.RCX, 153)
 	a.Div1(x64.RCX)
 	b.put(10, x64.RAX)
-	// 日 = doy - (153*mp + 2)/5 + 1
+	// day = doy - (153*mp + 2)/5 + 1
 	b.get(x64.RAX, 10)
 	a.MovImm(x64.RCX, 153)
 	a.Imul(x64.RAX, x64.RCX)
@@ -408,7 +365,7 @@ func timeParts(b *rt) {
 	a.Sub(x64.RAX, x64.RCX)
 	a.AddImm(x64.RAX, 1)
 	a.MovStore(x64.RDI, 16, x64.RAX)
-	// 月 = mp < 10 ? mp + 3 : mp - 9
+	// month = mp < 10 ? mp + 3 : mp - 9
 	b.get(x64.RAX, 10)
 	a.CmpImm(x64.RAX, 10)
 	lateMonth := b.label()
@@ -421,7 +378,7 @@ func timeParts(b *rt) {
 	a.Mark(doneMonth)
 	b.put(11, x64.RAX)
 	a.MovStore(x64.RDI, 8, x64.RAX)
-	// 年 = y + (月 <= 2 ? 1 : 0)
+	// year = y + (month <= 2 ? 1 : 0)
 	b.get(x64.RAX, 11)
 	a.CmpImm(x64.RAX, 2)
 	sameYear := b.label()
@@ -437,9 +394,7 @@ func timeParts(b *rt) {
 	b.epilogue()
 }
 
-// @time_elapsed()：返回 xmm0=本程序从启动到此刻跑了多少秒（含小数）。
-//
-// en: @time_elapsed(): returns xmm0 = seconds this program has been running since start-up,
+// @time_elapsed(): returns xmm0 = seconds this program has been running since start-up,
 // including the fraction.
 func timeElapsed(b *rt) {
 	a := b.a
@@ -460,7 +415,7 @@ func timeElapsed(b *rt) {
 
 	a.LeaMem(x64.RCX, x64.RBP, -16)
 	b.impCall("QueryPerformanceCounter")
-	b.get(x64.RDX, 1) // rdx=此刻的 tick 数
+	b.get(x64.RDX, 1) // rdx = the tick count at this moment
 	b.loadCell(x64.RAX, "perfStart")
 	a.Sub(x64.RDX, x64.RAX)
 	b.loadCell(x64.RAX, "perfFreq")
@@ -470,18 +425,9 @@ func timeElapsed(b *rt) {
 	b.epilogue()
 }
 
-// ---- 公共的小函数 ----
+// ---- shared helpers ----
 
-// zeroExtend32 把"系统调用刚返回的那个 DWORD"洗成干净的 64 位，并摆进第 slot 格。
-//
-// 先按四个字节落帧、再零扩展读回来——寄存器之间没有现成的"三十二位往六十四位清零"这一条，
-// 而上面那半截是未定义的数据，不洗就不能拿去比大小、当长度。
-//
-// 末了那一次**整格写回**不能省：这个位置之后还会被 `b.get` 按八个字节读走（当长度、当格数），
-// 只落四个字节的话上面那半截还是原来留在那儿的东西——@env_get 第一版就是这么触发了 10091 号：
-// 问到的格数是对的，乘二之后却变成了一个天文数字的分配请求。
-//
-// en: zeroExtend32 washes "the DWORD a system call just returned" into a clean 64-bit value and
+// zeroExtend32 washes "the DWORD a system call just returned" into a clean 64-bit value and
 // places it in slot `slot`. Store four bytes to the frame first, then zero-extend on the read
 // back: there is no ready-made 32-to-64 widening between registers, and the upper half is
 // unspecified leftover data that cannot be compared or used as a length unwashed. The final

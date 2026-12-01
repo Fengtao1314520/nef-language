@@ -12,9 +12,11 @@ import (
 	"neflang.org/nf/internal/rtfloat"
 )
 
-// TestPrintFloatMatchesReference 把机器码实现与 Go 的参考实现逐值逐字符比对：
-// 打印出的串必须完全一致。"照抄回去还是同一个数"这条规则违反时不报编译错，
-// 只会默默多一位或少一位，所以这条测试覆盖次正规、2 的整数次幂、上下端点这些角落。
+// TestPrintFloatMatchesReference: compares the machine code implementation with Go's reference
+// implementation value by value, character by character: the printed string must be exactly the
+// same. When the "copying back gives the same number" rule is violated, no compile error is
+// reported, only silently one digit more or less, so this test covers subnormals, integer powers
+// of 2, and upper/lower endpoints.
 func TestPrintFloatMatchesReference(t *testing.T) {
 	var one, zero, v01, v02 = 1.0, 0.0, 0.1, 0.2
 	vals := []float64{
@@ -24,14 +26,16 @@ func TestPrintFloatMatchesReference(t *testing.T) {
 		math.MaxFloat64, math.SmallestNonzeroFloat64, math.MaxFloat64 / 2, math.Sqrt(2),
 		one / zero, -one / zero, zero / zero,
 	}
-	// 每一个 2 的整数次幂，外加它上下各一个 ulp：半个 ulp 那条分支与平手取偶都藏在这儿
+	// Every integer power of 2, plus one ulp above and below: the half-ulp branch and tie-to-even
+	// are both hidden here
 	for _, e := range []int{-1074, -1073, -1023, -1022, -1021, -1000, -750, -500, -324,
 		-309, -308, -200, -100, -53, -52, -27, -4, -1, 0, 1, 2, 3, 21, 22, 23, 60,
 		100, 500, 971, 1022, 1023} {
 		v := math.Ldexp(1, e)
 		vals = append(vals, v, math.Nextafter(v, math.Inf(1)), math.Nextafter(v, math.Inf(-1)))
 	}
-	// 再补一批随机值：最短表示最容易在"位数刚好够"的角落出错，规律值覆盖不到
+	// Add a batch of random values: shortest representation is most likely to err in the "just
+	// enough digits" corner, which regular values cannot cover
 	rnd := rand.New(rand.NewSource(20260930))
 	for i := 0; i < 400; i++ {
 		v := math.Float64frombits(rnd.Uint64())
@@ -62,20 +66,21 @@ func TestPrintFloatMatchesReference(t *testing.T) {
 		if g != wants[i] {
 			bad++
 			if bad <= 12 {
-				t.Errorf("%s（%v）：机器码给 %q，参考版给 %q",
+				t.Errorf("%s (%v): machine code gives %q, reference gives %q",
 					texts[i], vals[i], trim(g), trim(wants[i]))
 			}
 		}
 	}
 	if bad > 0 {
-		t.Fatalf("%d／%d 个值不一致", bad, len(gots))
+		t.Fatalf("%d/%d values do not match", bad, len(gots))
 	}
 }
 
-// TestFloatCompareMatchesIEEE 验证小数比较规则：六个比较全按 IEEE 走，
-// NaN 参与大小比较结果一律为假、NaN != 任何东西为真、-0.0 == 0.0。
-// 这条测试的由来：曾有一次 ucomisd 编码出错，只有打印可用、全部比较成为非法指令，
-// 而当时没有任何测试抓到，所以这里把六个算符 × 一批角落值全铺一遍。
+// TestFloatCompareMatchesIEEE: verifies float comparison rules: all six comparisons follow IEEE,
+// NaN in magnitude comparisons is always false, NaN != anything is true, -0.0 == 0.0.
+// Origin of this test: once ucomisd encoding was wrong, only printing worked, all comparisons
+// became illegal instructions, and no test caught it at the time, so here all six operators × a
+// batch of corner values are laid out.
 func TestFloatCompareMatchesIEEE(t *testing.T) {
 	inf, negInf, nan := math.Inf(1), math.Inf(-1), math.NaN()
 	vals := []float64{0, math.Copysign(0, -1), 1, -1, 0.5, -0.5, 2, -2, inf, negInf, nan}

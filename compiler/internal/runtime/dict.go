@@ -20,74 +20,48 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// dict 与 hashset 共用的那一张表（块头＋容器对象那五个字段）。
+// dict.go implements open-addressed hash tables shared by `dict` and `hashset`.
 //
-// 桶数组每个位置 24 字节：状态、键、值。`hashset` 用不上值那个字段，但两种容器走同一条路——
-// 宁可空着八个字节，也不维护两份容易走偏的探测代码。
-// 冲突向右挪一个位置、走到末尾折回开头（线性探测）；删除不真正清除，把状态写成墓碑，
-// 否则一条键的探测链会被后半截断掉。
-//
-// 键怎么算散列、怎么算相等，记在容器对象自己身上（cMode）：再散列那一刻手上没有类型
-// 信息可用，所以这个值必须在建表时就写进去。
-//
-// en: The table shared by dict and hashset (the header plus the container object's five
-// fields). Each bucket is 24 bytes: state, key, value. A `hashset` has no use for the value
-// field, but both containers take one path - better eight unused bytes than two copies of
-// probing code that can drift apart. On collision move one slot right, wrapping at the end
-// (linear probing); a delete does not really clear the slot but writes a tombstone in the
-// state, otherwise the second half of a key's probe chain would be cut. How a key hashes and
-// how it compares equal is recorded on the container object itself (cMode): at rehash time
-// there is no type information in hand, so that value must be written when the table is built.
+// Each bucket is 24 bytes: `[+0] state | [+8] key | [+16] val` (`hashset` leaves `val` zero).
+// Collisions resolve via linear probing modulo `cCap` (always a power of two >= 8);
+// deletions write tombstones (`stateTomb`) so probe chains stay intact.
+// Key comparison/hash mode (`cMode`: 0 = 64-bit word/identity, 1 = UTF-8 string content)
+// is stored in the container header at creation time for rehashing without static type metadata.
 package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// 桶里的状态与格内偏移。
-//
-// en: Bucket states and the offsets inside a slot.
+// Bucket state values, slot offsets, and load-factor thresholds.
 const (
-	stateEmpty = 0 // 从未存过键值：探测链到此结束
-	stateUsed  = 1 // 正存着键值
-	stateTomb  = 2 // 存过、已删除：不能当链尾，但可以用来插入
+	stateEmpty = 0 // never occupied; terminates linear probe
+	stateUsed  = 1 // holds a live entry
+	stateTomb  = 2 // deleted entry; reusable for insertion, continues probe
 
 	stride = 24
 	bState = 0
 	bKey   = 8
 	bVal   = 16
 
-	// 桶数始终是 2 的幂，取余就是清高位。最少 8 个桶，装过四分之三就翻倍。
+	// Bucket capacity is a power of two >= 8; table rehashes when (len + tomb + 1) * 4 > cap * 3.
 	minBuckets = 8
 	growNum    = 3
 	growDen    = 4
 )
 
-// 散列用的那几个乘数是 64 位的位型，超出 int64 的正数范围，而 MovImm 只收 int64，
-// 所以绕一次变量：常量到不了这一步，必须经一个变量把位型搬过去。
-//
-// en: The hash multipliers are 64-bit patterns above the positive int64 range, and MovImm only
-// accepts int64, so they detour through a variable: the constant cannot reach this step and
-// must be carried by a variable holding the pattern.
+// Hash constants converted from uint64 bit patterns into signed int64 for MovImm.
 var (
-	fnvBase  = bits(0xcbf29ce484222325) // FNV-1a 的初始值
-	fnvPrime = bits(0x100000001b3)      // FNV-1a 的素数
-	mix1     = bits(0xff51afd7ed558ccd)
-	mix2     = bits(0xc4ceb9fe1a85ec53) // splitmix64 收尾那两个乘数
+	fnvBase  = bits(0xcbf29ce484222325) // FNV-1a 64-bit offset basis
+	fnvPrime = bits(0x100000001b3)      // FNV-1a 64-bit prime
+	mix1     = bits(0xff51afd7ed558ccd) // splitmix64 finalizer multiplier 1
+	mix2     = bits(0xc4ceb9fe1a85ec53) // splitmix64 finalizer multiplier 2
 	nullKey  = bits(0x5A5A5A5A)
 )
 
 func bits(v uint64) int64 { return int64(v) }
 
-// @hash(rcx=键, rdx=模式)：返回 rax=散列值。
-//
-// 模式 0 给整数家族、枚举与"按身份判等"的那些句柄：用 splitmix64 的收尾三步把一个
-// 通常很小的数分散开——不分散的话 0、1、2、3 这四个键会落在相邻的桶里。
-// 模式 1 走文本：逐字节 FNV-1a。空句柄也是合法的键，给它一个定值，不去读 [null]。
-//
-// en: @hash (rcx = key, rdx = mode): returns rax = the hash. Mode 0 serves the integer family,
-// enums and the identity-compared handles: the final three steps of splitmix64 spread a number
-// that is usually very small - without spreading, the four keys 0, 1, 2, 3 would land in
-// adjacent buckets. Mode 1 is for text: byte by byte FNV-1a. An empty handle is also a legal
-// key and gets a fixed value rather than reading [null].
+// @hash(RCX = key, RDX = mode) -> RAX = 64-bit hash.
+// Mode 0 (integers, enums, identity handles): splitmix64 3-round finalizer.
+// Mode 1 (strings): byte-wise FNV-1a; null string handles hash to fixed constant 0x5A5A5A5A.
 func hashKey(b *rt) {
 	a := b.a
 	b.prologue()
@@ -97,9 +71,9 @@ func hashKey(b *rt) {
 	num := b.label()
 	out := b.label()
 	a.Test(x64.RDX, x64.RDX)
-	a.Jcc(x64.E, num) // 模式 0 才走数字那一路
+	a.Jcc(x64.E, num) // mode 0: word/identity mix
 
-	// 文本：先取定值，再逐字节乘素数
+	// Mode 1: FNV-1a over UTF-8 payload bytes.
 	a.MovImm(x64.RAX, fnvBase)
 	b.put(2, x64.RAX)
 	b.get(x64.RSI, 0)
@@ -135,7 +109,7 @@ func hashKey(b *rt) {
 	a.MovImm(x64.RAX, 0x5A5A5A5A)
 	a.Jmp(out)
 
-	// 整数家族与句柄：分散三步
+	// Mode 0: splitmix64 finalizer.
 	a.Mark(num)
 	a.Mov(x64.RAX, x64.RCX)
 	a.Mov(x64.RSI, x64.RAX)
@@ -156,12 +130,8 @@ func hashKey(b *rt) {
 	b.epilogue()
 }
 
-// @key_eq(rcx=键甲, rdx=键乙, r8=模式)：返回 rax=1 或 0。
-// 文本按内容比（文本判等看码点序列），其余比那 64 位本身——句柄就是身份。
-//
-// en: @key_eq (rcx = key a, rdx = key b, r8 = mode): returns rax = 1 or 0. Text compares by
-// content (text equality looks at the code point sequence), everything else compares the 64
-// bits themselves - a handle is the identity.
+// @key_eq(RCX = keyA, RDX = keyB, R8 = mode) -> RAX = 1 if equal, 0 otherwise.
+// Mode 0 compares raw 64-bit values; mode 1 delegates to @str_eq.
 func keyEq(b *rt) {
 	a := b.a
 	b.prologue()
@@ -171,7 +141,7 @@ func keyEq(b *rt) {
 
 	num := b.label()
 	a.Test(x64.R8, x64.R8)
-	a.Jcc(x64.E, num) // 同上：0 比数，1 比文本内容
+	a.Jcc(x64.E, num) // mode 0: 64-bit equality; mode 1: @str_eq
 	b.get(x64.RCX, 0)
 	b.get(x64.RDX, 1)
 	b.call("@str_eq")
@@ -186,27 +156,16 @@ func keyEq(b *rt) {
 	b.epilogue()
 }
 
-// @map_find(rcx=表, rdx=键)：返回 rax=桶地址、rcx=1 命中／0 未命中。
-// 未命中时 rax 落在可插入的那个位置：探测路径上第一个空格；路径上只有墓碑就取第一个
-// 墓碑；一个都没有（整轮全是存活键）才退回起点。
-//
-// 一轮最多检查 cap 个位置。墓碑较多时表里可能一个空格都没有，不设上限就是无法结束的循环；
-// 装过四分之三就先扩容，正常路径不会走到那种局面。
-//
-// en: @map_find (rcx = table, rdx = key): returns rax = the bucket address, rcx = 1 on a hit /
-// 0 on a miss. On a miss rax lands on the position where the key can be inserted: the first
-// empty slot on the probe path; if the path holds only tombstones, the first tombstone; only
-// when there is none at all (the whole loop holds live keys) does it fall back to the start. One
-// pass checks at most cap slots: with many tombstones the table can hold no empty slot at
-// all, and without a bound the loop never ends; load factor above three quarters grows
-// first, so the normal path never reaches that state.
+// @map_find(RCX = table, RDX = key) -> RAX = bucket ptr, RCX = 1 on hit / 0 on miss.
+// On a miss, RAX points to an available bucket slot; probes at most `cCap` slots so tables
+// saturated with tombstones still terminate cleanly.
 func mapFind(b *rt) {
 	a := b.a
 	b.prologue()
-	b.put(0, x64.RCX) // 表
-	b.put(1, x64.RDX) // 要找的键
+	b.put(0, x64.RCX) // table handle
+	b.put(1, x64.RDX) // target key
 
-	// 起始桶 = 散列值 mod cap
+	// Start bucket = (hash & (cap - 1)) * stride.
 	b.get(x64.RDI, 0)
 	b.get(x64.RCX, 1)
 	a.MovLoad(x64.RDX, x64.RDI, cMode)
@@ -217,12 +176,12 @@ func mapFind(b *rt) {
 	a.And(x64.RAX, x64.R8)
 	a.MovImm(x64.R8, stride)
 	a.Imul(x64.RAX, x64.R8)
-	a.MovLoad(x64.RSI, x64.RDI, cData) // 桶数组开头
+	a.MovLoad(x64.RSI, x64.RDI, cData) // bucket array start
 	b.put(7, x64.RSI)
 	a.Add(x64.RSI, x64.RAX)
-	b.put(2, x64.RSI) // 游标
-	b.put(3, x64.RSI) // 起始格：整轮都没有可让出的位置时的回退位置
-	// 终点 = 开头 + cap*stride
+	b.put(2, x64.RSI) // current bucket cursor
+	b.put(3, x64.RSI) // initial bucket fallback
+	// End pointer = data + cap * stride.
 	a.MovLoad(x64.R9, x64.RDI, cCap)
 	a.MovImm(x64.R8, stride)
 	a.Imul(x64.R9, x64.R8)
@@ -231,9 +190,9 @@ func mapFind(b *rt) {
 	b.put(4, x64.RSI)
 	b.get(x64.RDI, 0)
 	a.MovLoad(x64.R11, x64.RDI, cCap)
-	b.put(5, x64.R11) // 还能检查几个位置
+	b.put(5, x64.R11) // remaining probe steps
 	a.MovImm(x64.RAX, 0)
-	b.put(6, x64.RAX) // 路径上第一个可让出的位置，0 表示还没有
+	b.put(6, x64.RAX) // first reusable (empty or tombstone) slot seen; 0 = none yet
 
 	top := b.label()
 	keep := b.label()
@@ -248,7 +207,7 @@ func mapFind(b *rt) {
 	b.get(x64.RSI, 2)
 	a.MovLoad(x64.RAX, x64.RSI, bState)
 
-	// 空格与墓碑都算可让出的位置，只记录遇到的第一个
+	// Record the first non-used slot (empty or tombstone) as candidate insertion point.
 	b.get(x64.RDX, 6)
 	a.Test(x64.RDX, x64.RDX)
 	a.Jcc(x64.NE, keep)
@@ -258,9 +217,9 @@ func mapFind(b *rt) {
 	a.Mark(keep)
 
 	a.CmpImm(x64.RAX, stateEmpty)
-	a.Jcc(x64.E, dead) // 遇到空格：探测链到此结束，键确定不在表里
+	a.Jcc(x64.E, dead) // empty slot terminates probe chain
 	a.CmpImm(x64.RAX, stateUsed)
-	a.Jcc(x64.NE, next) // 墓碑：跳过这个位置继续找
+	a.Jcc(x64.NE, next) // tombstone: continue probing
 	b.get(x64.RCX, 2)
 	a.MovLoad(x64.RCX, x64.RCX, bKey)
 	b.get(x64.RDX, 1)
@@ -276,7 +235,7 @@ func mapFind(b *rt) {
 	b.get(x64.RDX, 4)
 	a.Cmp(x64.RSI, x64.RDX)
 	a.Jcc(x64.B, nowrap)
-	b.get(x64.RSI, 7) // 到达终点：折回桶数组开头
+	b.get(x64.RSI, 7) // wrap around to bucket 0
 	a.Mark(nowrap)
 	b.put(2, x64.RSI)
 	b.get(x64.R11, 5)
@@ -284,7 +243,7 @@ func mapFind(b *rt) {
 	b.put(5, x64.R11)
 	a.Jcc(x64.NE, top)
 
-	// 一整轮检查完都没有命中
+	// Full table scan completed without a hit.
 	b.get(x64.RDX, 6)
 	a.Test(x64.RDX, x64.RDX)
 	a.Jcc(x64.NE, out)
@@ -295,7 +254,7 @@ func mapFind(b *rt) {
 	b.get(x64.RDX, 6)
 	a.Test(x64.RDX, x64.RDX)
 	a.Jcc(x64.E, none)
-	b.get(x64.RDX, 2) // 记过墓碑就填墓碑，不然填这个空格
+	b.get(x64.RDX, 2) // select insertion slot
 	a.Jmp(out)
 	a.Mark(none)
 	b.get(x64.RDX, 2)
@@ -311,28 +270,21 @@ func mapFind(b *rt) {
 	b.epilogue()
 }
 
-// @map_new(rcx=元素个数, rdx=类型字, r9=模式)：返回 rax=新的 dict／hashset 句柄。
-//
-// 桶数取"能装下两倍元素数"的那个 2 的幂，最少 8 个桶：留一倍余量，探测链一开始就不会太长。
-// 元素本身由调用方逐个位置用 @map_put 放入，所以返回时表是空的。
-//
-// en: @map_new (rcx = element count, rdx = type word, r9 = mode): returns rax = a new
-// dict/hashset handle. The bucket count is the power of two that "holds twice the elements", at
-// least 8 slots: doubling leaves headroom so probe chains do not start out long. The elements
-// themselves are put in by the caller one position at a time with @map_put, so the table is
-// empty when this returns.
+// @map_new(RCX = initialCount, RDX = typeTag, R8 = keyMode) -> RAX = new dict/hashset handle.
+// Allocates a bucket array sized to the smallest power of two >= max(8, initialCount * 2);
+// elements are inserted afterward by the caller via @map_put.
 func mapNew(b *rt) {
 	a := b.a
 	b.prologue()
-	// 三个参数按 Microsoft x64 落在 rcx／rdx／r8：第三个不是 r9
-	b.put(0, x64.RCX) // 个数
-	b.put(1, x64.RDX) // 类型字
-	b.put(2, x64.R8)  // 模式
+	// Win64 calling convention: arguments 1..3 arrive in RCX, RDX, R8.
+	b.put(0, x64.RCX) // expected element count
+	b.put(1, x64.RDX) // container type tag
+	b.put(2, x64.R8)  // key hash/equality mode
 
 	a.MovImm(x64.RAX, minBuckets)
-	b.put(3, x64.RAX) // cap
+	b.put(3, x64.RAX) // bucket capacity
 	b.get(x64.RAX, 0)
-	a.Add(x64.RAX, x64.RAX) // 要装下两倍
+	a.Add(x64.RAX, x64.RAX) // target >= 2 * initialCount
 	b.put(4, x64.RAX)
 	grow := b.label()
 	big := b.label()
@@ -347,16 +299,16 @@ func mapNew(b *rt) {
 	a.Jmp(grow)
 	a.Mark(big)
 
-	// 桶数组
+	// Allocate raw bucket array (typeTag = 0).
 	b.get(x64.RAX, 3)
 	a.MovImm(x64.R8, stride)
 	a.Imul(x64.RAX, x64.R8)
 	a.Mov(x64.RCX, x64.RAX)
-	a.MovImm(x64.RDX, 0) // 一段裸缓冲，不是任何对象
+	a.MovImm(x64.RDX, 0) // raw backing buffer
 	b.call("@alloc")
 	b.put(5, x64.RAX)
 
-	// 容器对象
+	// Allocate container header object.
 	a.MovImm(x64.RCX, cObjSz)
 	b.get(x64.RDX, 1)
 	b.call("@alloc")
@@ -376,19 +328,10 @@ func mapNew(b *rt) {
 	b.epilogue()
 }
 
-// @map_grow(rcx=表)：按活着的键数重摆整张表（新桶数取不小于 (cLen+1)*2 的最小 2 的幂）。
-//
-// 装载因子触发时活跃数已经过半，结果与翻倍一样；墓碑触发时活跃数很少，这一趟顺带把表缩回去，
-// 墓碑也随新桶一起消失。版本号不变——重摆不是语言层面的增删（增删由版本号那条规则管），
-// 正在遍历的那一轮持有的是旧桶数组的地址，所以重摆只能由增删触发，而增删已经先抛过 10033 号。
-//
-// en: @map_grow (rcx = table): re-places the whole table by the number of live keys (the new
-// bucket count is the smallest power of two not below (cLen+1)*2). On a load-factor trigger
-// that matches doubling; on a tombstone trigger with few live keys it also shrinks the table,
-// and the tombstones disappear with the old buckets. The version counter does not move -
-// re-placing is not a language-level add or remove (add/remove is what the version counter
-// guards), and a loop in progress holds the old bucket array's address, so growth may only be
-// triggered by an add or remove, and those already threw 10033 first.
+// @map_grow(RCX = table) -> void.
+// Rehashes live entries into a new bucket array sized to the smallest power of two >= max(minCap, (cLen + 1) * 2).
+// Doubles capacity when load-triggered and compacts/shrinks tombstone-heavy tables, resetting `cTomb` to 0
+// without touching `cVer` (the triggering insert increments `cVer`).
 func mapGrow(b *rt) {
 	a := b.a
 	b.prologue()
@@ -396,14 +339,12 @@ func mapGrow(b *rt) {
 
 	b.get(x64.RDI, 0)
 	a.MovLoad(x64.RAX, x64.RDI, cData)
-	b.put(1, x64.RAX) // 老数组（下面当游标用）
-	b.put(4, x64.RAX) // 老数组的起点：搬完要释放它
+	b.put(1, x64.RAX) // old bucket cursor
+	b.put(4, x64.RAX) // old bucket array base (freed after rehash)
 	a.MovLoad(x64.RAX, x64.RDI, cCap)
-	b.put(2, x64.RAX) // 老桶数
+	b.put(2, x64.RAX) // old bucket count
 
-	// 新桶数按活着的键算，不总是翻倍：装载因子触发时活跃数已经过半，结果与翻倍一致；
-	// 墓碑触发时活跃数很少，这一趟就把表缩回去，不然"删空再插一次"反而把表撑大。
-	// 目标取不小于 (cLen+1)*2 的最小 2 的幂，也不小于 minCap。
+	// Compute new capacity based on live entry count: smallest power of two >= max(minCap, (cLen + 1) * 2).
 	a.MovLoad(x64.RAX, x64.RDI, cLen)
 	a.AddImm(x64.RAX, 1)
 	a.Add(x64.RAX, x64.RAX)
@@ -416,7 +357,7 @@ func mapGrow(b *rt) {
 	a.Add(x64.R8, x64.R8)
 	a.Jmp(capLoop)
 	a.Mark(capDone)
-	b.put(3, x64.R8) // 新桶数
+	b.put(3, x64.R8) // new bucket count
 
 	b.get(x64.RAX, 3)
 	a.MovImm(x64.R8, stride)
@@ -426,19 +367,18 @@ func mapGrow(b *rt) {
 	b.call("@alloc")
 	b.get(x64.RDI, 0)
 	b.get(x64.R8, 3)
-	a.MovStore(x64.RDI, cCap, x64.R8) // 表已指向新数组，下面按新表放置
+	a.MovStore(x64.RDI, cCap, x64.R8)
 	a.MovStore(x64.RDI, cData, x64.RAX)
 	a.MovImm(x64.R8, 0)
 	a.MovStore(x64.RDI, cLen, x64.R8)
-	// 新桶都由 @alloc 清零，墓碑这个位置也跟着归零；不归零的话高墓碑表重摆后
-	// 仍被判成高负载，下一次插入又重摆一次。
+	// Reset tombstone count on the freshly zeroed bucket array.
 	a.MovStore(x64.RDI, cTomb, x64.R8)
 
 	walk := b.label()
 	moved := b.label()
 	skip := b.label()
 
-	// 逐桶搬：旧数组走一遍，存活的键值插入新表
+	// Reinsert all stateUsed entries from the old bucket array.
 	a.Mark(walk)
 	b.get(x64.R9, 2)
 	a.Test(x64.R9, x64.R9)
@@ -447,11 +387,10 @@ func mapGrow(b *rt) {
 	a.MovLoad(x64.RAX, x64.RSI, bState)
 	a.CmpImm(x64.RAX, stateUsed)
 	a.Jcc(x64.NE, skip)
-	// 在新表里找一个位置放入（新表容量翻倍，一定能找到空格）
 	b.get(x64.RCX, 0)
 	b.get(x64.RSI, 1)
 	a.MovLoad(x64.RDX, x64.RSI, bKey)
-	b.call("@map_find") // rax = 桶
+	b.call("@map_find") // RAX = target bucket in new array
 	a.MovImm(x64.R8, stateUsed)
 	a.MovStore(x64.RAX, bState, x64.R8)
 	b.get(x64.RSI, 1)
@@ -473,23 +412,15 @@ func mapGrow(b *rt) {
 	a.Jmp(walk)
 
 	a.Mark(moved)
-	// 旧表此时已无任何引用：正在遍历的那一轮会在下一次检查版本号时抛 10033 号，
-	// 而 @map_next 手上拿的是这一次的游标，不跨再散列。释放它。
+	// Free the old bucket array; any active iterator will fail its cVer check on the next step.
 	b.get(x64.RCX, 4)
 	b.call("@free")
 	b.epilogue()
 }
 
-// @map_put(rcx=表, rdx=键, r8=值)：有这一个键就改值，没有就添一条。
-//
-// 修改值不计入"改过几次"——键没变、桶数没变，遍历仍然安全（需要拦的是增删）。
-// 插入一条之前先看装载因子，超过四分之三就翻倍重摆，否则探测链会越拖越长。
-//
-// en: @map_put (rcx = table, rdx = key, r8 = value): replace the value if this key exists,
-// otherwise append an entry. Replacing does not count as a mutation - the key did not move and
-// the slot count did not, so iteration stays safe (what must be guarded is adding and removing).
-// Before appending, the load factor is checked and above three quarters the table doubles and
-// re-places, otherwise probe chains stretch.
+// @map_put(RCX = table, RDX = key, R8 = val) -> void.
+// Updates `val` in place if `key` exists (leaving `cVer` unchanged), or inserts a new entry
+// (rehashing first when `(cLen + cTomb + 1) * 4 > cCap * 3` and atomically incrementing `cVer`).
 func mapPut(b *rt) {
 	a := b.a
 	b.prologue()
@@ -499,8 +430,7 @@ func mapPut(b *rt) {
 
 	b.get(x64.RDI, 0)
 	a.MovLoad(x64.RAX, x64.RDI, cLen)
-	// 墓碑也占着探测链，扩容判据要算上它。只看活跃数的话，
-	// "塞满再删空"那张表会永远停在大容量上，探测链越拖越长。
+	// Include tombstones in load-factor check so deleted-then-refilled tables do not degrade.
 	a.MovLoad(x64.R8, x64.RDI, cTomb)
 	a.Add(x64.RAX, x64.R8)
 	a.AddImm(x64.RAX, 1)
@@ -520,10 +450,10 @@ func mapPut(b *rt) {
 	a.Mark(full)
 	b.get(x64.RCX, 0)
 	b.get(x64.RDX, 1)
-	b.call("@map_find") // rax=桶，rcx=1 命中
+	b.call("@map_find") // RAX = bucket, RCX = 1 on hit
 	a.Test(x64.RCX, x64.RCX)
 	a.Jcc(x64.NE, same)
-	// 落在墓碑上就是复用：墓碑少一格。@map_find 会用掉 rdi，表从帧里重取。
+	// Decrement cTomb if non-zero (reload table pointer since @map_find clobbers RDI).
 	b.get(x64.RDI, 0)
 	a.MovLoad(x64.R9, x64.RDI, cTomb)
 	a.Test(x64.R9, x64.R9)
@@ -532,7 +462,7 @@ func mapPut(b *rt) {
 	a.AddImm(x64.R9, -1)
 	a.MovStore(x64.RDI, cTomb, x64.R9)
 	a.Mark(notTomb)
-	// 插一条
+	// Populate new bucket entry.
 	a.MovImm(x64.R9, stateUsed)
 	a.MovStore(x64.RAX, bState, x64.R9)
 	b.get(x64.R9, 1)
@@ -544,7 +474,7 @@ func mapPut(b *rt) {
 	a.AddImm(x64.R9, 1)
 	a.MovStore(x64.RDI, cLen, x64.R9)
 	a.MovImm(x64.R9, 1)
-	a.LockXadd(x64.RDI, cVer, x64.R9) // 旧值留在 r9 里，没人看它
+	a.LockXadd(x64.RDI, cVer, x64.R9)
 	a.Jmp(place)
 
 	a.Mark(same)
@@ -554,13 +484,7 @@ func mapPut(b *rt) {
 	b.epilogue()
 }
 
-// @map_at(rcx=表, rdx=键)：返回 rax=值那个位置的地址。没有这个键就抛 10032 号。
-//
-// 返回地址而不是值，与 @list_at 同一个道理：读、改、读走三件事共用同一道查找。
-//
-// en: @map_at (rcx = table, rdx = key): returns rax = the address of the value slot; a missing
-// key throws code 10032. An address rather than a value, for the same reason as
-// @list_at: reading, modifying and reading out share one lookup.
+// @map_at(RCX = table, RDX = key) -> RAX = pointer to bucket `bVal` slot; throws 10032 if absent.
 func mapAt(b *rt) {
 	a := b.a
 	b.prologue()
@@ -578,10 +502,7 @@ func mapAt(b *rt) {
 	b.epilogue()
 }
 
-// @map_contains(rcx=表, rdx=键)：返回 rax=1 或 0。有键才算在，值是不是零不看。
-//
-// en: @map_contains (rcx = table, rdx = key): returns rax = 1 or 0. Presence means the key is
-// there; whether the value is zero is not looked at.
+// @map_contains(RCX = table, RDX = key) -> RAX = 1 if present, 0 if absent.
 func mapContains(b *rt) {
 	a := b.a
 	b.prologue()
@@ -596,45 +517,21 @@ func mapContains(b *rt) {
 	b.epilogue()
 }
 
-// @map_remove(rcx=表, rdx=键)：命中就把状态写成墓碑、数目减一、次数加一；未命中就原样返回。
-//
-// 不真正清除是为了探测链：把后面的连续段前移会断开其他键的链，留一个墓碑最省事。
-// 墓碑记进 cTomb，扩容判据按活跃数加墓碑数算，所以删得多、留得少的表下一次插入就会
-// 重摆一次，墓碑自然消失，不会无限堆下去。
-//
-// 返回的是被删那一条的值（未删成、以及没有值的集合类型，一律返回 0）：删成之后那一条已不在表里，
-// 语言里没有名字指向它的值，而运行期手上没有形状表，无法析构，所以交给降级侧按值的形状析构。
-// 返回之前先把值那个位置写成 0——留着就成了墓碑与降级侧的临时槽共同持有同一块。
-//
-// en: @map_remove (rcx = table, rdx = key): on a hit write a tombstone in the state, decrement
-// the count, increment the version; on a miss return as is. Not really clearing protects the
-// probe chain - shifting the run behind it forward would cut other keys' chains, so a tombstone
-// is the cheapest option. The price is that many tombstones make the table larger than it
-// really is; when the freeing work lands, a compaction can ride along. It returns the value
-// of the removed entry (0 when nothing was removed, and for the container that has no values at
-// all): after a successful removal that entry is out of the table, the language has no name
-// pointing at its value, and the runtime has no shape table to destruct it with, so lowering is
-// handed the value and destructs it by shape. The value slot is zeroed before returning -
-// leaving it would mean the tombstone and lowering's temporary slot both hold the same block.
+// @map_remove(RCX = table, RDX = key) -> RAX = removed value handle (0 if absent).
+// Marks the bucket `stateTomb`, frees owned string keys (`cMode != 0`), zeroes `bVal`, updates
+// `cLen`/`cTomb`/`cVer`, and returns the former `bVal` so lowering can run shape-based destruction.
 func mapRemove(b *rt) {
 	mapRemoveCore(b, false)
 }
 
-// @map_remove_flag 与 @map_remove 同一件事，只是返回值换成 1／0（删成／没删成）。
-//
-// 值类型（int、float、boolean、enum、unicode）那一份值本身可能就是 0，与"没删成"分不开；
-// 集合那一侧根本没有值槽位，一直答 0 也说不出删成没删成。这两种情况都没有要析构的东西，
-// 所以走这一条把问题直接问出来。
-// en: @map_remove_flag does exactly what @map_remove does, except that it answers 1/0
-// (removed / not found). A value-type value may itself be 0, and the set side has no value slot
-// at all and always answered 0, so neither could say whether the removal happened. Neither has
-// anything to dismantle, so this entry point asks the question directly.
+// @map_remove_flag(RCX = table, RDX = key) -> RAX = 1 if removed, 0 if absent.
+// Used for value-typed dicts (where a stored value of 0 is ambiguous) and hashsets.
 func mapRemoveFlag(b *rt) {
 	mapRemoveCore(b, true)
 }
 
 func mapRemoveCore(b *rt, wantFlag bool) {
-	const kValue = 4 // 被删那一条的值，保留到末尾返回
+	const kValue = 4 // removed value handle returned to caller
 	a := b.a
 	b.prologue()
 	b.put(0, x64.RCX)
@@ -645,14 +542,13 @@ func mapRemoveCore(b *rt, wantFlag bool) {
 	gone := b.label()
 	a.Test(x64.RCX, x64.RCX)
 	a.Jcc(x64.E, gone)
-	// 文本键：删除之后就再也没有和它比较的地方，这一块当场释放（"位置里的值归那个位置"）。
-	// 只释放文本——其余种类比的是那 64 位，句柄型的那一块要靠形状表析构，而形状表在运行期这头没有。
-	b.put(2, x64.RAX) // 那个位置
+	// Free the owned string key when cMode != 0; non-string keys are either value types or identity handles.
+	b.put(2, x64.RAX) // matched bucket pointer
 	a.MovLoad(x64.RDX, x64.RAX, bKey)
-	b.put(3, x64.RDX) // 键的句柄
+	b.put(3, x64.RDX) // key handle
 	a.MovLoad(x64.RDX, x64.RAX, bVal)
-	b.put(kValue, x64.RDX) // 值的句柄：末尾返回，值那个位置随后写成 0
-	b.get(x64.RAX, 0)      // 表：@map_find 把 rdi 用掉了，得从槽里再取一次
+	b.put(kValue, x64.RDX) // value handle saved before zeroing bVal
+	b.get(x64.RAX, 0)      // reload table pointer (@map_find clobbers RDI)
 	a.MovLoad(x64.R9, x64.RAX, cMode)
 	a.Test(x64.R9, x64.R9)
 	noFree := b.label()
@@ -662,7 +558,7 @@ func mapRemoveCore(b *rt, wantFlag bool) {
 	a.Mark(noFree)
 	b.get(x64.RSI, 2)
 	a.MovImm(x64.R9, stateTomb)
-	a.MovStore(x64.RSI, bState, x64.R9) // 该位置（此时 rax 里是表地址，不是桶地址）
+	a.MovStore(x64.RSI, bState, x64.R9)
 	a.Xor(x64.R9, x64.R9)
 	a.MovStore(x64.RSI, bVal, x64.R9)
 	b.get(x64.RDI, 0)
@@ -671,9 +567,9 @@ func mapRemoveCore(b *rt, wantFlag bool) {
 	a.MovStore(x64.RDI, cLen, x64.R9)
 	a.MovLoad(x64.R9, x64.RDI, cTomb)
 	a.AddImm(x64.R9, 1)
-	a.MovStore(x64.RDI, cTomb, x64.R9) // 刚留下的那个墓碑
+	a.MovStore(x64.RDI, cTomb, x64.R9)
 	a.MovImm(x64.R9, 1)
-	a.LockXadd(x64.RDI, cVer, x64.R9) // 旧值留在 r9 里，没人看它
+	a.LockXadd(x64.RDI, cVer, x64.R9)
 	if wantFlag {
 		a.MovImm(x64.RAX, 1)
 	} else {
@@ -685,22 +581,15 @@ func mapRemoveCore(b *rt, wantFlag bool) {
 	b.epilogue()
 }
 
-// @map_next(rcx=表, rdx=起始桶)：返回 rax=下一个有内容的桶，遍历结束返回 0。
-//
-// 遍历要的是"下一个有内容的桶"，中间的空格与墓碑一律跳过；顺序不作保证。
-// 终点由表自己算，不靠调用方记住，以免重摆之后仍拿着旧终点越界。
-//
-// en: @map_next (rcx = table, rdx = starting bucket): returns rax = the next bucket that holds
-// something, 0 when the walk is done. Iteration wants "the next non-empty bucket", skipping
-// empty and tombstone slots; order is not guaranteed. The end is computed from the table itself
-// rather than remembered by the caller, so a stale end cannot run past a re-placed table.
+// @map_next(RCX = table, RDX = startBucketPtr) -> RAX = next `stateUsed` bucket ptr, or 0 at end.
+// Recomputes `cData + cCap * stride` from the table header on each step.
 func mapNext(b *rt) {
 	a := b.a
 	b.prologue()
 	b.put(0, x64.RCX)
 	b.put(1, x64.RDX)
 
-	// 终点 = 开头 + 桶数*每桶字节数，由表自己算：重摆之后旧终点就作废了
+	// End pointer = cData + cCap * stride.
 	b.get(x64.RDI, 0)
 	a.MovLoad(x64.R9, x64.RDI, cData)
 	a.MovLoad(x64.R10, x64.RDI, cCap)
@@ -718,7 +607,7 @@ func mapNext(b *rt) {
 	a.Jcc(x64.AE, none)
 	a.MovLoad(x64.RAX, x64.RSI, bState)
 	a.CmpImm(x64.RAX, stateUsed)
-	a.Jcc(x64.E, got) // 命中存活的位置：返回它
+	a.Jcc(x64.E, got) // return live bucket
 	a.AddImm(x64.RSI, stride)
 	a.Jmp(top)
 

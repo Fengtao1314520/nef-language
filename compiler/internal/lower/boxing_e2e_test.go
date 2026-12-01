@@ -7,38 +7,42 @@ import (
 	"testing"
 )
 
-// TestContainerBoxingRefusedByFrontend 覆盖这条规则在后端的另一头：
-// 整只容器装箱的报错出自检查那一句，不再进"后端还没实现这些"那一组。
+// TestContainerBoxingRefusedByFrontend covers the other end of this rule on the backend:
+// the error for boxing a whole container comes from the check stage, no longer entering the
+// "backend has not implemented these" group.
 //
-// 此前它由前端放行、到发码那一步才点名，原话是"把 list<int> 装进盒子：这一条还空着，
-// 没有拆开的写法"——那是一句语言规则（盒子只装 class、struct 和值类型），
-// 被说成了后端少做了一块，还让 `nf check` 通过后的程序运行不起来。
+// Previously it was let through by the frontend and only named at the emit step, with the words
+// "boxing list<int> into a box: this one is still empty, no broken-down form" - that is a
+// language rule (a box only holds class, struct, and value types), stated as if the backend
+// had not done a piece, and it also made programs that passed `nf check` unable to run.
 func TestContainerBoxingRefusedByFrontend(t *testing.T) {
 	err := compileErr("let l:list<int> = [1]\nlet o:object = l as object\nconsole.print(o)\n")
 	if err == nil {
-		t.Fatal("整只容器装箱该拦下来")
+		t.Fatal("boxing a whole container should be caught")
 	}
 	got := err.Error()
-	if !strings.Contains(got, "装不进盒子：盒子只装 class、struct 和值类型") {
-		t.Fatalf("报错不是前端那一句：%v", got)
+	if !strings.Contains(got, "does not fit in a box: a box only holds class, struct, and value types") {
+		t.Fatalf("error is not the frontend one: %v", got)
 	}
-	if strings.Contains(got, "后端还没做到这些") {
-		t.Fatalf("这一条已改成前端规则，不该再进后端那一组：%v", got)
+	if strings.Contains(got, "backend has not implemented these") {
+		t.Fatalf("this one has been changed to a frontend rule, should not enter the backend group: %v", got)
 	}
 }
 
-// TestBoxTwiceRefusedByFrontend 覆盖重复装箱规则的另一头：`o as object`（`o` 已声明为
-// `object`）的报错出自检查那一句。此前也是检查放行、发码那一步才报"盒子转盒子这一版不发码"。
+// TestBoxTwiceRefusedByFrontend covers the other end of the double-boxing rule: the error for
+// `o as object` (where `o` is already declared as `object`) comes from the check stage.
+// Previously it was also let through by the check and only reported at the emit step as
+// "box-to-box does not emit in this version".
 func TestBoxTwiceRefusedByFrontend(t *testing.T) {
 	err := compileErr("class Bag {\n    n:int\n}\nlet o:object = new Bag(n: 1) as object\nlet p:object = o as object\nconsole.print(p)\n")
 	if err == nil {
-		t.Fatal("盒子再装箱该拦下来")
+		t.Fatal("boxing a box again should be caught")
 	}
 	got := err.Error()
-	if !strings.Contains(got, "不必再装箱") {
-		t.Fatalf("报错不是前端那一句：%v", got)
+	if !strings.Contains(got, "no need to box again") {
+		t.Fatalf("error is not the frontend one: %v", got)
 	}
-	if strings.Contains(got, "后端还没做到这些") {
-		t.Fatalf("这一条已改成前端规则，不该再进后端那一组：%v", got)
+	if strings.Contains(got, "backend has not implemented these") {
+		t.Fatalf("this one has been changed to a frontend rule, should not enter the backend group: %v", got)
 	}
 }

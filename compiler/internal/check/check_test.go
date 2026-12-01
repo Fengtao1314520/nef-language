@@ -15,17 +15,18 @@ func mustFile(t *testing.T, path, src string) *ast.File {
 	t.Helper()
 	toks, err := lexer.Lex(src)
 	if err != nil {
-		t.Fatalf("%s 词法报错：%v", path, err)
+		t.Fatalf("%s lex error: %v", path, err)
 	}
 	f, err := parser.Parse(path, toks)
 	if err != nil {
-		t.Fatalf("%s 语法报错：%v", path, err)
+		t.Fatalf("%s parse error: %v", path, err)
 	}
 	return f
 }
 
-// expectErr 跑一遍检查，要求其中一句报错与 want 一字不差。比的是 Error.Msg 那一句本体——
-// "t.nf 第 3 行第 1 列：" 那个前缀不在 Msg 里。半句过不了，改一个字就失败。
+// expectErr runs the checker once, requiring one error message to match want exactly. It
+// compares the Error.Msg body - the "t.nf line 3 column 1:" prefix is not in Msg. Half a match
+// fails; changing one character fails.
 func expectErr(t *testing.T, src, want string) {
 	t.Helper()
 	errs := Run(&Program{Files: []*ast.File{mustFile(t, "t.nf", src)}, Entry: "t.nf"})
@@ -34,14 +35,14 @@ func expectErr(t *testing.T, src, want string) {
 			return
 		}
 	}
-	t.Fatalf("没报出整句 %q；实际报错：%v", want, msgs(errs))
+	t.Fatalf("did not report the full sentence %q; actual errors: %v", want, msgs(errs))
 }
 
 func expectOK(t *testing.T, src string) {
 	t.Helper()
 	errs := Run(&Program{Files: []*ast.File{mustFile(t, "t.nf", src)}, Entry: "t.nf"})
 	if len(errs) > 0 {
-		t.Fatalf("不该报错，实际：%v", msgs(errs))
+		t.Fatalf("should not error, actual: %v", msgs(errs))
 	}
 }
 
@@ -54,37 +55,33 @@ func msgs(errs []Error) []string {
 }
 
 func TestNoImplicitConversion(t *testing.T) {
-	expectErr(t, "let f:float = 1\n", "这里要的是 float，给的是 int；类型之间不自动转换")
-	expectErr(t, "let b:byte = 300\n", "byte 只能装 0～255，这里是 300")
+	expectErr(t, "let f:float = 1\n", "expected float, got int; types do not convert automatically")
+	expectErr(t, "let b:byte = 300\n", "byte can only hold 0-255, got 300")
 	expectOK(t, "let f:float = 1.0\nlet i:int = 3\n")
 }
 
-// TestByteArithmeticPromotes 覆盖"byte 参与算术结果是 int"这一条：
-// 能否落成 `int` 就是这条规则的判定方式，所以每一种都往 `let n:int` 上放一次、往 `let c:byte` 上放一次。
-// `&`、`<<`、`~` 与 `+ - * / %` 走的是同一句。
+// TestByteArithmeticPromotes covers "byte in arithmetic yields int": whether it can land in
+// `int` is the test for this rule, so each operator is placed in `let n:int` once and in
+// `let c:byte` once. `&`, `<<`, `~` and `+ - * / %` go through the same message.
 func TestByteArithmeticPromotes(t *testing.T) {
 	for _, expr := range []string{"b + b", "b - b", "b * b", "b / b", "b % b", "b & b", "b | b", "b ^ b", "b << 3", "b >> 1", "~b"} {
 		src := "let b:byte = 200\nlet n:int = " + expr + "\n"
 		expectOK(t, src)
-		expectErr(t, "let b:byte = 200\nlet c:byte = "+expr+"\n", "这里要的是 byte，给的是 int；类型之间不自动转换")
+		expectErr(t, "let b:byte = 200\nlet c:byte = "+expr+"\n", "expected byte, got int; types do not convert automatically")
 	}
-	expectErr(t, "let b:byte = 200\nlet n:int = b + 1\n", "+ 两边必须是同一类型：byte 与 int")
+	expectErr(t, "let b:byte = 200\nlet n:int = b + 1\n", "both sides of + must be the same type: byte and int")
 }
 
-// TestByteConvert 覆盖 `as byte` 的两半：字面量在编译期就拒绝，算出来的值留给运行期。
+// TestByteConvert covers the two halves of `as byte`: literals are rejected at compile time,
+// computed values are left to the runtime.
 func TestByteConvert(t *testing.T) {
-	expectErr(t, "let n:byte = 300 as byte\n", "byte 只能装 0～255，这里是 300")
-	expectErr(t, "let n:byte = 256 as byte\n", "byte 只能装 0～255，这里是 256")
+	expectErr(t, "let n:byte = 300 as byte\n", "byte can only hold 0-255, got 300")
+	expectErr(t, "let n:byte = 256 as byte\n", "byte can only hold 0-255, got 256")
 	expectOK(t, "let n:byte = 200 as byte\n")
 	expectOK(t, "let m:int = 5\nlet n:byte = m as byte\n")
 }
 
-// TestFieldTakeFromBorrowed 覆盖只读借用边界那道规则：借来的那一个对象（遍历给出的、只读借用的
-// 参数）手里的字段不由它支配——顺着那一个对象把字段接走、装进盒子，报的都是"来路那一句"。
-// 自己持有的那一个对象，字段读进名字是交出那一条。
-// 只是顺着读一次不算接走（`console.print(o.inner.v)`），这一条必须通过，否则每次遍历都只能读一个字段。
-//
-// en: TestFieldTakeFromBorrowed covers the borrow boundary: what a borrowed object (one a walk
+// TestFieldTakeFromBorrowed covers the borrow boundary: what a borrowed object (one a walk
 // hands over, a read-only borrow parameter) holds in its fields is not its to give away - taking
 // a field into a name or boxing it reports the sentence naming where the object came from. For an
 // object the program does own, reading a field into a name is the handover rule (the field handover, see
@@ -93,29 +90,33 @@ func TestByteConvert(t *testing.T) {
 func TestFieldTakeFromBorrowed(t *testing.T) {
 	const pre = "class Inner {\n    v:int\n}\nclass Outer {\n    inner:Inner\n}\n" +
 		"let os:list<Outer> = [new Outer(inner: new Inner(v: 1))]\n"
-	const refuse = "遍历交出的 o 是只读借用，不能把里面的东西交出去"
+	const refuse = "the o handed over by the walk is a read-only borrow; the things inside cannot be handed out"
 	expectErr(t, pre+"for (o:Outer in os) {\n    let a:Inner = o.inner\n    console.print(a.v)\n}\n", refuse)
 	expectErr(t, pre+"for (o:Outer in os) {\n    let a:object = o.inner as object\n    console.print(a)\n}\n", refuse)
 	expectOK(t, pre+"for (o:Outer in os) {\n    console.print(o.inner.v, o.inner.v + 1)\n}\n")
-	// 值类型字段不在这一条里：那是整份拷贝，借用也照给
+	// Value-type fields are not in this rule: that is a full copy, and a borrow gives it just the
+	// same
 	expectOK(t, pre+"for (o:Outer in os) {\n    let n:int = o.inner.v\n    console.print(n)\n}\n")
-	// 盒子那一边只是读，不算接手：顺着拆箱读一次，容器与字段都不改动
+	// The box side is only reading, not taking over: reading through the unboxing once, neither the
+	// container nor the field is modified
 	expectOK(t, pre+"for (o:Outer in os) {\n    console.print((o.inner as object) is Inner)\n}\n")
-	// 容器那一个位置读出来的一份接不进名字：那一句通用的仍然在
+	// The one read out of that container position cannot be received into a name: that general
+	// sentence is still there
 	expectErr(t, "class Bag {\n    n:int\n}\nlet xs:list<Bag> = [new Bag(n: 1)]\nlet one:Bag = xs[0]\n",
-		"读出来的那一份是只读借用，不能收到名字里、写进字段或者交给调用方：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来")
+		"the one read out is a read-only borrow; it cannot be received into a name, written into a field, or handed to the caller: positions that can be plucked out use remove_at, d.take, or j.take to pluck them out")
 }
 
 func TestConstOnlyValueType(t *testing.T) {
-	expectErr(t, "const items:list<int> = []\n", "const 只能配值类型，这里是 list<int>")
+	expectErr(t, "const items:list<int> = []\n", "const can only pair with value types, here it is list<int>")
 	expectOK(t, "const limit:int = 100\n")
-	// 文本不可变，也没有第二个持有者能改它，所以能当常量：脚本里的常量九成是字符串。
+	// Text is immutable, and no second holder can change it, so it can be a constant: nine out of
+	// ten constants in scripts are strings.
 	expectOK(t, "const name:string = \"nef\"\nconsole.print(name)\n")
 }
 
 func TestStructLiteralMustBeComplete(t *testing.T) {
 	src := "struct Point {\n    x:int\n    y:int\n}\nlet p:Point = Point { x: 1 }\n"
-	expectErr(t, src, "Point 的字段 y 没给值：字面量要把字段列全")
+	expectErr(t, src, "the field y of Point was not given a value: a literal must list all fields")
 	expectErr(t, "struct Point {\n    x:int\n}\nlet p:Point = Point { z: 1 }\n", "Point 里没有字段 z")
 }
 

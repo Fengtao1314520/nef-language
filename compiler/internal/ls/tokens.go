@@ -1,15 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// tokens.go 是语义着色那一条：语法文件（TextMate）按字面的样子着色，认不出"这一个 `half`
-// 是声明还是调用"、"这一个 `n` 是参数还是局部量"。这一条把检查器已经算出来的答案交给编辑器，
-// 于是同一个名字在屏幕上有它该有的那一档颜色。
-//
-// 答案全部来自现成的三处：顶层定义取自解析结果，名字绑到哪儿取自 `Facts.Binds`，
-// 关键字与内建名字取自词法层那两张表（这一路跳过它们，那一档由语法文件负责）。
-// 括号还没闭合的文本先补右括号再算（见 repair.go）；补不出来的（字符串没有收尾）就整片不报，
-// 屏幕上仍然有语法文件给的那一套颜色。
-//
-// en: tokens.go is semantic highlighting. A TextMate grammar colours by appearance and cannot tell
+// tokens.go is semantic highlighting. A TextMate grammar colours by appearance and cannot tell
 // whether this `half` is a declaration or a call, or whether this `n` is a parameter or a local.
 // This hands the editor what the checker already worked out, so each name gets the colour it
 // should have. Everything comes from tables that already exist: top-level definitions from the
@@ -27,42 +18,32 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// 协议里的记号种类，顺序就是发给编辑器那张表里的顺序：改这里的顺序要同步改那张表。
-//
-// en: The token kinds of the protocol; their order is the order of the legend sent to the editor,
+// The token kinds of the protocol; their order is the order of the legend sent to the editor,
 // so changing it here means changing the legend too.
 var tokType = struct {
 	typ, class, structKind, intf, enum, enumMember, parameter, variable, constant, property, function, method int
 }{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
 
-// 记号的附加属性：declaration 是"这一个是名字被写下来的地方"，readonly 是写定之后不能再改的那两个。
-//
-// en: The token modifiers: declaration marks where a name was written, readonly marks the two
+// The token modifiers: declaration marks where a name was written, readonly marks the two
 // forms that cannot be assigned again.
 const (
 	modDeclaration = 1 << iota
 	modReadonly
 )
 
-// mark 是一个记号要发出去的那一档颜色。
-//
-// en: mark is the colour one token is sent with.
+// mark is the colour one token is sent with.
 type mark struct {
 	kind      int
 	modifiers int
 }
 
-// SemanticLegend 是这一份答复的图例：编辑器拿它把下面的序号换成主题里的颜色。
-//
-// en: SemanticLegend is the key for the numbers below; the editor turns them into theme colours.
+// SemanticLegend is the key for the numbers below; the editor turns them into theme colours.
 type SemanticLegend struct {
 	TokenTypes     []string `json:"tokenTypes"`
 	TokenModifiers []string `json:"tokenModifiers"`
 }
 
-// semanticLegend 交出这张表的内容：种类与附加属性各自的顺序，与发出去的序号是同一份约定。
-//
-// en: semanticLegend hands over the table itself: the order of kinds and modifiers, the same
+// semanticLegend hands over the table itself: the order of kinds and modifiers, the same
 // convention the emitted numbers are written against.
 func semanticLegend() SemanticLegend {
 	return SemanticLegend{
@@ -74,10 +55,7 @@ func semanticLegend() SemanticLegend {
 	}
 }
 
-// SemanticTokens 是协议要求的整份记号表：五个数一组（行差、列差、长度、种类、附加属性），
-// 按出现顺序排，每一项相对前一项记差值。文本里的记号位置一律按 UTF-16 列从 0 数。
-//
-// en: SemanticTokens is the protocol's whole-document list: five integers per token (delta line,
+// SemanticTokens is the protocol's whole-document list: five integers per token (delta line,
 // delta start, length, type, modifiers), in order, each relative to the previous one, with
 // UTF-16 columns counted from 0.
 func SemanticTokens(path, text string) []int {
@@ -87,7 +65,7 @@ func SemanticTokens(path, text string) []int {
 	}
 	found := map[int]mark{}
 
-	// 一、顶层定义与身上的成员：这些位置是名字被写下来的那一个地方。
+	// 1. Top-level definitions and their members: these positions are where the name was written.
 	for _, f := range src.files() {
 		if f.Path != path {
 			continue
@@ -102,8 +80,9 @@ func SemanticTokens(path, text string) []int {
 		}
 	}
 
-	// 二、名字写到别处时绑的是谁：参数、局部量、字段、顶层那两份都在这一张表里。
-	// 位置对不上这一份文件的记号就丢掉——那是这一次编译里另一份文件里的同一行号。
+	// 2. What a name written elsewhere binds to: parameters, locals, fields and the two top-level
+	// kinds are all in this one table. A position that does not match a token in this file is
+	// dropped - it is the same line number in another file of this compile.
 	if src.facts != nil {
 		for n, b := range src.facts.Binds {
 			p := n.Where()
@@ -118,11 +97,7 @@ func SemanticTokens(path, text string) []int {
 		}
 	}
 
-	// 三、剩下的问检查器：点号后面那一个名字，认成员那一步已经说出它是字段还是方法，
-	// 照它给档；检查器没记上的（这一趟没走到那一步）才退回按字面形状补——后面接左括号的是方法，
-	// 不接的是字段。再剩下的名字是这一份或别处定义过的类型名。
-	//
-	// en: The rest goes to the checker: for the name after a dot it already worked out whether it
+	// 3. The rest goes to the checker: for the name after a dot it already worked out whether it
 	// is a field or a method, so that answer paints the token; only what the table misses (the
 	// stretch checking never reached) falls back on appearance - a bracket after it means method,
 	// none means field. Remaining names are type types declared here or elsewhere.
@@ -164,9 +139,7 @@ func SemanticTokens(path, text string) []int {
 	return encodeTokens(src, found)
 }
 
-// memberOwnerNotes 把检查器认出来的每一次 `.名字` 按记号位置排成一张表。
-//
-// en: memberOwnerNotes lays the checker's resolved `.name` answers out by token position.
+// memberOwnerNotes lays the checker's resolved `.name` answers out by token position.
 func (s source) memberOwnerNotes() map[int]check.MemberNote {
 	out := map[int]check.MemberNote{}
 	if s.facts == nil {
@@ -182,9 +155,7 @@ func (s source) memberOwnerNotes() map[int]check.MemberNote {
 	return out
 }
 
-// markOfMember 把检查器那一种成员换成协议里的一档。
-//
-// en: markOfMember turns one kind the checker named into the protocol's colour.
+// markOfMember turns one kind the checker named into the protocol's colour.
 func markOfMember(note check.MemberNote) mark {
 	switch note.Kind {
 	case check.MemberMethod, check.MemberStd, check.MemberPkgFunc:
@@ -197,9 +168,7 @@ func markOfMember(note check.MemberNote) mark {
 	return mark{kind: tokType.property}
 }
 
-// markOfBind 把检查器那条绑定换成协议里的一档。
-//
-// en: markOfBind turns one binding the checker recorded into a protocol kind.
+// markOfBind turns one binding the checker recorded into a protocol kind.
 func markOfBind(b check.Bind) mark {
 	switch b.By {
 	case check.BindParam:
@@ -212,9 +181,7 @@ func markOfBind(b check.Bind) mark {
 	return mark{kind: tokType.variable}
 }
 
-// declaredTypeOf 把一个写在源码里的类型名换成协议里的那一档。
-//
-// en: declaredTypeOf turns a type name written in the source into the matching protocol kind.
+// declaredTypeOf turns a type name written in the source into the matching protocol kind.
 func declaredTypeOf(facts *check.Facts, name string) (int, bool) {
 	if facts == nil {
 		return 0, false
@@ -236,9 +203,7 @@ func declaredTypeOf(facts *check.Facts, name string) (int, bool) {
 	return tokType.typ, true
 }
 
-// markDef 记一条顶层定义的名字，顺带把它身上的字段、方法与参数都记上。
-//
-// en: markDef records a top-level definition's name and, along the way, its fields, methods and
+// markDef records a top-level definition's name and, along the way, its fields, methods and
 // parameters.
 func (s source) markDef(found map[int]mark, d ast.Def) {
 	switch x := d.(type) {
@@ -298,9 +263,7 @@ func kindOfObject(kind string) int {
 	return tokType.class
 }
 
-// markName 从声明开头往后找到那一个名字的记号：关键字在前，名字在后。
-//
-// en: markName walks forward from where a declaration starts to the token that is the name: the
+// markName walks forward from where a declaration starts to the token that is the name: the
 // keyword comes first, the name after it.
 func (s source) markName(found map[int]mark, line, col int, name string, kind int, mods ...int) {
 	idx, ok := s.nameTokenOf(line, col, name)
@@ -314,9 +277,7 @@ func (s source) markName(found map[int]mark, line, col int, name string, kind in
 	found[idx] = mark{kind: kind, modifiers: all}
 }
 
-// tokenIndexOf 按行列找到那一个记号；找不到就是别的文件里同样位置的那一个，不该着色。
-//
-// en: tokenIndexOf finds a token by line and column; no match means that position belongs to
+// tokenIndexOf finds a token by line and column; no match means that position belongs to
 // another file in this run and must not be coloured here.
 func (s source) tokenIndexOf(line, col int) (int, bool) {
 	for i := range s.toks {
@@ -331,9 +292,7 @@ func (s source) tokenIndexOf(line, col int) (int, bool) {
 	return 0, false
 }
 
-// encodeTokens 把这一张表按协议排好序、记成差值串。
-//
-// en: encodeTokens sorts that table and writes it as the protocol's delta list.
+// encodeTokens sorts that table and writes it as the protocol's delta list.
 func encodeTokens(s source, found map[int]mark) []int {
 	list := make([]int, 0, len(found))
 	for idx := range found {
@@ -353,7 +312,7 @@ func encodeTokens(s source, found map[int]mark) []int {
 		line, char := t.Line-1, s.u16Col(t.Line, t.Col)
 		dChar := char - prevChar
 		if line != prevLine {
-			dChar = char // 换行之后给的是绝对列，协议按这一条走
+			dChar = char // after a line change the column is absolute, as the protocol requires
 		}
 		out = append(out, line-prevLine, dChar, utf16Len(t.Text), found[idx].kind, found[idx].modifiers)
 		prevLine, prevChar = line, char
@@ -361,10 +320,7 @@ func encodeTokens(s source, found map[int]mark) []int {
 	return out
 }
 
-// u16Col 把词法层按字符计的列（从 1 数）换成协议按 UTF-16 计的列（从 0 数）。名字都是 ASCII，
-// 这一步只在同一行里前面出现过非 ASCII 字符（字符串、注释）时才真的起作用。
-//
-// en: u16Col converts the lexer's 1-based character column into the protocol's 0-based UTF-16
+// u16Col converts the lexer's 1-based character column into the protocol's 0-based UTF-16
 // column. Names are ASCII, so this only matters when the same line holds a non-ASCII string or
 // comment before the name.
 func (s source) u16Col(line, col int) int {
@@ -373,9 +329,7 @@ func (s source) u16Col(line, col int) int {
 	return utf16Len(string(runes[:n]))
 }
 
-// u16LenOfToken 是一个记号占的 UTF-16 长度。
-//
-// en: u16LenOfToken is how many UTF-16 units one token spans.
+// u16LenOfToken is how many UTF-16 units one token spans.
 func (s source) u16LenOfToken(t lexer.Tok) int {
 	if t.Kind != lexer.Name {
 		return utf16Len(t.Text)

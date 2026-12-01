@@ -1,16 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// 注释里的用词检查：本仓库定过的叫法不许退回旧名，也不许出现大厂黑话与 AI 口语。
-//
-// 与同目录另两份检查的分工：那一条管注释里不许引用只在本地留存的材料，`site/tools-site/rhythm.mjs`
-// 的表管站上正文，这一条管其余代码注释（Go、Nef、TS、MJS）。新词进哪一张表由它可能出现的位置决定；
-// 两处都会出现时两张表一起加，并注明另一处已经加过。
-//
-// 只扫注释部分，注释里被引号或反引号括起来的那一段（编译器原话、标识符）不参与比对：那一段是
-// 程序输出或语言里的记号，动它要走版本那一轮。2026-10-31 之后这张表里的词在报错原话里一个都没有，
-// 所以豁免只对将来新增的句子有效，不是给旧词留的口子。
-//
-// en: Terminology check for code comments. The other two checks cover citations in comments and the
+// Terminology check for code comments. The other two checks cover citations in comments and the
 // prose of the published site; this one covers Go, Nef, TypeScript and JavaScript comments. Quoted
 // spans inside a comment (a compiler sentence, an identifier) are exempt, because that text is
 // program output and changing it is a language-visible decision.
@@ -25,7 +15,8 @@ import (
 	"testing"
 )
 
-// bannedInComments 是注释里不许出现的写法，键是要找的词，值是应当改成的说法。
+// bannedInComments lists the spellings that must not appear in comments; the key is the word to
+// find and the value is the replacement.
 var bannedInComments = map[string]string{
 	"交回": "返回", "那一格": "那个位置", "这一格": "这个位置", "空出一格": "留出一个位置",
 	"真跑": "实际运行", "把手": "句柄", "每圈": "每轮", "拆盒": "拆箱", "答案卷": "对照表",
@@ -35,7 +26,8 @@ var bannedInComments = map[string]string{
 	"沉淀": "积累", "抓手": "关键措施", "闭环": "完整流程", "赋能": "提供", "收口": "结束",
 	"盖穿": "写坏", "操心": "另外照看",
 	"就红": "就失败", "门面交出的东西": "门面导出的类型",
-	// "交出"只管所有权转移，`export` 那件事写"导出"。这几个旧说法不许回到注释里。
+	// "交出" covers only ownership transfer; the `export` action is written as "导出". These old
+	// spellings must not return to comments.
 	"包交出来": "包导出", "对外交出": "导出", "挂 export": "写 export", "挂过包": "导入过",
 	"交出来的数": "导出的数", "交出来的类型别名": "导出的类型别名",
 }
@@ -43,7 +35,8 @@ var bannedInComments = map[string]string{
 var quotedSpan = regexp.MustCompile(`"[^"]*"|'[^']*'|` + "`[^`]*`")
 
 func commentTermsExemptPaths(rel string) bool {
-	// 编译器输入样本与测试数据：那里的文字是别的检查的输入，不参与用词统一。
+	// Compiler input samples and test data: the text there is input to other checks and does not
+	// participate in terminology unification.
 	return strings.Contains(rel, filepath.Join("testdata", "proj")) ||
 		strings.Contains(rel, "selftest"+string(os.PathSeparator)+"data")
 }
@@ -66,7 +59,7 @@ func TestCommentsUseTheAgreedTerms(t *testing.T) {
 		}
 		ext := filepath.Ext(p)
 		if ext == ".go" && strings.Contains(p, "testdata") {
-			return nil // 编译器输入样本，注释随样本一起喂给编译器
+			return nil // compiler input samples; comments are fed to the compiler with the samples
 		}
 		if !exts[ext] {
 			return nil
@@ -90,16 +83,16 @@ func TestCommentsUseTheAgreedTerms(t *testing.T) {
 					if len(text) > 80 {
 						text = append(text[:80], []rune("…")...)
 					}
-					hits = append(hits, filepath.ToSlash(rel)+":"+strconv.Itoa(i+1)+" 「"+word+"」应作「"+want+"」  "+string(text))
+					hits = append(hits, filepath.ToSlash(rel)+":"+strconv.Itoa(i+1)+" '""+word+"'" should be '""+want+"'"  "+string(text))
 				}
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("走仓库失败：%v", err)
+		t.Fatalf("cannot walk the repository: %v", err)
 	}
 	if len(hits) > 0 {
-		t.Errorf("注释里有 %d 处旧叫法或黑话：\n%s", len(hits), strings.Join(hits, "\n"))
+		t.Errorf("%d comments use old terms or jargon:\n%s", len(hits), strings.Join(hits, "\n"))
 	}
 }

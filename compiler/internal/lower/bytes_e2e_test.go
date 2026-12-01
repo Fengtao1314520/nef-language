@@ -12,18 +12,22 @@ import (
 	"testing"
 )
 
-// bytes_e2e_test.go 覆盖两件事：
+// bytes_e2e_test.go covers two things:
 //
-// 一、`file.read_bytes` 与 `file.write_bytes` 这一对在类型更换之后仍正常工作——
-// 返回与收下的不再是 `list<byte>`，而是 `bytes` 那块连续内存。
-// 错误码一个没改：读不到仍是 10041，写不进仍是 10042，路径转换不了仍是 10051。
+// One, the `file.read_bytes` and `file.write_bytes` pair still works normally after the type
+// change - what is returned and received is no longer `list<byte>`, but the contiguous memory
+// block of `bytes`.
+// No error code changed: unreadable is still 10041, unwritable is still 10042, path not
+// convertible is still 10051.
 //
-// 二、`bytes` 类型本身：`bytes.allocate(容量)`、`length`、下标读写、`slice(start, end)`、
-// 打印形状、空句柄、越界，以及"块由谁释放"的规则。
+// Two, the `bytes` type itself: `bytes.allocate(capacity)`, `length`, index read/write,
+// `slice(start, end)`, print shape, empty handle, out of bounds, and the "who releases the
+// block" rule.
 
-// TestFileReadBytes 使用二进制数据：`FF FE` 打头那段不是合法 UTF-8，`file.read` 在它上面抛 10044，
-// 这一条照样返回那十个字节。0 与 0x80 原样保留、`\r\n` 不作修改、甲仍是三个字节，
-// 长度就是字节数（`file.size` 与它相等正是这一点）。
+// TestFileReadBytes uses binary data: the `FF FE`-prefixed segment is not valid UTF-8, `file.read`
+// throws 10044 on it, and this one still returns those ten bytes. 0 and 0x80 are preserved as-is,
+// `\r\n` is not modified, 甲 is still three bytes, and the length is the byte count (`file.size`
+// being equal to it is exactly this point).
 func TestFileReadBytes(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "raw.bin")
@@ -44,11 +48,12 @@ console.print(file.size("`+pp+`") == length(buf))
 `)
 	want := "10\n255 254 65\n13 10\n231 172 172\n0 128\ntrue\n"
 	if got != want || code != 0 {
-		t.Fatalf("得到 %q 码 %d，要 %q", got, code, want)
+		t.Fatalf("got %q code %d, want %q", got, code, want)
 	}
 }
 
-// TestFileReadBytesNoUTF8Check 验证"字节这条路不做编码校验"：同一段字节，文本那条路抛 10044，字节这条路交出长度。
+// TestFileReadBytesNoUTF8Check verifies "the bytes path does not do encoding validation": the same
+// bytes, the text path throws 10044, the bytes path returns the length.
 func TestFileReadBytesNoUTF8Check(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "坏字节.bin")
@@ -61,17 +66,18 @@ let p:string = "`+pp+`"
 console.print(length(file.read_bytes(p)))
 `)
 	if got != "3\n" || code != 0 {
-		t.Fatalf("字节读该照样交回三个字节：got %q 码 %d", got, code)
+		t.Fatalf("bytes read should still return three bytes: got %q code %d", got, code)
 	}
 	if text, textCode := run(t, `console.print(file.read("`+pp+`"))`); textCode != 1 ||
-		!strings.Contains(text, "10044）：文件不是合法的 UTF-8") {
-		t.Fatalf("同一段字节走文本那一条要撞 10044：%q 码 %d", text, textCode)
+		!strings.Contains(text, "10044): file is not valid UTF-8") {
+		t.Fatalf("the same bytes going through the text path should hit 10044: %q code %d", text, textCode)
 	}
 }
 
-// TestFileBytesRoundTrip 把全 256 个字节值写出去再读回来：一个不多、一个不少、顺序不变，
-// 总和 0+1+…+255 = 32640 是最直接的证据。往那个槽位里写要写成 `i as byte`——
-// 语言规矩是算术两侧必须同类型，`byte` 自己不作运算的两侧。
+// TestFileBytesRoundTrip writes out all 256 byte values and reads them back: not one more, not
+// one less, order unchanged, the sum 0+1+...+255 = 32640 is the most direct evidence. Writing to
+// that slot must be written as `i as byte` - the language rule is that both sides of arithmetic
+// must be the same type, and `byte` itself does not sit on either side of an operation.
 func TestFileBytesRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.ToSlash(filepath.Join(dir, "all.bin"))

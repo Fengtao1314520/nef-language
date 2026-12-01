@@ -11,16 +11,17 @@ import (
 	"neflang.org/nf/internal/exetest"
 )
 
-// runStdin 与 run 相同，另外把输入的字节传给产物进程的标准输入。
+// runStdin is the same as run, additionally passing the input bytes to the artifact process's
+// stdin.
 func runStdin(t *testing.T, src, stdin string) (string, int) {
 	t.Helper()
 	r := exetest.RunStdin(t, build(t, src), "t.exe", stdin)
 	return r.Stdout, r.Code
 }
 
-// TestFileReadWhole 整份文件读入。一起覆盖三处边界行为：
-// length 数的是码点不是字节、开头的 BOM 被去掉、`\r\n` 原样保留。
-// 路径中含中文，同时验证 UTF-8→UTF-16 的那次转换。
+// TestFileReadWhole: reads the whole file. Covers three boundary behaviors together:
+// length counts code points not bytes, the leading BOM is stripped, `\r\n` is preserved as-is.
+// The path contains Chinese, also verifying the UTF-8→UTF-16 conversion.
 func TestFileReadWhole(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "有中文.txt")
@@ -34,15 +35,16 @@ console.print(body == "第一行`+"\\u000D"+`\n第二行\n")
 console.print(length(file.read("`+filepath.ToSlash(p)+`")) )
 `)
 	if code != 0 {
-		t.Fatalf("码 %d，输出 %q", code, got)
+		t.Fatalf("code %d, output %q", code, got)
 	}
 	want := "9\ntrue\n9\n"
 	if got != want {
-		t.Fatalf("得到 %q，要 %q", got, want)
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
-// TestFileReadFails 固定两个错误码：打不开是 10041 号，读入内容不是合法 UTF-8 是 10044 号。
+// TestFileReadFails: pins two error codes: cannot open is 10041, read content not valid UTF-8 is
+// 10044.
 func TestFileReadFails(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "坏字节.bin")
@@ -50,19 +52,21 @@ func TestFileReadFails(t *testing.T) {
 		t.Fatalf("备料失败：%v", err)
 	}
 	cases := []struct{ src, want string }{
-		{`console.print(file.read("` + filepath.ToSlash(bad) + `"))`, "10044）：文件不是合法的 UTF-8"},
-		{`console.print(file.read("` + filepath.ToSlash(filepath.Join(dir, "没有这个文件.txt")) + `"))`, "10041）：读不到这个文件"},
+		{`console.print(file.read("` + filepath.ToSlash(bad) + `"))`, "10044): file is not valid UTF-8"},
+		{`console.print(file.read("` + filepath.ToSlash(filepath.Join(dir, "没有这个文件.txt")) + `"))`, "10041): cannot read this file"},
 	}
 	for _, c := range cases {
 		got, code := run(t, c.src+"\n")
 		if code != 1 || !strings.Contains(got, c.want) {
-			t.Fatalf("%s 得到 %q 码 %d，要含 %q", c.src, got, code, c.want)
+			t.Fatalf("%s got %q code %d, want to contain %q", c.src, got, code, c.want)
 		}
 	}
 }
 
-// TestConsoleReadLines 验证按行读取：行尾的 `\n` 不进结果，它前面的 `\r` 也一并去掉；
-// 后面没有可读内容时返回 null（空行返回长度为 0 的文本，两者分得开）。
+// TestConsoleReadLines: verifies line-by-line reading: the `\n` at the end of a line does not
+// enter the result, and the `\r` before it is also removed;
+// when there is no more readable content, returns null (an empty line returns text of length 0,
+// the two are distinguishable).
 func TestConsoleReadLines(t *testing.T) {
 	got, code := runStdin(t, `
 let a:string = console.read()
@@ -72,12 +76,14 @@ console.print(a == "hello", b == "带中文的一行", c == null)
 `, "hello\r\n带中文的一行\n")
 	want := "true true true\n"
 	if got != want || code != 0 {
-		t.Fatalf("得到 %q 码 %d，要 %q", got, code, want)
+		t.Fatalf("got %q code %d, want %q", got, code, want)
 	}
 }
 
-// TestSampleLineCount 运行 linecount.nf：args、file.read、split、dict、try／catch 都在这份样例里。
-// dict 的遍历顺序不保证，所以核对的是"预期的行都出现了没有"，不是先后顺序。
+// TestSampleLineCount: runs linecount.nf: args, file.read, split, dict, try/catch are all in this
+// sample.
+// dict's iteration order is not guaranteed, so what is checked is "did all expected lines appear",
+// not the order.
 func TestSampleLineCount(t *testing.T) {
 	const path = "../../../samples/linecount.nf"
 	raw, err := os.ReadFile(path)

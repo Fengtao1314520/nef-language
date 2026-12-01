@@ -7,9 +7,11 @@ import (
 	"testing"
 )
 
-// TestMathGroupRun 覆盖 absolute_value／floor／ceiling／round／minimum／maximum／power 这一组。
-// 期望串来自实际运行；取整那几行重点验证语言定下的两条角落：
-// `.5` 一律往数轴正方向进（round(-2.5) 是 -2 不是 -3），以及负数一侧 floor 与向零截断分离。
+// TestMathGroupRun: covers the group absolute_value/floor/ceiling/round/minimum/maximum/power.
+// Expected strings come from actual runs; the rounding lines focus on verifying two corners
+// established by the language:
+// `.5` always rounds toward the positive direction on the number line (round(-2.5) is -2 not -3),
+// and on the negative side floor and truncation toward zero are separated.
 func TestMathGroupRun(t *testing.T) {
 	got, code := run(t, `console.print(math.absolute_value(-7), math.absolute_value(-7.5), math.absolute_value(7))
 let x:float = math.absolute_value(-3.25)
@@ -29,13 +31,15 @@ console.print(math.smaller(f, 5.0), math.larger(f, 5.0))
 	want := "7 7.5 7\n3.25\n2 3 3\n-3 -2 -2 -3\n-3 -3 0 0\n0 0 0\n" +
 		"3 3.5 -5 0\n1024 1 -8 5\n4611686018427387904 3486784401 1000000000000000000 1\n200\n2.0 5.0\n"
 	if got != want || code != 0 {
-		t.Fatalf("math 那七条不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("those seven math members are wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestFloatPower 钉 math.power：两个 float 算幂，用 e^(y·ln x) 分两步，末几位差几个 ulp，
-// 所以按区间核对，不断言最后两位。负底数返回 NaN（与 natural_log、square_root 同一档）。
-// 整数幂仍由 power_int 承担，负指数与溢出都抛那两句。
+// TestFloatPower: pins math.power: two floats computing a power, using e^(y*ln x) in two steps,
+// the last few digits differ by a few ulps, so verify by interval, do not assert the last two
+// digits. Negative base returns NaN (same tier as natural_log, square_root).
+// Integer powers are still handled by power_int; negative exponents and overflow both throw those
+// two messages.
 func TestFloatPower(t *testing.T) {
 	got, code := run(t, `
 console.print(math.power(2.0, 10.0) > 1023.9999, math.power(2.0, 10.0) < 1024.0001)
@@ -48,37 +52,40 @@ console.print(math.power_int(2, 10), math.power_int(-2, 3))
 `)
 	want := "true true\ntrue true\ntrue true\ntrue true\n1.0 1.0\ntrue\n1024 -8\n"
 	if got != want || code != 0 {
-		t.Fatalf("小数幂不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("decimal power is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
-	// 小数那一路连 float 字面量都不收整数：给 2 而不是 2.0 当场拒。
+	// The decimal path does not even accept integer float literals: giving 2 instead of 2.0 is
+	// refused on the spot.
 	if err := compileErr("console.print(math.power(2, 3.0))\n"); err == nil ||
-		!strings.Contains(err.Error(), "这里要的是 float") {
-		t.Fatalf("power 收整数底数该拦：err=%v", err)
+		!strings.Contains(err.Error(), "a float is required here") {
+		t.Fatalf("power accepting an integer base should be caught: err=%v", err)
 	}
 }
 
-// TestMathGroupThrows 固定溢出与值域几条规则：错误码与其他内建检查同一套。
+// TestMathGroupThrows: pins several overflow and value-domain rules: error codes are the same set
+// as other built-in checks.
 func TestMathGroupThrows(t *testing.T) {
 	cases := []struct {
 		name string
 		src  string
 		want string
 	}{
-		// absolute_value：最小的那个负数取反还是它自己
-		{"absolute_value 下界", "let low:int = 0 - 9223372036854775807 - 1\nconsole.print(math.absolute_value(low))\n", "出错了（10021）"},
-		// power：底与指数都是正数，结果摆不进 int
-		{"power_int 超界", "console.print(math.power_int(2, 63))\n", "出错了（10021）"},
-		// power_int：负指数抛 10012 号
-		{"power_int 负指数", "console.print(math.power_int(2, 0 - 3))\n", "出错了（10012）：指数不能是负的"},
-		// 取整：装不进 int 的小数，含 NaN 与 ±Inf（位型都大过 2^63 那个上限）
-		{"floor 超界", "console.print(math.floor(10000000000000000000000.0))\n", "出错了（10013）"},
-		{"floor 是 NaN", "console.print(math.floor(0.0 / 0.0))\n", "出错了（10013）"},
-		{"ceiling 是 Inf", "console.print(math.ceiling(1.0 / 0.0))\n", "出错了（10013）"},
+		// absolute_value: negating the smallest negative number is still itself
+		{"absolute_value lower bound", "let low:int = 0 - 9223372036854775807 - 1\nconsole.print(math.absolute_value(low))\n", "error (10021)"},
+		// power: both base and exponent are positive, the result does not fit in an int
+		{"power_int out of range", "console.print(math.power_int(2, 63))\n", "error (10021)"},
+		// power_int: negative exponent throws 10012
+		{"power_int negative exponent", "console.print(math.power_int(2, 0 - 3))\n", "error (10012): the exponent cannot be negative"},
+		// rounding: a decimal that does not fit in an int, including NaN and ±Inf (bit patterns all
+		// exceed the 2^63 upper limit)
+		{"floor out of range", "console.print(math.floor(10000000000000000000000.0))\n", "error (10013)"},
+		{"floor is NaN", "console.print(math.floor(0.0 / 0.0))\n", "error (10013)"},
+		{"ceiling is Inf", "console.print(math.ceiling(1.0 / 0.0))\n", "error (10013)"},
 	}
 	for _, one := range cases {
 		got, c := run(t, one.src)
 		if c != 1 || !strings.Contains(got, one.want) {
-			t.Fatalf("%s：got %q 码 %d，要含 %q 码 1", one.name, got, c, one.want)
+			t.Fatalf("%s: got %q code %d, want to contain %q code 1", one.name, got, c, one.want)
 		}
 	}
 	// -2^63 恰好是 int 的下界，floor 返回它自己，不越界

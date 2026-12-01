@@ -18,8 +18,10 @@ import (
 	"neflang.org/nf/internal/x64"
 )
 
-// 这些测试不经过发射器与降级：手工构造一段调用运行期例程入口的代码，封成 PE 实际运行一遍。
-// 运行期例程是后续所有东西的落脚点，必须先能独立自证。
+// These tests do not go through the emitter and lowering: manually constructs a snippet that
+// calls the runtime routine entry, seals it as a PE and actually runs it.
+// The runtime routines are the landing point for everything that follows; they must first be able
+// to self-verify independently.
 type drv struct {
 	a     *x64.Asm
 	rt    runtime.Blob
@@ -39,8 +41,9 @@ func newDrv(t *testing.T) *drv {
 	d.a.Push(x64.RBP)
 	d.a.Mov(x64.RBP, x64.RSP)
 	d.a.AddImm(x64.RSP, -0x100)
-	// 这一份驱动代码自己就是进程入口，真实那条路在这儿先要这一条线程的状态块（R12 是它的起点），
-	// 不然抛出、打印与栈底那一批位置读的都是没备好的内存。
+	// This driver code itself is the process entry; the real path here first asks for this
+	// thread's state block (R12 is its start), otherwise the throw, print, and stack-bottom
+	// positions all read unprepared memory.
 	d.call("@state_init")
 	return d
 }
@@ -53,7 +56,7 @@ func (d *drv) label() x64.Label {
 
 func (d *drv) call(name string) { d.a.Call(d.lbl[name]) }
 
-// addString 按「字节数 8 + 码点数 8 + UTF-8 字节」的文本形状收一条文本。
+// addString accepts a text in the shape of "byte count 8 + code point count 8 + UTF-8 bytes".
 func (d *drv) addString(s string) int {
 	off := len(d.data)
 	var hdr [16]byte
@@ -69,14 +72,15 @@ func (d *drv) lea(off int, reg int) {
 	d.patch = append(d.patch, pe.Patch{At: at, Sec: pe.SecData, Off: off})
 }
 
-// staticAddr 把运行期静态数据里那一个位置的地址取到 reg。测试要读写的是运行期自己那一批
-// （wsadata 与 wsaOnce 那两块都在静态段，不在每一条线程的状态块里），所以地址算的是
-// 驱动自己那段数据之后、再加运行期数据里的那个偏移。
+// staticAddr gets the address of that position in the runtime static data into reg. What the
+// test needs to read/write is the runtime's own batch (wsadata and wsaOnce are both in the static
+// segment, not in each thread's state block), so the address is computed as after the driver's
+// own data segment, plus the offset in the runtime data.
 func (d *drv) staticAddr(t *testing.T, name string, reg int) {
 	t.Helper()
 	off, ok := d.rt.DataAt[name]
 	if !ok {
-		t.Fatalf("静态数据里没有 %s", name)
+		t.Fatalf("%s is not in the static data", name)
 	}
 	d.lea(len(d.data)+off, reg)
 }

@@ -1,15 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// signature.go 是参数提示那一条：写到 `console.print(` 或者 `twice(` 的括号里，编辑器问
-// "这一格要填什么"，答复是一行签名加上"光标现在在第几格"。
-//
-// 签名与悬停、补全都是同一张表算出来的：`Facts.Sigs`（自己写的函数与方法）、
-// `StdSignature`／`StdParameters`（标准库的组与内建动作）、`MemberSignature`／`MemberParameters`
-// （具体容器上的成员）。这一份不重抄一份参数表，改一处三处跟着变。
-// 括号里填到一半（左括号刚打上、实参还没写）也算：那一份文本先按 repair.go 补全再问检查器。
-// 认不出被叫的是谁才答"没有提示"——这时候屏幕上不该多出一行猜的话。
-//
-// en: signature.go is parameter help: inside `console.print(` or `twice(` the editor asks what this
+// signature.go is parameter help: inside `console.print(` or `twice(` the editor asks what this
 // slot takes, and gets one signature line plus which slot the cursor is on. The signatures come
 // from the same tables as hover and completion - Facts.Sigs for the functions and methods the
 // program declares, StdSignature/StdParameters for the standard-library groups and built-ins,
@@ -24,24 +15,18 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// ParameterInformation 是签名里的一格：显示出来的那一段文字。
-//
-// en: ParameterInformation is one slot in a signature: the text shown for it.
+// ParameterInformation is one slot in a signature: the text shown for it.
 type ParameterInformation struct {
 	Label string `json:"label"`
 }
 
-// SignatureInformation 是一行签名：整行文字与它每一格的文字。
-//
-// en: SignatureInformation is one signature line: the whole line plus each slot.
+// SignatureInformation is one signature line: the whole line plus each slot.
 type SignatureInformation struct {
 	Label      string                 `json:"label"`
 	Parameters []ParameterInformation `json:"parameters,omitempty"`
 }
 
-// SignatureHelp 是这一条的答复：可选的签名列表、当前那一条的序号、当前那一个参数的序号。
-//
-// en: SignatureHelp is the reply: the candidate signatures, which one is active, and which
+// SignatureHelp is the reply: the candidate signatures, which one is active, and which
 // parameter the cursor sits on.
 type SignatureHelp struct {
 	Signatures      []SignatureInformation `json:"signatures"`
@@ -49,9 +34,7 @@ type SignatureHelp struct {
 	ActiveParameter int                    `json:"activeParameter"`
 }
 
-// SignatureHelpInfo 返回光标所在那一次调用的参数提示。认不出来返回空。
-//
-// en: SignatureHelpInfo answers the parameter help for the call the cursor is inside; nil when the
+// SignatureHelpInfo answers the parameter help for the call the cursor is inside; nil when the
 // callee cannot be worked out.
 func SignatureHelpInfo(path, text string, at Position) *SignatureHelp {
 	src := newChecked(path, text)

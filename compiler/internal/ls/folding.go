@@ -1,12 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// folding.go 是编辑器里左侧那一列折叠箭头：哪些行能折起来、折起来留下哪一行。
-//
-// 代码块的折叠直接用大纲算好的范围（同一棵树，两处不各算一遍）；注释的折叠看行的形状——
-// 连着两行行注释、或者一段 `/*` 起 `*/` 收的块注释。这一条只认行首那一点形状，不去重新走
-// 一遍词法层：折错了最多是一处箭头不该在，不会把程序的含义读歪。
-//
-// en: folding.go feeds the gutter's fold arrows: which lines collapse and which line stays visible.
+// folding.go feeds the gutter's fold arrows: which lines collapse and which line stays visible.
 // Code blocks reuse the ranges the outline already computed - one tree, not two - while comments
 // go by line shape: two or more consecutive line comments, or a /* ... */ run. This looks only at
 // the start of a line instead of re-lexing: a wrong arrow is cosmetic and cannot change what the
@@ -17,10 +11,7 @@ import (
 	"strings"
 )
 
-// FoldingRange 是一段能折起来的行：从哪一行到哪一行（都算进去，从 0 数），种类给编辑器看
-// 是要按注释还是按导入来显示。
-//
-// en: FoldingRange is one collapsible run of lines (both ends included, 0-based); Kind tells the
+// FoldingRange is one collapsible run of lines (both ends included, 0-based); Kind tells the
 // editor whether to treat it as a comment or an import block.
 type FoldingRange struct {
 	StartLine int    `json:"startLine"`
@@ -28,17 +19,13 @@ type FoldingRange struct {
 	Kind      string `json:"kind,omitempty"`
 }
 
-// 协议里 FoldingRangeKind 的三个值，这一份用得到后两个。
-//
-// en: The three FoldingRangeKind values of the protocol; this file uses the last two.
+// The three FoldingRangeKind values of the protocol; this file uses the last two.
 const (
 	foldComment = "comment"
 	foldImports = "imports"
 )
 
-// FoldingRanges 返回一份文件里所有能折起来的地方。
-//
-// en: FoldingRanges returns every collapsible run in one file.
+// FoldingRanges returns every collapsible run in one file.
 func FoldingRanges(path, text string) []FoldingRange {
 	src := newChecked(path, text)
 	var out []FoldingRange
@@ -48,10 +35,7 @@ func FoldingRanges(path, text string) []FoldingRange {
 	return out
 }
 
-// blockFolds 把大纲里的每一条变成一段折叠：占两行以上的都算，孩子跟着排进去，
-// 编辑器按嵌套画箭头。
-//
-// en: blockFolds turns every outline entry into a fold: anything spanning two or more lines,
+// blockFolds turns every outline entry into a fold: anything spanning two or more lines,
 // children included, so the editor draws the arrows nested.
 func blockFolds(syms []DocumentSymbol) []FoldingRange {
 	var out []FoldingRange

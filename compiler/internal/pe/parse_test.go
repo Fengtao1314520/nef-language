@@ -8,27 +8,29 @@ import (
 	"testing"
 )
 
-// TestParseWithDebugPe 用 Go 自带的 debug/pe 读一遍产物。
-// 它是个真实现，头装错了它先不答应，比"跑不起来"三个字有用得多。
+// TestParseWithDebugPe reads the product with Go's built-in debug/pe.
+// It is a real implementation; if the header is assembled wrong, it refuses first, which is far
+// more useful than the three words "cannot run".
 //
-// 曾经栽过的坑：PE32+ 的 magic 是 0x20b，写成 0x10b（那是 32 位的）时
-// 加载器只丢一句"不是有效的 Win32 应用程序"，debug/pe 则会报数据目录数目对不上。
+// A pitfall once fallen into: the PE32+ magic is 0x20b; writing 0x10b (that is the 32-bit one)
+// makes the loader only drop "not a valid Win32 application", while debug/pe reports the data
+// directory count does not match.
 func TestParseWithDebugPe(t *testing.T) {
 	f, err := pe.NewFile(bytes.NewReader(helloExe(t)))
 	if err != nil {
-		t.Fatalf("debug/pe 不认这个产物：%v", err)
+		t.Fatalf("debug/pe does not recognize this product: %v", err)
 	}
 	oh, ok := f.OptionalHeader.(*pe.OptionalHeader64)
 	if !ok {
-		t.Fatal("可选头没被认成 PE32+")
+		t.Fatal("the optional header was not recognized as PE32+")
 	}
 	if oh.Magic != 0x20b {
-		t.Fatalf("magic 是 %x，要 0x20b", oh.Magic)
+		t.Fatalf("magic is %x, want 0x20b", oh.Magic)
 	}
 	if len(f.Sections) != 2 {
-		t.Fatalf("应该只有 .text 与 .data 两个段，实际 %d", len(f.Sections))
+		t.Fatalf("there should be only two sections, .text and .data, actually %d", len(f.Sections))
 	}
 	if d := oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT]; d.VirtualAddress == 0 || d.Size != 40 {
-		t.Fatalf("导入表目录没指对：%x:%x", d.VirtualAddress, d.Size)
+		t.Fatalf("the import table directory is not pointed correctly: %x:%x", d.VirtualAddress, d.Size)
 	}
 }

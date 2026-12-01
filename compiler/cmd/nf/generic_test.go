@@ -1,14 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// generic_test.go 钉泛型跨包那一条：包里定义带类型参数的声明，工程里用另一种类型实例化。
-// 起真子进程走的是装载包的完整路径（`nf.json` 的依赖、包根进名字表的键），
-// 与 `pack_test.go` 那几条同一套做法。
-//
-// 写法上有一条现成的限制要避开：`new` 后面只准写一个名字，`new 包.类型(...)` 这台编译器
-// 从来不接受（`greet.Pair` 那一种类型要拿值，得走包导出的函数）。
-// 所以这里的实例都是从包导出的函数那一步生成的，工程这边用类型标注把它们接住。
-//
-// en: generic_test.go pins cross-package generics: a package defines declarations with type
+// generic_test.go pins cross-package generics: a package defines declarations with type
 // parameters and the project instantiates them with other types. These run real subprocesses
 // through the whole package-loading path (the nf.json dependency, the package root inside name
 // keys), the same way pack_test.go does.
@@ -25,11 +17,7 @@ import (
 	"testing"
 )
 
-// TestGenericPackageInstantiatesOnUsingSide 钉住"实例在用的那一侧现生成"这一句：
-// 包里那份容器存的还是源文件，它自己只把 `Counter<int>` 用了一次；
-// 工程里要的是 `Counter<string>` 与 `Counter<float>`，那两只是在工程的这一次编译里生成的。
-//
-// en: TestGenericPackageInstantiatesOnUsingSide pins "instances are built on the using side":
+// TestGenericPackageInstantiatesOnUsingSide pins "instances are built on the using side":
 // the container keeps source files, and the package itself uses Counter<int> once; the project
 // wants Counter<string> and Counter<float>, and those two come
 // into being during the project's own compile.
@@ -69,11 +57,11 @@ console.print(counters.build(7), counters.build("乙"))
 `)
 	out, code := nfRun(t, exe, filepath.Join(root, "main.nf"))
 	if code != 0 {
-		t.Fatalf("工程里实例化包里的泛型该跑通（%d）：%s", code, out)
+		t.Fatalf("instantiating a package generic in the project should work (%d): %s", code, out)
 	}
 	want := "1 甲 2.5 2.5\nCounter<int> { v: 7 } Counter<string> { v: \"乙\" }\n"
 	if out != want {
-		t.Errorf("得到 %q，要 %q", out, want)
+		t.Errorf("got %q, want %q", out, want)
 	}
 }
 

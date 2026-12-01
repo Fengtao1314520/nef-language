@@ -8,11 +8,13 @@ import (
 	"testing"
 )
 
-// TestSubsetMatchesGoRegexp 拿 Go 的标准库当对照表：最小可用子集里的写法，两边结果必须一致
-// （Go 的 regexp 也是"最左、按书写顺序优先"，与这台 VM 的优先级同一条）。
+// TestSubsetMatchesGoRegexp uses Go's standard library as the reference table: for the
+// notations in the minimal usable subset, the results on both sides must agree (Go's regexp is
+// also "leftmost, priority by written order", the same priority as this VM).
 //
-// 比的是 Match 与取出的片段两件事。Go 的 `.` 默认不匹配换行，本实现匹配，所以含 `.` 的文本
-// 里不放换行——这是设计上的差异，不是实现错误。
+// What is compared is Match and the extracted fragments, two things. Go's `.` does not match
+// newlines by default, while this implementation does, so texts containing `.` do not include
+// newlines - this is a design difference, not an implementation error.
 func TestSubsetMatchesGoRegexp(t *testing.T) {
 	texts := []string{
 		`let total:int = 0`, `  甲,乙,丙  `, `a1b2c3`, `没有数字的一行`, `X`, ``,
@@ -26,26 +28,28 @@ func TestSubsetMatchesGoRegexp(t *testing.T) {
 	for _, pat := range pats {
 		mine, err := Compile(pat)
 		if err != nil {
-			t.Fatalf("%q 该是能编的：%v", pat, err)
+			t.Fatalf("%q should be compilable: %v", pat, err)
 		}
 		theirs, terr := regexp.Compile(pat)
 		if terr != nil {
-			t.Fatalf("Go 那边居然编不过 %q：%v", pat, terr)
+			t.Fatalf("Go's side actually cannot compile %q: %v", pat, terr)
 		}
 		for _, text := range texts {
 			if got, want := mine.Match(text), theirs.MatchString(text); got != want {
-				t.Errorf("%q 在 %q 上：我 %v，Go %v", pat, text, got, want)
+				t.Errorf("%q on %q: mine %v, Go %v", pat, text, got, want)
 			}
 			g, w := mine.FindAll(text), theirs.FindAllString(text, -1)
 			if strings.Join(g, "|") != strings.Join(w, "|") {
-				t.Errorf("%q 在 %q 上取的片段不一样：我 %q，Go %q", pat, text, g, w)
+				t.Errorf("%q on %q extracts different fragments: mine %q, Go %q", pat, text, g, w)
 			}
 		}
 	}
 }
 
-// TestReplaceAndSplit 同样与 Go 逐值比对：替换用字面替身（本实现不支持 $1），所选式子都保证
-// 只能匹配非空——空匹配规则由本语言另行规定，单独在下一组测试覆盖。
+// TestReplaceAndSplit also compares value by value with Go: replacement uses literal stand-ins
+// (this implementation does not support $1), and the chosen expressions are all guaranteed to
+// match only non-empty - the empty-match rule is separately prescribed by this language and is
+// covered in the next group of tests.
 func TestReplaceAndSplit(t *testing.T) {
 	cases := []struct{ pat, rep, text string }{
 		{`total`, `count`, `let total:int = total`},

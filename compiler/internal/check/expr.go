@@ -14,9 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// 表达式层的检查：类型推断、交出与借用、标准库签名。
-//
-// en: The expression layer of checking: type inference, handover and borrowing, and
+// The expression layer of checking: type inference, handover and borrowing, and
 // standard-library signatures.
 package check
 
@@ -36,29 +34,29 @@ var (
 	typeStr     = Type{Kind: Str, Name: "string"}
 	typeObj     = Type{Kind: Obj, Name: "object"}
 	typeNull    = Type{Kind: Null, Name: "null"}
-	typeAuto    = Type{Kind: ErrT, Name: "任意"}
-	// typeBytes 是内建引用类型 `bytes`。尖括号里不需要参数：
-	// 它装的一定是字节，容量在 `bytes.allocate(容量)` 那一步定下来。
+	typeAuto    = Type{Kind: ErrT, Name: "any"}
+	// typeBytes is the built-in reference type `bytes`. No parameter is needed in the angle
+	// brackets: it always holds bytes, and the capacity is fixed at the `bytes.allocate(cap)`
+	// step.
 	typeBytes = Type{Kind: Bytes, Name: "Bytes"}
-	// typeSocket 与 typeListener 是那两类操作系统给的句柄。
-	// 它们没有成员表可查的形状：手上只有一个句柄，形状在系统那一侧。
+	// typeSocket and typeListener are the two kinds of handles the operating system gives.
+	// They have no member table to look up: the hand holds only a handle, and the shape is on
+	// the system side.
 	typeSocket   = Type{Kind: Socket, Name: "Socket"}
 	typeListener = Type{Kind: Listener, Name: "Listener"}
-	// typeProcess 是操作系统给的那一类东西：手上那一个数是
-	// 运行期那一张表的表项（一个子进程有两把句柄，一个名字装不下两把）。
+	// typeProcess is the kind of thing the operating system gives: the number in hand is an
+	// entry in the runtime table (a child process has two handles, and one name cannot hold
+	// two).
 	typeProcess = Type{Kind: Process, Name: "Process"}
-	// typeThread 只给 stdFuncs 那张表列名字用：真正的返回类型跟着第一个入参那一个函数走，
-	// 由 threadStart 现场算出来（带尖括号参数那一只），这一项身上不带 Args。
+	// typeThread is only for listing names in the stdFuncs table: the real return type follows
+	// the function of the first argument, computed on the spot by threadStart (the one with
+	// angle-bracket parameters), and this entry carries no Args.
 	typeThread = Type{Kind: Thread, Name: "Thread"}
 )
 
 func (c *Checker) expr(e ast.Expr) Type { return c.infer(e, typeAuto) }
 
-// litInWant 是字面量的 byte 规则：字面量落在需要 byte 的位置上直接按 byte 处理，
-// 超出 0～255 才是错。整份表达式那一层（exprExpected）与容器字面量里的每一项共用这一句，
-// `let b:byte = 5` 与 `let xs:list<byte> = [5]` 的结论因此一致。
-//
-// en: litInWant is the byte rule for literals: a literal in a position that wants byte is read
+// litInWant is the byte rule for literals: a literal in a position that wants byte is read
 // as a byte directly, and only a value outside 0-255 is an error. The whole-expression layer
 // (exprExpected) and every item inside a container literal share this one check, so `let b:byte
 // = 5` and `let xs:list<byte> = [5]` cannot reach different conclusions.
@@ -68,20 +66,20 @@ func (c *Checker) litInWant(e ast.Expr, want, got Type) Type {
 		return got
 	}
 	if lit.Value < 0 || lit.Value > 255 {
-		c.fail(e.Where(), "byte 只能装 0～255，这里是 %d", lit.Value)
+		c.fail(e.Where(), "byte can only hold 0-255, got %d", lit.Value)
 	}
 	return want
 }
 
-// exprExpected 检查一个表达式的类型对不对得上期望值，返回它的实际类型。
-//
-// en: exprExpected checks an expression's type against the expected one and returns its actual
+// exprExpected checks an expression's type against the expected one and returns its actual
 // type.
 func (c *Checker) exprExpected(e ast.Expr, want Type) Type {
-	// 空的容器字面量本身不带元素类型，靠左边的类型标注确定
+	// An empty container literal carries no element type of its own; the type annotation on the
+	// left determines it
 	if want.Kind != ErrT && emptyContainer(e) {
 		if c.facts != nil {
-			// 这条路绕过了 infer，后端拿不到结论；空字面量的类型就是标注那一份
+			// This path bypasses infer, so the backend gets no conclusion; the type of an empty
+			// literal is the annotation
 			c.facts.Types[e] = want
 		}
 		return want
@@ -94,7 +92,8 @@ func (c *Checker) exprExpected(e ast.Expr, want Type) Type {
 		return got
 	}
 	if !sameType(got, want) {
-		// 字面量落在需要 byte 的位置上直接按 byte 处理，超出 0～255 才是错
+		// A literal in a position that wants byte is read as a byte directly; only a value
+		// outside 0-255 is an error
 		if t := c.litInWant(e, want, got); t.Kind == Byte {
 			return t
 		}

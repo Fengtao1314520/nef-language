@@ -10,42 +10,49 @@ import (
 	"testing"
 )
 
-// 堆用量的自检（运行期例程 @heap_report，仅在环境变量 NEF_HEAP 设置时输出）。
+// Heap usage self-check (runtime routine @heap_report, only outputs when the NEF_HEAP
+// environment variable is set).
 //
-// 这组测试覆盖的是释放策略的核心判断："少还是安全的漏，两个持有者指向同一块时
-// 释放别人那一份就是错误"。这条判断只能推理、无法直接度量；而"实际释放了多少"
-// 每次改动之后都要比对。于是用两段相同的负载各跑一遍：一段每轮在块尾释放，
-// 一段把每轮造出的对象一路保留。前者应停留在第一块附近，后者会扩出多块新内存。
+// This group of tests covers the core judgment of the release strategy: "less is a safe leak;
+// when two holders point to the same block, releasing the other's copy is an error". This
+// judgment can only be reasoned about, not directly measured; and "how much was actually released"
+// must be compared after every change. So two identical workloads are each run once: one releases
+// at the block tail each round, one keeps every round's objects. The former should stay near the
+// first block, the latter will expand into multiple new blocks.
 
-// heapLine 从输出末尾取出 "heap <累计要过的字节> <链上现有的字节>" 那一行，并把这一行从输出里移除。
-// 取的是第一个数（累计）——每轮增长表要回答"每多一圈多要几字节"，第二个数用于"值不值"的取舍判断。
+// heapLine takes the "heap <cumulative bytes requested> <bytes currently on the chain>" line from
+// the end of the output, and removes that line from the output.
+// It takes the first number (cumulative) - the per-round growth table answers "how many more bytes
+// per extra round"; the second number is used for the "is it worth it" trade-off judgment.
 func heapLine(t *testing.T, out string) (string, int64) {
 	t.Helper()
 	re := regexp.MustCompile(`(?m)^heap (\d+)(?: \d+)?\r?\n$`)
 	m := re.FindStringSubmatchIndex(out)
 	if m == nil {
-		t.Fatalf("没看到堆用量那一行：%q", out)
+		t.Fatalf("did not see the heap usage line: %q", out)
 	}
 	n, err := strconv.ParseInt(out[m[2]:m[3]], 10, 64)
 	if err != nil {
-		t.Fatalf("堆用量那一行读不成数：%q", out[m[0]:])
+		t.Fatalf("heap usage line cannot be read as a number: %q", out[m[0]:])
 	}
 	return strings.TrimSuffix(strings.Replace(out, out[m[0]:m[1]], "", 1), "\n"), n
 }
 
-// runHeap 设置 NEF_HEAP 运行一段源码，返回程序自身的输出与向堆累计申请的总字节数。
+// runHeap sets NEF_HEAP and runs a source snippet, returning the program's own output and the
+// total bytes cumulatively requested from the heap.
 func runHeap(t *testing.T, src string) (string, int64) {
 	t.Helper()
 	t.Setenv("NEF_HEAP", "1")
 	out, code := run(t, src)
 	if code != 0 {
-		t.Fatalf("退出码 %d，要 0：\n%s", code, out)
+		t.Fatalf("exit code %d, want 0:\n%s", code, out)
 	}
 	body, used := heapLine(t, out)
 	return body, used
 }
 
-// 两段负载只差在"造出的对象是否保留"：算法、圈数、每一步的分配个数完全相同。
+// The two workloads differ only in "whether the created objects are kept": the algorithm, round
+// count, and allocation count per step are exactly the same.
 const heapWork = `
 class Row {
     n:int
@@ -65,15 +72,19 @@ for (i:int from 0 until 20000) {
 console.print(total)
 `
 
-// heapSrc 把两段代码填进上面的模板：保留版本两个占位都填，释放版本两个都留空。
+// heapSrc fills two code segments into the template above: the keep version fills both
+// placeholders, the release version leaves both empty.
 func heapSrc(decls, keeps string) string {
 	s := strings.ReplaceAll(heapWork, "@DECLS@", decls)
 	return strings.ReplaceAll(s, "@KEEPS@", keeps)
 }
 
-// TestHeapFreedIsReused 验证"块还回空闲链之后，下一圈能重新分配到它"：
-// 每轮造一个 list、一个 dict、一个 class（连同它的 kids 那一段），在块尾按声明反序释放。
-// 二十万次分配若无人释放会扩出好几 MB；正常释放则应停留在第一块之内。
+// TestHeapFreedIsReused verifies "after a block is returned to the free chain, the next round can
+// re-allocate it":
+// each round creates a list, a dict, a class (along with its kids segment), released at the block
+// tail in reverse declaration order.
+// 200,000 allocations with no release would expand into several MB; normal release should stay
+// within the first block.
 func TestHeapFreedIsReused(t *testing.T) {
 	out, used := runHeap(t, heapSrc("", ""))
 	// 圈数 20000，每轮 total 加的是 i：0+1+…+19999

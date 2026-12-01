@@ -1,16 +1,23 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// consumed_e2e_test.go 覆盖交出账里"接住它的那一侧留没留下"这半边的规则。
+// consumed_e2e_test.go covers the "did the receiving side keep it" half of the hand-out ledger
+// rules.
 //
-// 此前"把值交出过"一律不登记，于是每一圈整块泄漏（实测 88 字节／圈）。
-// 现行判据分两层：实参定为只读借用，自己写的函数与方法的参数不再从调用方带走那一份，
-// 所以名字不失效、源位置照旧由调用方那一帧释放；会接手的位置只剩五处——接给一个名字、
-// 写进 `class` 的字段、写进容器的一个位置、装箱、`return` 给接住它的那个位置，
-// 这五处交出去之后源位置一笔都不许多释放。
-// 两个持有者释放同一块，等于错误析构对方持有的内存，因此登记宁可保守。
+// Previously "a value was handed out" was never registered, so each round leaked a whole block
+// (measured 88 bytes/round).
+// The current criterion has two layers: arguments are read-only borrows, so parameters of
+// user-written functions and methods no longer take the copy from the caller; the name does not
+// become invalid, and the source position is still released by the caller's frame. Only five
+// positions take over - handing to a name, writing into a `class` field, writing into a container
+// position, boxing, and `return` to the position that catches it - after these five, the source
+// position must not release one extra time.
+// Two holders releasing the same block equals wrongly destroying the other's memory, so
+// registration errs on the conservative side.
 //
-// 两头都要覆盖：释放之后程序结果仍正确（泄漏那一侧由 heap_e2e_test.go 的每轮增长表度量）；
-// 而**不许双重释放**那一侧只能靠实际运行验证——析构了别人持有的那块，症状是几十圈之后数值错误或者当场段错误。
+// Both ends must be covered: after release, the program result is still correct (the leak side is
+// measured by heap_e2e_test.go's per-round growth table); and the **no double release** side can
+// only be verified by actual runs - destroying a block held by someone else shows up as numeric
+// errors after dozens of rounds or an immediate segfault.
 
 package lower_test
 
@@ -21,14 +28,15 @@ import (
 	"neflang.org/nf/internal/ir"
 )
 
-// dropCallee 只读一下长度，不带走。
+// dropCallee only reads the length, does not take it.
 const dropCallee = `
 method use(xs:list<int>):int {
     return length(xs)
 }
 `
 
-// destroyedSlots 返回这一个函数里每一笔 nef.destroy 释放的位置集合（静态槽写成 @N）。
+// destroyedSlots returns the set of positions released by each nef.destroy in this function
+// (static slots written as @N).
 func destroyedSlots(fn *ir.Func) map[string]bool {
 	out := map[string]bool{}
 	for _, in := range fn.Body {
@@ -39,9 +47,12 @@ func destroyedSlots(fn *ir.Func) map[string]bool {
 	return out
 }
 
-// TestConsumedArgFreedByCaller 是最小用例：顶层把一个静态槽交给不带走的函数，这笔释放应出现在
-// 程序尽头那份记录上（交出去过 ≠ 不归我释放）。释放的位置在 `nef.release_top`——顶层的名字住静态槽。
-// 静态槽的编号：acc=@0，入口顶层那个 args=@1（规则把它算成入口顶层的一个 `let`）。
+// TestConsumedArgFreedByCaller is the minimal case: the top level hands a static slot to a
+// function that does not take it; this release should appear in the record at the end of the
+// program (handed out ≠ not my job to release). The release position is in `nef.release_top` -
+// top-level names live in static slots.
+// Static slot numbering: acc=@0, the entry top-level args=@1 (the rule counts it as a `let` in
+// the entry top level).
 func TestConsumedArgFreedByCaller(t *testing.T) {
 	src := dropCallee + `
 let acc:list<int> = [1, 2, 3]
@@ -49,17 +60,19 @@ console.print(use(acc))
 `
 	got, code := run(t, src)
 	if want := "3\n"; got != want || code != 0 {
-		t.Fatalf("交进不带走的函数之后连数都不对了：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("after handing to a function that does not take it, even the numbers are wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 	slots := destroyedSlots(findFn(progOf(t, src), releaseName))
 	if !slots["@0"] {
-		t.Fatalf("acc（@0）该由程序尽头还掉，尽头那份记录是 %v", keys(slots))
+		t.Fatalf("acc (@0) should be returned at the end of the program, the end record is %v", keys(slots))
 	}
 }
 
-// TestAnonymousArgFreedAtCallSite 覆盖**没名字**的那一半：`use([1, 2, 3])`、
-// `count("甲" + "乙")`、`hold(new Bag(n: i))`——式子当场新造的一块，除调用点这个位置寄存器外
-// 没有第二处持有，被调方又不带走，于是调用这一层登记它、块尾释放（这一类此前整块泄漏）。
+// TestAnonymousArgFreedAtCallSite covers the **nameless** half: `use([1, 2, 3])`,
+// `count("甲" + "乙")`, `hold(new Bag(n: i))` - a block freshly created by an expression, with no
+// second holder besides the call-site position register, and the callee does not take it, so the
+// call layer registers it and releases it at the block tail (this family previously leaked whole
+// blocks).
 func TestAnonymousArgFreedAtCallSite(t *testing.T) {
 	src := `
 class Bag {

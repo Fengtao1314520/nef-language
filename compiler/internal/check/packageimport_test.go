@@ -2,10 +2,11 @@
 
 package check
 
-// 整块挂名的 import 与 `包名.东西` 那一种取法。
+// Whole-block named import and the `pkg.thing` access form.
 //
-// 这里不读盘：包根与那句引入的对应关系由装载那一侧填进 Program 的两张表，
-// 检查这一层只认这两张表（`pkgload` 那边另有一条实际运行测试覆盖读盘的那一路）。
+// This does not read from disk: the correspondence between package roots and import statements is
+// filled into Program's two tables by the loading side; the checker layer only recognizes these
+// two tables (the `pkgload` side has a separate actual-run test covering the disk-reading path).
 
 import (
 	"testing"
@@ -17,8 +18,9 @@ const pkgMain = "C:/p/main.nf"
 const pkgFacade = "C:/p/libs/greet.nfpack/greet.nf"
 const pkgRoot = "C:/p/libs/greet.nfpack"
 
-// pkgRun 拿一份门面源文件与一份入口源文件拼一个两文件的程序：
-// 门面上写着它属于 libs/greet.nfpack 这个包，入口那一句 `import greet from "libs/greet"` 指到它。
+// pkgRun takes a facade source file and an entry source file and assembles a two-file program:
+// the facade says it belongs to the libs/greet.nfpack package, and the entry's
+// `import greet from "libs/greet"` points to it.
 func pkgRun(t *testing.T, facadeSrc, mainSrc string) []Error {
 	t.Helper()
 	greet := mustFile(t, pkgFacade, facadeSrc)
@@ -33,7 +35,7 @@ func pkgRun(t *testing.T, facadeSrc, mainSrc string) []Error {
 	return Run(prog)
 }
 
-// 包里导出的函数与类型，外面用点号取，两条都走得通。
+// Functions and types exported by a package, accessed by dot from outside, both work.
 const pkgGreetSrc = `export struct Pair {
     left:int
 }
@@ -58,26 +60,26 @@ let p:greet.Pair = greet.make()
 console.print(p.left, greet.twice(3))
 `)
 	if len(errs) > 0 {
-		t.Fatalf("包里的函数与类型都该取到，实际报错：%v", msgs(errs))
+		t.Fatalf("functions and types in the package should both be accessible, actual errors: %v", msgs(errs))
 	}
 }
 
-// 拒绝的那六处，各覆盖一句完整文案。
+// The six rejection spots, each covering one complete message.
 func TestPackageImportRefused(t *testing.T) {
-	t.Run("没写 export", func(t *testing.T) {
+	t.Run("no export written", func(t *testing.T) {
 		errs := pkgRun(t, pkgGreetSrc, `import greet from "libs/greet"
 
 console.print(greet.hidden())
 `)
-		expectMsg(t, errs, "greet 里的 hidden 没有写 export：包只把导出的东西给别人用")
+		expectMsg(t, errs, "hidden in greet does not have export written: a package only hands out exported things")
 	})
 
-	t.Run("包里没这个东西", func(t *testing.T) {
+	t.Run("not in the package", func(t *testing.T) {
 		errs := pkgRun(t, pkgGreetSrc, `import greet from "libs/greet"
 
 console.print(greet.nothere())
 `)
-		expectMsg(t, errs, "greet 这个包里没有导出 nothere")
+		expectMsg(t, errs, "the greet package does not export nothere")
 	})
 
 	t.Run("函数名当类型写", func(t *testing.T) {

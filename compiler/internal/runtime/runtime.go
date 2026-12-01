@@ -20,19 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// Package runtime 是 nef 自带的一组运行期例程。
-//
-// 它们用同一个指令编码器手工构建，整块挂在用户代码后面：往屏幕写字、把整数变成十进制、
-// 码点编成 UTF-8、退出。产物只依赖 kernel32，不链接 C 运行时，也不需要本机装什么。
-//
-// 每个例程共用同一张帧表：入口 push rbp 之后 rsp = rbp-0x100。低 0x20 字节是给被调方
-// 的影子空间，第五个参数落在 [rbp-0xE0]，局部量从 [rbp-8] 往下数。只用调用方寄存器
-// （rax、rcx、rdx、rsi、rdi、r8～r11），所以例程之间不必互相保存。
-//
-// 例程之间的调用有方向：@write 排最前，其余按各自依赖排在后面。@alloc 要抛 10091 号，
-// 只能排在 @throw 之后。
-//
-// en: Package runtime is the small set of routines nef carries itself. They
+// Package runtime is the small set of routines nef carries itself. They
 // are hand-built with the same instruction encoder and hung as one block behind the user code:
 // write to the screen, turn an integer into decimal, encode a code point as UTF-8, exit. The
 // product depends only on kernel32, links no C runtime and needs nothing installed on this
@@ -52,49 +40,45 @@ import (
 	"neflang.org/nf/internal/x64"
 )
 
-// 内建错误的码。这一段放的是几条没归到某一组文件里的号，加上那两个整十的默认错误码；
-// 各组自己的号（41、51、60、61、71…）跟那条例程放在一起。
-// 一律 10000 往上：0～9999 留给程序自己写，两段隔开，程序写出的号不会被误认成内建号。
-//
-// en: The built-in error codes. This block holds the few codes that belong to no group
+// The built-in error codes. This block holds the few codes that belong to no group
 // file, plus the two round-number fallbacks; each group's own codes (41, 51, 60, 61, 71...) sit
 // next to the routine that uses them. All of them are 10000 and up: 0-9999 are left for the
 // program to write, and separating the bands keeps anyone from thinking they hit a
 // built-in code.
 const (
-	codeOverflow   = 10021 // 整数运算溢出
-	codeEmptyRange = 10020 // math.random 的范围是空的
-	codeCell       = 10030 // 容器与字符串那一段的默认错误码：眼下只有 bytes.allocate 收的那一个数用着它
-	codeIndex      = 10031 // 下标越界：容器与文本同一条
-	codeNoKey      = 10032 // dict 没有这个键
-	codeNoRoom     = 10091 // 向操作系统要不到内存
-	codeStack      = 10093 // 调用套得太深，栈用完了
-	// 借用表那两条：借出去的那一块不能当场收回。
-	codeBorrowed     = 10097 // 要收回的这一块正被借用
-	codeBorrowFull   = 10098 // 同时挂着的借用超出这一版的表
-	borrowTableSlots = 64    // 每线程那张借用表的格数
+	codeOverflow   = 10021 // integer arithmetic overflow
+	codeEmptyRange = 10020 // math.random range is empty
+	codeCell       = 10030 // default error code for the container and string band: currently only the number bytes.allocate takes uses it
+	codeIndex      = 10031 // index out of bounds: same rule for containers and text
+	codeNoKey      = 10032 // dict has no such key
+	codeNoRoom     = 10091 // cannot get memory from the operating system
+	codeStack      = 10093 // call stack too deep, stack exhausted
+	// The two borrow-table codes: a block that has been lent out cannot be reclaimed on the spot.
+	codeBorrowed     = 10097 // the block being reclaimed is currently borrowed
+	codeBorrowFull   = 10098 // outstanding borrows exceed this version's table
+	borrowTableSlots = 64    // slots in each thread's borrow table
 
-	// 往一棵 Json 上写：数组的动作打在对象上、对象的动作打在数组上。
-	codeJsonShape = 10114 // 这一棵 Json 不是那一种形状
+	// Writing to a Json tree: an array operation applied to an object, or an object operation applied to an array.
+	codeJsonShape = 10114 // this Json tree is not the expected shape
 )
 
-// 帧里的位置。
-//
-// en: Positions inside the frame.
+// Positions inside the frame.
 const (
 	frameSize = 0x100
-	arg5      = -0xE0 // 第五个参数落点＝[rsp+0x20]；往后的每一个槽往 rbp 那一侧靠，与 codegen 同一张表
+	arg5      = -0xE0 // fifth argument landing spot = [rsp+0x20]; each subsequent slot moves toward the rbp side, same table as codegen
 	arg6      = -0xD8
 	arg7      = -0xD0
 	arg8      = -0xC8
-	// 第九、第十个参数往后排：`CreateProcessW` 有十个入参，前四个走寄存器，
-	// 第五到第八已经是 arg5～arg8，起进程那条例程还要两个参数槽位。这一档的帧只用得起
-	// 前二十个槽位的局部量，与这两个槽位（第 23、22 个）不会重叠。
+	// The ninth and tenth arguments go further out: CreateProcessW has ten parameters, the first four go in registers,
+	// the fifth through eighth are already arg5-arg8, and the process-starting routine needs two more argument slots.
+	// This frame tier only uses locals in the first twenty slots, which do not overlap with these two (slots 23 and 22).
 	arg9  = -0xC0
 	arg10 = -0xB8
-	// 上面那一族是本帧作为**调用方**放实参的位置（负偏移）。作为**被调方**读第五个及以后的
-	// 入参走正偏移：调用方放在它自己的 [rsp+0x20]，call 压进返回地址、本帧再 push rbp，
-	// 一共往下挪 0x10，所以那是 [rbp+0x30]。两者方向相反，不可混用（与 codegen 的 inArgOff 同一条）。
+	// The family above is where this frame, as the CALLER, puts arguments (negative offsets).
+	// Reading the fifth and later arguments as the CALLEE uses positive offsets: the caller put
+	// them at its own [rsp+0x20], and the return address pushed by call plus this frame's push rbp
+	// shifts everything down by 0x10, so that is [rbp+0x30]. The two directions are opposite and
+	// must not be mixed (same rule as codegen's inArgOff).
 	// en: The family above is where this frame, as the CALLER, puts arguments (negative offsets).
 	// Reading the fifth and later arguments as the CALLEE uses positive offsets: the caller put
 	// them at its own [rsp+0x20], and the return address pushed by call plus this frame's push rbp
@@ -103,57 +87,50 @@ const (
 	inArg5  = 0x30
 	inArg6  = 0x38
 	inArg7  = 0x40
-	digits  = -0x28 // 数字缓冲区的上界，24 字节到 [rbp-0x40)
-	utf8Buf = -0x20 // 最多四个字节
+	digits  = -0x28 // upper bound of the digit buffer, 24 bytes up to [rbp-0x40)
+	utf8Buf = -0x20 // at most four bytes
 
-	// 容器对象里那几个字段（句柄指向对象头之后的第一个位置）。
-	// 每格 8 字节，位置里存的就是中间码那个槽的值——窄元素（boolean、byte、unicode）
-	// 在容器里也占满 8 字节，为的是容器只有一种搬法。
-	cLen   = 0  // 有几样东西
-	cCap   = 8  // 数据块能装几样
-	cData  = 16 // 数据块在堆上的起点
-	cVer   = 24 // 改过几次：遍历途中一旦发现它变了就抛 10033 号
-	cMode  = 32 // 键怎么算相等与散列：0 比那 64 位，1 按文本内容
-	cTomb  = 40 // 墓碑有几格：删出来的空位，扩容判据要算上，重摆时清零
-	cObjSz = 48 // 容器对象本身占几字节（不含那 8 字节的对象头）
-	minCap = 4  // 空容器先按这个容量要数据块
+	// The fields inside a container object (the handle points at the first position after the object header).
+	// Each slot is 8 bytes; the value stored is the intermediate-code slot's value - narrow elements (boolean, byte, unicode)
+	// also occupy a full 8 bytes inside a container, so that a container has only one way to move.
+	cLen   = 0  // how many items
+	cCap   = 8  // how many items the data block can hold
+	cData  = 16 // where the data block starts on the heap
+	cVer   = 24 // how many times modified: if it changes during iteration, throw code 10033
+	cMode  = 32 // how keys compare for equality and hashing: 0 compares the 64 bits, 1 compares by text content
+	cTomb  = 40 // how many tombstone slots: empty slots left by deletion, counted in the growth criterion, cleared on rehash
+	cObjSz = 48 // how many bytes the container object itself takes (excluding the 8-byte object header)
+	minCap = 4  // an empty container first requests a data block at this capacity
 )
 
-// 下面这份偏移是给降级与发射器看的同一张表：容器对象的六个字段、桶里那三个槽位、
-// 文本对象的前两个槽位。运行期例程与中间码都照它摆，任何一方不得自行另算一遍。
-//
-// en: The offsets below are one table read by both lowering and the emitter: the
+// The offsets below are one table read by both lowering and the emitter: the
 // container object's six fields, the three slots in a bucket, and the first two slots of a
 // text object. Both the runtime routines and the intermediate code lay out by it, and neither
 // side may count them again.
 const (
-	CellLen   = cLen  // 容器里有几样东西
-	CellCap   = cCap  // 数据块能装几样
-	CellData  = cData // 数据块在堆上的起点
-	CellVer   = cVer  // 改过几次：10033 号的判断靠它
-	CellMode  = cMode // 键怎么算散列与相等，造表那一刻写进来
-	CellTomb  = cTomb // 墓碑有几格：调试侧与测试据此看退化程度
+	CellLen   = cLen  // how many items the container holds
+	CellCap   = cCap  // how many items the data block can hold
+	CellData  = cData // where the data block starts on the heap
+	CellVer   = cVer  // how many times it has been modified: the 10033 check relies on this
+	CellMode  = cMode // how keys hash and compare, written in when the table is created
+	CellTomb  = cTomb // how many tombstone slots: the debug side and tests use this to gauge degradation
 	CellSize  = cObjSz
-	BucketPad = stride // 一格桶占几字节
-	BucketKey = bKey   // 键在桶里第几格：遍历 dict 交的就是这个位置
-	BucketVal = bVal   // 值在桶里第几格：`d[k]` 与 `d[k]=v` 都落在这个位置
-	StrBytes  = 0      // 文本：UTF-8 占几字节
-	StrCount  = 8      // 文本：有几个码点，length(文本) 读这个位置
+	BucketPad = stride // how many bytes one bucket slot takes
+	BucketKey = bKey   // which slot in the bucket holds the key: iterating a dict hands out this position
+	BucketVal = bVal   // which slot in the bucket holds the value: both `d[k]` and `d[k]=v` land here
+	StrBytes  = 0      // text: how many bytes the UTF-8 takes
+	StrCount  = 8      // text: how many code points, length(text) reads this position
 )
 
-// RefKind 是一处 RIP 相对引用最后指到哪儿。
-//
-// en: RefKind says where a RIP-relative reference finally points.
+// RefKind says where a RIP-relative reference finally points.
 type RefKind int
 
 const (
-	RefData RefKind = iota // 运行期自己的静态数据，Name 查 DataAt
-	RefIAT                 // 导入表里的第 Off 格
+	RefData RefKind = iota // the runtime's own static data, Name looks up DataAt
+	RefIAT                 // slot Off in the import table
 )
 
-// Ref 是代码里一个待回填的位置，At 是它在整块 Code 里的偏移。
-//
-// en: Ref is one position in the code awaiting backfill; At is its offset within the whole Code
+// Ref is one position in the code awaiting backfill; At is its offset within the whole Code
 // block.
 type Ref struct {
 	At   int
@@ -162,9 +139,7 @@ type Ref struct {
 	Off  int
 }
 
-// Part 是一个例程在整块 Code 里占的那一段。Parts 按顺序把 Code 铺满，不重叠。
-//
-// en: Part is the span one routine occupies within the whole Code block. Parts tile Code in
+// Part is the span one routine occupies within the whole Code block. Parts tile Code in
 // order without overlap.
 type Part struct {
 	Name string
@@ -172,12 +147,7 @@ type Part struct {
 	Refs []Ref
 }
 
-// Import 是一个位置导入：函数名，加上它在哪个 DLL 里。
-//
-// 产物只向 kernel32.dll 要东西、不链接 C 运行库；只有一个 DLL 的时候光记名字就够，
-// 网络那一层还要问 `ws2_32.dll` 与 `winhttp.dll`，所以每个名字得带上自己的模块。
-//
-// en: Import is one imported symbol: the function name plus the DLL it lives in. The product
+// Import is one imported symbol: the function name plus the DLL it lives in. The product
 // asks only kernel32.dll and links no C runtime; with one DLL, recording names was enough.
 // The network layer also asks ws2_32.dll and winhttp.dll, so every name must carry its own
 // module.
@@ -186,26 +156,20 @@ type Import struct {
 	Name string
 }
 
-// kernel32、ws2_32 与 winhttp 是这张表现在的三个模块。从前只有一个导入库，
-// 网络这一层改成"每个名字带着自己那一个"：winsock 在 `ws2_32.dll`、
-// HTTP 客户端在 `winhttp.dll`，两个都是每台 Windows 都自带的系统 DLL，也不引 C 运行时。
-//
-// en: kernel32, ws2_32 and winhttp are the three modules in the table today. Formerly there
+// kernel32, ws2_32 and winhttp are the three modules in the table today. Formerly there
 // was a single import library; the network layer gives every name its own: winsock lives in
 // ws2_32.dll and the HTTP client in winhttp.dll, both system DLLs present on every Windows,
 // and still no C runtime.
 const (
 	kernel32 = "kernel32.dll"
 	ws2      = "ws2_32.dll"
-	// winhttp 是第三个模块（网络那一层的下半）：HTTP 客户端整个交给它，
-	// TLS、重定向与证书由系统做。仍是每台 Windows 都自带的系统 DLL，也不引 C 运行时，
-	// "拷走就能跑"不受影响——同一条理由在接进 ws2_32 时已经说过一遍。
+	// winhttp is the third module (the lower half of the network layer): the HTTP client is handed to it entirely,
+	// TLS, redirects and certificates are done by the system. Still a system DLL present on every Windows,
+	// still no C runtime, so "copy and run" is unaffected - the same reason already stated when ws2_32 was added.
 	winhttp = "winhttp.dll"
 )
 
-// importsOf 把一串名字并成同一个模块的导入，写 imports 那张表用的。
-//
-// en: importsOf merges a run of names into one module's imports, used to write the imports
+// importsOf merges a run of names into one module's imports, used to write the imports
 // table.
 func importsOf(dll string, names ...string) []Import {
 	out := make([]Import, 0, len(names))
@@ -215,9 +179,7 @@ func importsOf(dll string, names ...string) []Import {
 	return out
 }
 
-// Blob 是一次 Build 的全部产出。
-//
-// en: Blob is everything one Build produces.
+// Blob is everything one Build produces.
 type Blob struct {
 	Code    []byte
 	Parts   []Part
@@ -226,17 +188,15 @@ type Blob struct {
 	Imports []Import
 }
 
-// Build 落全部例程。@write 排在第一个：其余几个都要 call 它。
-//
-// en: Build emits all routines. @write goes first: every other one calls it.
+// Build emits all routines. @write goes first: every other one calls it.
 func Build() Blob {
 	b := newRt()
-	// 打印那三条按依赖排：@write_now 只叫系统那两条名字，@out_flush 叫它，@write 又叫那两条
-	// （注册顺序即依赖顺序，被叫的那一条必须先落号）。
+	// The three print routines are ordered by dependency: @write_now only calls the two system names, @out_flush calls it, @write calls those two
+	// (registration order is dependency order; the callee must be registered first).
 	b.routine("@write_now", writeNow)
 	b.routine("@out_flush", outFlush)
 	b.routine("@write", write)
-	// 打印的去向（0 标准输出、1 标准错误）：@write 读它，打印点在写每一段之前先摆好
+	// Print destination (0 = stdout, 1 = stderr): @write reads it, print points set it before writing each segment
 	b.routine("@out_err", outErr)
 	b.routine("@put_int", putInt)
 	b.routine("@put_str", putStr)
@@ -244,75 +204,76 @@ func Build() Blob {
 	b.routine("@put_bool", putBool)
 	b.routine("@put_space", putSpace)
 	b.routine("@put_nl", putNL)
-	// @exit 要叫它，所以它排在 @exit 前面；它自己要的 @write／@put_int／@put_nl 都在更前面。
+	// @exit calls it, so it is placed before @exit; its own dependencies @write/@put_int/@put_nl are all further ahead.
 	b.routine("@heap_report", heapReport)
 	b.routine("@exit", exitProc)
-	// 栈用完这一类致命错误走的出口。它只叫 @out_flush（排在更前面），不叫 @heap_report，
-	// 也不叫 WSACleanup：那两步都要当场开不出来的栈。
-	// winsock 的开机那一步：`nef.main` 的第一条指令叫它
+	// The exit path for fatal errors like stack exhaustion. It only calls @out_flush (placed further ahead),
+	// not @heap_report, and not WSACleanup: those two steps need a stack that cannot be opened on the spot.
+	// The winsock startup step: the first instruction of `nef.main` calls it
 	b.routine("@winsock_start", winsockStart)
-	// @free 排在 @throw 之前：抛出那一条路要释放摘下来的处理器记录（@throw_walk call @free）。
+	// @free is placed before @throw: the throw path must free the handler records it detaches (@throw_walk calls @free).
 	b.routine("@free", free)
-	// 那一句"出错了（码）：话"：链走到空那一步与 nef.main 顶上那条默认处理器两条路共用。
+	// The "error (code): message" line: shared by the path where the chain reaches empty and the default handler at the top of nef.main.
 	b.routine("@put_errline", putErrline)
-	// 调用链：@throw_walk 走到空链那一步与 nef.main 顶上那一段都叫它，把 @trace_build 当场
-	// 捕获的那一条链一帧一行打到标准输出；一项也没捕获到就一个字节也不发。
-	// 它要的 @write／@put_str／@put_space／@put_nl 都在更前面。
+	// Call chain: both the step where @throw_walk reaches an empty chain and the top section of nef.main call it,
+	// printing the chain captured on the spot by @trace_build one frame per line to stdout;
+	// if nothing was captured, not a single byte is emitted.
+	// Its dependencies @write/@put_str/@put_space/@put_nl are all further ahead.
 	b.routine("@trace_print", tracePrint)
-	// 走路的是 @throw_walk：帧内清理记录还完自己那一帧的释放要叫回它接着往外走，
-	// 所以它排在叫它的那几条之前。
+	// The walker is @throw_walk: a frame's cleanup record, after finishing its own frame's frees, calls back into it to keep walking outward,
+	// so it is placed before the routines that call it.
 	b.routine("@throw_walk", throwWalk)
 	b.routine("@die", die)
-	// @alloc 要抛 10091 号。那一条不叫 @throw：@throw 要捕获链，捕获链扩那一块时要 @alloc，
-	// 两条会绕成环，所以它自己把码与话摆进静态那两处、把链抹空再叫 @throw_walk（见 alloc 里那一处）。
+	// @alloc must throw code 10091. That path does not call @throw: @throw needs the capture chain, and growing the capture chain needs @alloc,
+	// which would form a cycle. So it places the code and message into the two static spots, clears the chain, and calls @throw_walk directly (see that spot in alloc).
 	b.routine("@alloc", alloc)
-	// @state_init 给这一条线程备好那一份状态块，只要 @alloc（堆自己那一批格子还是静态的，
-	// 这一步用不着 R12），所以排在 @alloc 之后。叫它的是开局那一步与段 5 的 worker 那一头。
+	// @state_init prepares the state block for this thread, needing only @alloc (the heap's own slots are still static,
+	// this step does not need R12), so it is placed after @alloc. Called by the startup step and the worker side of section 5.
 	b.routine("@state_init", stateInit)
-	// 段 5 那两条：@release_begin 读写自己那个位置，谁都不要；@thread_exit 要 @out_flush（排在最前）
-	// 与 @exit（排在 @heap_report 之后），所以两条都排在 @state_init 之后、叫它们的用户代码之前。
+	// The two from section 5: @release_begin reads and writes its own slot, needs nothing; @thread_exit needs @out_flush (placed first)
+	// and @exit (placed after @heap_report), so both are placed after @state_init and before the user code that calls them.
 	b.routine("@release_begin", releaseBegin)
 	b.routine("@thread_exit", threadExit)
-	// 栈用完了那一条：每一帧开场比一次栈，掉到下限之下就跳进这里。它排在 @thread_exit 之后
-	// 是因为两头都要叫：程序那一条线程整个结束，起出来的那一条只结束自己并把 10093 留给等的
-	// 那一方读。标号在 `routine` 里是当场取的，所以要的排在前头。
+	// The stack-exhausted path: every frame checks the stack once at entry and jumps here if it drops below the floor. It is placed after @thread_exit
+	// because both sides call it: the program's thread ends entirely, while a spawned thread only ends itself and leaves 10093 for the
+	// waiting side to read. Labels are taken on the spot inside `routine`, so dependencies must come first.
 	b.routine("@die_stack", dieStack)
-	// @trace_build 当场捕获那一条链（一帧一项的地址），要 @alloc 与 @free（那串位置扩块时），
-	// 所以排在 @alloc 之后、要它的 @throw 之前。
+	// @trace_build captures the chain on the spot (one address per frame), needing @alloc and @free (when that run of positions grows its block),
+	// so it is placed after @alloc and before @throw, which needs it.
 	b.routine("@trace_build", traceBuild)
-	// @trace_text 把捕获下来的那串排成一份文本：只有写了 `trace` 那一个名字的接住块会叫它，
-	// 它要 @alloc，所以也排在 @alloc 之后。
+	// @trace_text arranges the captured run into a piece of text: only a catch block that wrote the name `trace` calls it,
+	// it needs @alloc, so it is also placed after @alloc.
 	b.routine("@trace_text", traceText)
-	// @throw 只做"把码、话与抛出所在那一帧存进状态块里那三个位置、排好链、往下走"。
-	// @rethrow 走的是同一条路，只是这三样要从槽里重新摆一遍：`finally` 那一段里可能有调用，
-	// 每处可能抛出的操作都会把位置摆进那一个槽，原来那一条的位置就被盖掉了。
-	// 第三个入参 r8 是那份位置文本；运行期自己抛的几处说不出来，摆 0。
+	// @throw only does "store the code, message, and the frame where the throw happened into the three slots in the state block, link the chain, and walk on".
+	// @rethrow takes the same path, only these three must be re-placed from the slots: the `finally` section may contain calls,
+	// and each operation that might throw places its position into that slot, overwriting the original one.
+	// The third argument r8 is that position text; the few spots where the runtime throws on its own cannot name it, so they place 0.
 	b.routine("@throw", throw)
 	b.routine("@rethrow", rethrow)
-	// struct 的整份拷贝：值类型每次交出都另起一块，标记照抄源的那一个
+	// Full copy of a struct: value types allocate a fresh block on every hand-off, the marker is copied from the source
 	b.routine("@copy_block", copyBlock)
-	// 借用表那两条：@borrow_add 与 @free_guarded 都要叫 @throw（走 throwWith），
-	// @free_guarded 还要叫 @free，所以两条都排在 @throw 之后、叫它们的用户代码之前。
+	// The two borrow-table routines: both @borrow_add and @free_guarded call @throw (via throwWith),
+	// and @free_guarded also calls @free, so both are placed after @throw and before the user code that calls them.
 	b.routine("@borrow_add", borrowAdd)
 	b.routine("@borrow_drop", borrowDrop)
 	b.routine("@free_guarded", freeGuarded)
-	// 往一棵 Json 上写那一档的形状不符（10114 号）：只叫 @throw，排在它之后。
+	// The shape mismatch (code 10114) for writing to a Json tree: only calls @throw, placed after it.
 	b.routine("@json_shape_fail", jsonShapeFail)
-	// json 那十几支中间码函数的静态槽要靠这一对串行化；两条都要 srwTake/srwGive 与
-	// GetCurrentThreadId，排在锁与导入已经齐了的位置。
+	// The static slots of the dozen or so json intermediate-code functions rely on this pair for serialization; both need srwTake/srwGive and
+	// GetCurrentThreadId, placed where the locks and imports are already in place.
 	b.routine("@json_enter", jsonEnter)
 	b.routine("@json_leave", jsonLeave)
-	// @str_share 排在 @free 之后只是因为它与那一块的归还同属一本账；它自己谁都不叫。
+	// @str_share is placed after @free only because it and the return of that block belong to the same ledger; it calls nothing itself.
 	b.routine("@str_share", strShare)
-	// `bytes` 那一档：三条都只要 @alloc 与 @throw，slice 要先有 bytes_new。
-	// 文本与文件那四条换到这一档上来，所以排在那几条之前（@str_to_bytes、@bytes_str、
-	// @file_read_bytes 都要叫 @bytes_new）。
+	// The `bytes` tier: all three need only @alloc and @throw, slice needs bytes_new first.
+	// The four text-and-file routines moved up to this tier, so they are placed before those (all of @str_to_bytes, @bytes_str,
+	// and @file_read_bytes call @bytes_new).
 	b.routine("@bytes_new", bytesNew)
 	b.routine("@bytes_at", bytesAt)
 	b.routine("@bytes_slice", bytesSlice)
-	// 清单里那几块连着摆成一块新的，要先有 bytes_new。
+	// Joining the blocks in a list into one new block needs bytes_new first.
 	b.routine("@bytes_join", bytesJoin)
-	// 处理器链：@throw_walk 识别它，接住块进出各附加一次，登记过东西的帧开场再附加一条帧内清理记录
+	// Handler chain: @throw_walk recognises it, a catch block appends one on entry and one on exit, a frame that registered anything appends a frame cleanup record at entry
 	b.routine("@push_handler", pushHandler)
 	b.routine("@push_abandon", pushAbandon)
 	b.routine("@pop_handler", popHandler)
@@ -324,24 +285,24 @@ func Build() Blob {
 	b.routine("@str_eq", strEq)
 	b.routine("@list_remove", listRemove)
 	b.routine("@list_remove_flag", listRemoveFlag)
-	// 文本这一支：先能比字，再能切一截，最后才谈得上按分隔切
+	// The text branch: first compare characters, then cut a slice, and only then split by a delimiter
 	b.routine("@str_cmp", strCmp)
 	b.routine("@str_sub", strSub)
 	b.routine("@str_split", strSplit)
 	b.routine("@str_to_int", strToInt)
-	// 带小数点的那一种数从文本进来：识别不出的写法与上面同一条号
+	// The kind of number with a decimal point coming in from text: unrecognised spellings use the same code as above
 	b.routine("@str_to_float", strToFloat)
-	// 文本上的下标与遍历：先能解一个码点，再能跳到下一个位置
+	// Indexing and iteration over text: first decode one code point, then jump to the next position
 	b.routine("@str_at", strAt)
 	b.routine("@str_dec", strDec)
 	b.routine("@str_adj", strAdj)
-	// 访问操作系统的那几条：翻译与校验排前面，@file_read 与 @read_line 在后头用它们
+	// The operating-system access routines: translation and validation come first, @file_read and @read_line use them later
 	b.routine("@count_runes", countRunes)
 	b.routine("@to_wide", toWide)
 	b.routine("@utf8_ok", utf8Ok)
 	b.routine("@file_read", fileRead)
-	// M2b 那七条：属性三条共用 @file_attrs，目录两条共用 @file_list（差一个标志格），
-	// 分块两条一条读一段、一条盖一段。顺序都在 @to_wide／@str_sub／@list_add／@free 之后。
+	// The seven from M2b: the three attribute routines share @file_attrs, the two directory routines share @file_list (differing by one flag slot),
+	// the two chunked routines one reads a segment and one overwrites a segment. All ordered after @to_wide/@str_sub/@list_add/@free.
 	b.routine("@file_attrs", fileAttrs)
 	b.routine("@file_size", fileSize)
 	b.routine("@file_modified", fileModified)
@@ -349,20 +310,20 @@ func Build() Blob {
 	b.routine("@file_list", fileList)
 	b.routine("@file_read_from", fileReadFrom)
 	b.routine("@file_write_at", fileWriteAt)
-	// 目录那两条：读的那一条要 @list_new，写的那一条要 @alloc／@free，
-	// 两条都在它们之后、也都在 @to_wide 之后。
+	// The two directory routines: the reading one needs @list_new, the writing one needs @alloc/@free,
+	// both are placed after those and also after @to_wide.
 	b.routine("@file_mkdir", fileMkdir)
 	b.routine("@file_is_dir", fileIsDir)
 	b.routine("@file_rename", fileRename)
 	b.routine("@file_rmdir", fileRemoveDir)
-	// 另两条：整份抄一遍，与把缺的那几层一次建齐
+	// The other two: copy the whole thing, and build the missing layers all at once
 	b.routine("@file_copy", fileCopy)
 	b.routine("@file_mkdirs", fileMkdirs)
 	b.routine("@file_read_bytes", fileReadBytes)
 	b.routine("@file_write_bytes", fileWriteBytes)
 	b.routine("@read_line", readLine)
 	b.routine("@args", args)
-	// dict 与 hashset 共用一张表，排在一起的顺序就是它们互相调用的顺序
+	// dict and hashset share one table; the order they are placed in is the order they call each other
 	b.routine("@hash", hashKey)
 	b.routine("@key_eq", keyEq)
 	b.routine("@map_find", mapFind)
@@ -374,7 +335,7 @@ func Build() Blob {
 	b.routine("@map_remove", mapRemove)
 	b.routine("@map_remove_flag", mapRemoveFlag)
 	b.routine("@map_next", mapNext)
-	// 小数这一支：先是拆解与比大小的几个基础操作，最后才是 @put_float
+	// The float branch: first the basic operations for decomposition and comparison, and only then @put_float
 	b.routine("@f_mul", fMul)
 	b.routine("@f_hi", fHi)
 	b.routine("@f_expand", fExpand)
@@ -383,16 +344,16 @@ func Build() Blob {
 	b.routine("@f_cmp", fCmp)
 	b.routine("@f_layout", fLayout)
 	b.routine("@put_float", func(x *rt) { putFloat(x, false) })
-	// 取模排在最后：它若要打印或借用别的例程，前面那些都已经编完了
+	// Modulo is placed last: if it needs to print or borrow another routine, those are all already compiled
 	b.routine("@f_order", fOrder)
 	b.routine("@fmod", fMod)
-	// 把值变成文本（number.to_string）：@str_wrap 是共同的收尾，所以它排在四个 @*_str 前面
+	// Turning a value into text (number.to_string): @str_wrap is the common finish, so it is placed before the four @*_str routines
 	b.routine("@str_wrap", strWrap)
 	b.routine("@int_str", intStr)
 	b.routine("@char_str", charStr)
 	b.routine("@bool_str", boolStr)
 	b.routine("@float_str", func(x *rt) { putFloat(x, true) })
-	// 挂在文本与 list 上的动作：查找是基础，其余几条都靠它或靠 @str_sub 造结果
+	// Actions attached to text and list: search is the foundation, the rest rely on it or on @str_sub to build results
 	b.routine("@str_index", strIndex)
 	b.routine("@str_contains", strContains)
 	b.routine("@str_case", strCase)
@@ -402,19 +363,19 @@ func Build() Blob {
 	b.routine("@str_replace", strReplace)
 	b.routine("@str_to_list", strToList)
 	b.routine("@list_join", listJoin)
-	// 容器与文本三条：比较那一侧沿用 @str_eq／@str_cmp／@f_order 已有的三支判断。
+	// The three for containers and text: the comparison side reuses the three existing checks from @str_eq/@str_cmp/@f_order.
 	b.routine("@str_index_of", strIndexOf)
 	b.routine("@str_edges", strEdges)
-	// 两头补位：凑那一段填充用翻倍，收尾按码点裁齐
+	// Padding at both ends: doubling to fill that segment, trimming to a code-point boundary at the finish
 	b.routine("@str_pad", strPad)
 	b.routine("@list_index_of", listIndexOf)
 	b.routine("@list_sort", listSort)
 	b.routine("@list_sort_by", listSortBy)
 	b.routine("@dict_entries", dictEntries)
-	// 这三条：一头一尾与整只清空走的是 @list_at 同一条判断，集合三条造新表走 @map_*
+	// These three: head, tail, and clearing the whole thing use the same check as @list_at; the three set routines build a new table via @map_*
 	b.routine("@list_pop_last", listPopLast)
 	b.routine("@set_op", setOp)
-	// math 组：整数那四条自己算，小数那几条借 @f_order 的方向掩码
+	// The math group: the four integer routines compute on their own, the float ones borrow @f_order's direction mask
 	b.routine("@i_abs", iAbs)
 	b.routine("@f_abs", fAbs)
 	b.routine("@i_min", iMin)
@@ -422,27 +383,27 @@ func Build() Blob {
 	b.routine("@f_min", fMin)
 	b.routine("@f_max", fMax)
 	b.routine("@i_pow", iPow)
-	// 小数取整返回整数那三条叫 @math_*：@f_round 那个名字已经被"收成 p 位小数"占着，
-	// 重名的话 routine 会把标号覆盖，先前那条 call 就跳到别人身上去了。
+	// The three float-rounding-to-integer routines call @math_*: the name @f_round is already taken by "round to p decimal places",
+	// and a duplicate name would make routine overwrite the label, sending the earlier call to the wrong place.
 	b.routine("@math_floor", intFloor)
 	b.routine("@math_ceil", intCeil)
 	b.routine("@math_round", intRound)
 	b.routine("@f_sqrt", fSqrt)
-	// 后补的数学那五条：一个常数、两条三角、一条自然对数、一条小数随机。
-	// 后四条走 x87（这台机器上没有用 SSE 指令算正弦的做法），见 `x64` 里那几条编码。
+	// The five later-added math routines: one constant, two trigonometric, one natural log, one float random.
+	// The last four use x87 (there is no SSE-instruction way to compute sine on this machine), see the encodings in `x64`.
 	b.routine("@f_pi", fPi)
 	b.routine("@f_sine", fSine)
 	b.routine("@f_cosine", fCosine)
 	b.routine("@f_natural_log", fNaturalLog)
 	b.routine("@f_random_float", fRandomFloat)
-	// 两条时钟：只向系统取值，不碰文本，所以排在最末尾也不依赖谁
+	// The two clock routines: they only take values from the system, do not touch text, so they are placed at the very end and depend on nothing
 	b.routine("@time_now", timeNow)
 	b.routine("@time_elapsed", timeElapsed)
-	b.routine("@time_parts", timeParts) // 把秒数拆成内建 Calendar 那七个整数
+	b.routine("@time_parts", timeParts) // split a second count into the seven integers of the built-in Calendar
 	b.routine("@sleep", sleepMs)
-	// path 与 environment 两组：都靠 aWide／wPath／aBuf 那几块静态缓冲，
-	// 彼此之间不嵌套调用，所以谁先谁后都行；唯一的顺序要求是它们都在 @to_wide、
-	// @str_sub、@alloc、@throw 之后（这几条已经被上面的注册排在前面了）
+	// The path and environment groups: both rely on the static buffers aWide/wPath/aBuf,
+	// they do not call each other, so their order does not matter; the only ordering requirement is that they all come after @to_wide,
+	// @str_sub, @alloc, and @throw (those are already registered earlier above)
 	b.routine("@path_join", pathJoin)
 	b.routine("@path_file_name", pathFileName)
 	b.routine("@path_extension", pathExtension)
@@ -452,14 +413,14 @@ func Build() Blob {
 	b.routine("@env_unset", envUnset)
 	b.routine("@env_cwd", envCwd)
 	b.routine("@env_names", envNames)
-	// 往外写的三条（file.exists 复用上面那条 @path_exists，降级那头直接指过去）
+	// The three that write outward (file.exists reuses the @path_exists above, the lowering side points straight at it)
 	b.routine("@file_write", fileWrite)
 	b.routine("@file_append", fileAppend)
 	b.routine("@file_remove", fileRemove)
-	// math 最后一条：随机数。它只用 kernel32 的计数器，不碰文本也不碰堆
+	// The last math routine: random. It only uses kernel32's counter, does not touch text or the heap
 	b.routine("@i_random", iRandom)
-	// regular_expression 那一组。匹配机只用自己那三块静态缓冲（指令块、线程表、编译期那一摞），
-	// 不碰操作系统。顺序：编译要 @rx_ensure，@rx_scan 要 @rx_at，四条入口要前面全部
+	// The regular_expression group. The matching engine only uses its three static buffers (instruction block, thread table, the compile-time stack),
+	// does not touch the operating system. Order: compile needs @rx_ensure, @rx_scan needs @rx_at, the four entry points need everything before them
 	b.routine("@rx_ensure", rxEnsure)
 	b.routine("@rx_compile", rxCompile)
 	b.routine("@rx_at", rxAt)
@@ -468,30 +429,30 @@ func Build() Blob {
 	b.routine("@regex_find", regexFind)
 	b.routine("@regex_replace", regexReplace)
 	b.routine("@regex_split", regexSplit)
-	// 挂在 list 上的六条。顺序要紧：add_all 与 slice 都要先有 @list_add、
-	// to_set 要先有 @map_new 与 @map_put、slice 与 add_all 拷文本要先有 @str_sub。
+	// The six attached to list. Order matters: add_all and slice both need @list_add first,
+	// to_set needs @map_new and @map_put first, slice and add_all copying text need @str_sub first.
 	b.routine("@list_reverse", listReverse)
 	b.routine("@list_insert", listInsert)
 	b.routine("@list_shift_out", listShiftOut)
 	b.routine("@list_add_all", listAddAll)
 	b.routine("@list_slice", listSlice)
 	b.routine("@list_to_set", listToSet)
-	// 挂在文本、数字、路径、目录与数学上的其余各条。
-	// 顺序要紧：@bytes_str 与 @b64_decode 要先有 @utf8_ok 与 @str_sub，
-	// @num_str_base 要先有 @str_wrap，@file_remove_tree 要先有 @file_walk。
+	// The remaining routines attached to text, numbers, paths, directories, and math.
+	// Order matters: @bytes_str and @b64_decode need @utf8_ok and @str_sub first,
+	// @num_str_base needs @str_wrap first, @file_remove_tree needs @file_walk first.
 	b.routine("@str_rindex", strRIndex)
 	b.routine("@str_trim_head", strTrimHead)
 	b.routine("@str_trim_tail", strTrimTail)
-	// `text.escape_json`：只叫 @alloc，所以跟着这一批文本动作排。它是 web 端
-	// 自动化测试框架的前置：每一条 CDP 命令都是一段手拼的 JSON。
+	// `text.escape_json`: only calls @alloc, so it is placed with this batch of text actions. It is a prerequisite for the web-side
+	// automated test framework: every CDP command is a hand-assembled piece of JSON.
 	b.routine("@str_json_escape", strJsonEscape)
 	b.routine("@str_repeat", strRepeat)
 	b.routine("@str_to_bytes", strToBytes)
 	b.routine("@bytes_str", bytesToStr)
 	b.routine("@b64_encode", b64Encode)
 	b.routine("@b64_decode", b64Decode)
-	// 同一对动作换到 `bytes` 那一档（web 端自动化测试框架的前置：TCP 上收来的帧是字节，
-	// 要写成 base64 才进得了 JSON；反过来 `bytes.from_base64` 返回的二进制不验 UTF-8）。
+	// The same pair of actions moved to the `bytes` tier (prerequisite for the web-side automated test framework: frames received over TCP are bytes,
+	// they must be written as base64 to fit into JSON; conversely the binary returned by `bytes.from_base64` is not validated as UTF-8).
 	b.routine("@bytes_b64_encode", b64BytesEncode)
 	b.routine("@bytes_b64_decode", b64BytesDecode)
 	b.routine("@str_int_base", strToIntBase)
@@ -503,7 +464,7 @@ func Build() Blob {
 	b.routine("@f_arctangent", fArctangent)
 	b.routine("@f_log_base_10", fLogBase10)
 	b.routine("@f_exponential", fExponential)
-	// @f_pow 叫 @f_natural_log 与 @f_exponential，两条都在上面排过了。
+	// @f_pow calls @f_natural_log and @f_exponential, both already placed above.
 	b.routine("@f_pow", fPow)
 	b.routine("@f_is_finite", floatIsFinite)
 	b.routine("@path_dir", pathDir)
@@ -512,8 +473,8 @@ func Build() Blob {
 	b.routine("@tz_offset", tzOffset)
 	b.routine("@file_walk", fileWalk)
 	b.routine("@file_remove_tree", fileRemoveTree)
-	// `net` 那一组。全部排在最后：@net_fail 要叫 @str_cat／@int_str／@throw，
-	// 其余每一条又要叫 @net_fail，而注册顺序就是依赖顺序（拿不到标号的表现是"标号 0 没有落点"）。
+	// The `net` group. All placed last: @net_fail calls @str_cat/@int_str/@throw,
+	// and every other routine calls @net_fail, and registration order is dependency order (a missing label shows up as "label 0 has no landing spot").
 	b.routine("@net_fail", netFail)
 	b.routine("@net_connect", netConnect)
 	b.routine("@net_listen", netListen)
@@ -523,26 +484,26 @@ func Build() Blob {
 	b.routine("@net_recv_into", netRecvInto)
 	b.routine("@net_peer_address", netPeerAddress)
 	b.routine("@net_close", netClose)
-	// `http` 那一组：一次请求由这五条排成一条直路（`httpAction` 那头）。
-	// 顺序要紧：@http_headers 要 @list_new／@str_sub／@free，@http_body 要 @bytes_new／@alloc，
-	// @http_inflate 要 @alloc／@free／@bytes_new，五条的失败那一路都要 @net_fail，
-	// 所以全排在 net 那一组之后。
+	// The `http` group: one request is laid out as a straight line by these five (on the `httpAction` side).
+	// Order matters: @http_headers needs @list_new/@str_sub/@free, @http_body needs @bytes_new/@alloc,
+	// @http_inflate needs @alloc/@free/@bytes_new, and the failure path of all five needs @net_fail,
+	// so all are placed after the net group.
 	b.routine("@http_begin", httpBegin)
 	b.routine("@http_status", httpStatus)
 	b.routine("@http_headers", httpHeaders)
 	b.routine("@http_inflate", httpInflate)
 	b.routine("@http_body", httpBody)
 	b.routine("@http_close", httpClose)
-	// `process` 那一档：起一个程序、等它跑完拿退出码、不再等待就结束它。
-	// 顺序要紧：三条都要 @to_wide／@str_cat／@int_str／@free／@throw，@proc_start 还要 CloseHandle
-	// 那一个导入名字——失败那一路都要 @proc_fail，所以四条连续排在一起。
+	// The `process` tier: start a program, wait for it to finish and get the exit code, or end it without waiting.
+	// Order matters: all three need @to_wide/@str_cat/@int_str/@free/@throw, and @proc_start also needs the CloseHandle
+	// import name - the failure path of all needs @proc_fail, so the four are placed consecutively.
 	b.routine("@proc_fail", procFail)
 	b.routine("@proc_start", procStart)
 	b.routine("@proc_wait", procWait)
 	b.routine("@proc_close", procClose)
-	// `thread` 那一档。顺序要紧在这一处：@thread_begin 要 @state_init／@push_handler／
-	// @put_errline／@trace_print／@pop_handler／@thread_exit，@thread_start 要 @proc_fail，
-	// @thread_wait 要 @throw——四条例程自己排在所有它们要的那几条之后，才能都取到标号。
+	// The `thread` tier. Order matters here: @thread_begin needs @state_init/@push_handler/
+	// @put_errline/@trace_print/@pop_handler/@thread_exit, @thread_start needs @proc_fail,
+	// @thread_wait needs @throw - the four routines must be placed after everything they need, so they can all get their labels.
 	b.routine("@thread_begin", threadBegin)
 	b.routine("@thread_start", threadStart)
 	b.routine("@thread_wait", threadWait)
@@ -559,8 +520,8 @@ func Build() Blob {
 	}
 }
 
-// imports 的顺序就是 SecIAT 里的序号，例程里按名字查。同一个 DLL 的名字要连着写：
-// 装 PE 时按一段一段切描述符（internal/pe 的 runsOf），中间夹进别家的名字装不出来。
+// The order of imports is the sequence number in SecIAT; routines look up by name. Names from the same DLL must be written consecutively:
+// when assembling the PE, descriptors are cut run by run (runsOf in internal/pe), and interleaving another module's name would fail to assemble.
 //
 // en: The order of imports is exactly the numbering in SecIAT, and routines look theirs up by
 // name. Names from the same DLL must be written adjacently: PE assembly cuts the descriptors
@@ -575,44 +536,41 @@ var imports = groupImports(
 		"GetEnvironmentVariableW", "SetEnvironmentVariableW", "GetCurrentDirectoryW", "GetFileAttributesW",
 		"GetEnvironmentStringsW", "FreeEnvironmentStringsW",
 		"DeleteFileW",
-		// M2b 那七条要的四个：列目录三个、分块定位一个。
+		// The four needed by the seven from M2b: three for listing directories, one for chunked positioning.
 		"FindFirstFileW", "FindNextFileW", "FindClose", "SetFilePointerEx",
-		// 目录那九条要的：目录三条、问一次失败原因、等一会儿。
+		// The ones needed by the nine directory routines: three for directories, one for asking the failure reason once, one for waiting a while.
 		"CreateDirectoryW", "RemoveDirectoryW", "MoveFileW", "GetLastError", "Sleep",
-		// 另两条：整份抄一遍走 CopyFileW，一层一层建还是用上面的 CreateDirectoryW。
+		// The other two: copying the whole thing goes through CopyFileW, building layer by layer still uses CreateDirectoryW above.
 		"CopyFileW", "SetCurrentDirectoryW", "GetTimeZoneInformation",
-		// `process` 那一档：起一个程序、等它跑完、问退出码、不再等待就结束它。
-		// 关句柄那一条（CloseHandle）文件与目录那一路早就进来了，这里只补四个。
+		// The `process` tier: start a program, wait for it to finish, ask for the exit code, or end it without waiting.
+		// The close-handle one (CloseHandle) already came in with the file and directory path, so only four are added here.
 		"CreateProcessW", "WaitForSingleObject", "GetExitCodeProcess", "TerminateProcess",
-		// 线程那一路：要一个 TLS 槽号、把这一条线程那一份状态块登记进那个槽；
-		// 再加"只结束这一条线程"那一条（@thread_exit 走的那一支）与起线程、归还状态块那两条。
-		// 取回只在开局与 worker 起点那两处做，之后 R12 一辈子拿着它，所以 `TlsGetValue`
-		// 这一版还用不上（用上它的那天在这串里补一个名字，导入表那一条测试跟着改）。
+		// The thread path: needs a TLS slot number and registers this thread's state block into that slot;
+		// plus the "end only this thread" one (the branch @thread_exit takes) and the two for starting a thread and returning the state block.
+		// Retrieval only happens at the two spots: startup and the worker entry point; after that R12 holds it for life, so `TlsGetValue`
+		// is not needed in this version (the day it is needed, add a name to this run and update the import-table test accordingly).
 		"TlsAlloc", "TlsSetValue", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
 		"ExitThread", "CreateThread", "VirtualFree",
-		// json 那一组用中间码写成，游标与错误记在静态槽里；按线程重入要认出是哪一条线程，
-		// 所以要一个当前线程号。
+		// The json group is written in intermediate code, with the cursor and error recorded in static slots; per-thread re-entry needs to recognise which thread,
+		// so a current thread number is needed.
 		"GetCurrentThreadId",
 	),
-	// 网络这一层：winsock 开机与收尾，加上 `net` 那一组要问的十七条，共十九个名字。
-	// InetPtonW 把 listen 的绑定地址写成 IPv4 点分十进制，getpeername 给 socket 查对端地址。
-	// 同一个模块的名字必须连着排（internal/pe 的 runsOf 按段切描述符），所以这一串一口气列全。
+	// The network layer: winsock startup and teardown, plus the seventeen names the `net` group asks for, nineteen names in total.
+	// InetPtonW writes the listen bind address as IPv4 dotted decimal, getpeername looks up the peer address for a socket.
+	// Names from the same module must be listed consecutively (runsOf in internal/pe cuts descriptors by run), so this run is listed in full.
 	importsOf(ws2, "WSAStartup", "WSACleanup",
 		"socket", "closesocket", "connect", "bind", "listen", "accept", "send", "recv",
 		"setsockopt", "getsockopt", "ioctlsocket", "select", "GetAddrInfoW", "FreeAddrInfoW",
 		"WSAGetLastError", "InetPtonW", "getpeername"),
-	// `http` 那一组：会话、连接、请求三步各拿一只句柄，送出去、收答复、问状态码与头、
-	// 读正文、摆超时、追加头、设开关、关句柄——十一个名字。网址那三段由这一层自己扫（见
-	// internal/runtime/http.go 的 @http_begin），不走 WinHttpCrackUrl：那一条要的是
-	// URL_COMPONENTS 的字节形状。
+	// The `http` group: the three steps of session, connection, and request each take a handle; send, receive the reply, ask for the status code and headers,
+	// read the body, set the timeout, append headers, set flags, close handles - eleven names. The three parts of the URL are scanned by this layer itself (see
+	// @http_begin in internal/runtime/http.go), not through WinHttpCrackUrl: that one needs
+	// the byte shape of URL_COMPONENTS.
 	importsOf(winhttp, "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSendRequest",
 		"WinHttpReceiveResponse", "WinHttpReadData", "WinHttpQueryHeaders", "WinHttpSetTimeouts",
 		"WinHttpAddRequestHeaders", "WinHttpSetOption", "WinHttpCloseHandle"))
 
-// groupImports 把按模块分好的几串导入并成那一张表，并的顺序就是模块排在一起的顺序。
-// 三个模块再往 `append` 里塞就得套两层，这一条把那一层省掉。
-//
-// en: groupImports merges the per-module name runs into that one table, and the merge order is
+// groupImports merges the per-module name runs into that one table, and the merge order is
 // the order the modules stand in. Three modules fed into append would need two nesting levels;
 // this routine removes one.
 func groupImports(gs ...[]Import) []Import {
@@ -623,33 +581,33 @@ func groupImports(gs ...[]Import) []Import {
 	return out
 }
 
-// VirtualAlloc 的四个参数与几种标志位。
-//
-// en: VirtualAlloc's four parameters and the relevant flags.
+// VirtualAlloc's four parameters and the relevant flags.
 const (
 	allocCommitReserve = 0x3000 // MEM_COMMIT | MEM_RESERVE
 	pageReadWrite      = 0x04   // PAGE_READWRITE
 	minChunk           = 0x100000
 	page               = 0x1000
-	// outBufCap 是一条线程那一截行缓冲的大小。一行写进来装得下就一笔交出去，
-	// 装不下就先交出去再接着攒（那一种行分成几笔，屏幕上出来的字一模一样）。
+	// outBufCap is the size of one thread's line buffer segment. If a line fits, it is handed over in one go;
+	// if it does not fit, the buffer is handed over first and then more is accumulated (that kind of line is split into several writes, the characters on screen are identical).
 	outBufCap = 65536
 )
 
-// 空闲链表的形状。
+// The free-list shape.
 //
-// 档：第 k 档装总尺寸（含 8 字节的头）落在 (8<<k, 8<<(k+1)] 的那些块，最大那一档封顶
-// 在 8<<16 = 512 KiB。比它更大的块不进链——释放后不再复用，理由是不为超大块
-// 另设第二套拆分与合并机制。
+// Bands: band k holds blocks whose total size (the 8-byte header included) falls in (8<<k, 8<<(k+1)],
+// and the largest band caps at 8<<16 = 512 KiB. Anything bigger never enters the chain - releasing one
+// is treated as losing it, because a second splitting-and-coalescing scheme for enormous blocks is not wanted.
 //
-// 链上挂的是**数据指针**而不是块的起点，所以下一个位置的指针写进数据区的前 8 字节，
-// 头上那两个槽（类型字与尺寸）保持完整：从链上取回来时还知道这块有多大、要清零几个字节。
-// 因此数据区至少要有 8 字节可写——@alloc 把不足 8 的请求先垫到 8（见 alloc 里那一句）。
+// What hangs on the chain is the DATA POINTER rather than the block start, so the next pointer is written into
+// the first 8 bytes of the data area and the header's two slots (type word and size) stay intact:
+// when taken back from the chain, the block's size and how many bytes to zero are still known.
+// Therefore the data area must have at least 8 writable bytes - @alloc pads requests under 8 up to 8 (see that line in alloc).
 //
-// 三种直接返回、不做处理的入口是设计的一部分而不是遗漏：头里的尺寸是 0 说明这块不在堆上
-// （静态文本池里每条字面量前面那 8 字节占位头正是全 0，见 internal/codegen/data.go），
-// 头里的类型字是 FreeSentinel 说明它已经挂在链上（重复释放变成空操作，而不是把链弄断），
-// 是 SharedTag 说明这一块被共用着（共用之后就不再归还，见 @str_share）。
+// The three entries that return immediately without processing are part of the design, not an omission:
+// a size of 0 in the header means the block is not on the heap (the 8-byte placeholder header before each literal
+// in the static text pool is all zeros, see internal/codegen/data.go), a type word of FreeSentinel means it is
+// already on the chain (a double free becomes a no-op rather than breaking the chain), and SharedTag means the
+// block is shared (once shared it is never returned, see @str_share).
 //
 // en: The free-list shape. Bands: band k holds blocks whose total size (the 8-byte
 // header included) falls in (8<<k, 8<<(k+1)], and the largest band caps at 8<<16 = 512 KiB.
@@ -666,23 +624,26 @@ const (
 // the chain, so returning it twice is a no-op instead of breaking the chain, and a header type
 // word of SharedTag means the block is shared, so it is never returned at all.
 const (
-	// 档分两段：**低段一档一种尺寸**——总尺寸 16～512 每 8 字节
-	// 一档（63 档），往上才是 1024／2048／…／512 KiB 那 10 档。低段精确分档的理由：一档装 (u/2, u]
-	// 时同档里必然有两种尺寸，"余量 ≥16 才切"那一刀对**只差 8 字节的一对**（文本键那块
-	// 总 32、两字段的 class 那块总 24）切不动——小的一笔把大的那一块占用掉，下一笔要大的那块
-	// 时链上只剩小的，于是每轮多 bump 一块（实测 32／64 字节／轮，块全还进了链、实测水平照涨）。
-	freeExactClasses = 63                    // 总尺寸 16～512：一档一种尺寸
-	freeClasses      = freeExactClasses + 10 // 再加 1024／2048／…／512 KiB 那 10 档
-	freeExactMax     = 512                   // 低段的顶：超过它走翻倍那一段
+	// Bands are split into two parts: **the low band has one size per band** - total size 16-512 in steps of 8 bytes
+	// (63 bands), and only above that the 10 bands of 1024/2048/.../512 KiB. The reason for exact banding in the low band:
+	// when a band holds (u/2, u], it must contain two sizes, and the "split only if surplus >= 16" cut cannot handle
+	// a **pair that differs by only 8 bytes** (a text-key block totalling 32, a two-field class block totalling 24) -
+	// the smaller request occupies the larger block, and when the next request needs the larger block only the smaller
+	// one is left on the chain, so each round bumps one extra block (measured 32/64 bytes/round, all blocks returned to the chain, measured level still rising).
+	freeExactClasses = 63                    // total size 16-512: one size per band
+	freeClasses      = freeExactClasses + 10 // plus the 10 bands of 1024/2048/.../512 KiB
+	freeExactMax     = 512                   // top of the low band: above this, the doubling section is used
 	freeMinData      = 8
 	freeMaxTotal     = 512 << 10
-	// freeSplitMin 是"大块切一刀"的门槛：余量至少要塞下一个新的块头（8）加一个挂链的地方（freeMinData）。
-	// 切不动就整块给出去——浪费封顶 16 字节，与档的大小无关（见 alloc 里那一段）。
+	// freeSplitMin is the threshold for "cutting a large block": the surplus must fit at least one new block header (8) plus a place to hang on the chain (freeMinData).
+	// If it cannot be cut, the whole block is handed out - waste is capped at 16 bytes, independent of the band size (see that section in alloc).
 	freeSplitMin = 16
-	// headerDataMax 是一块的数据尺寸能记进块头的那一个数：尺寸那个位置只有四个字节
-	// （头一共八个：类型字四个、尺寸四个）。大过它的这一笔记下来是另一个小得多的数，
-	// 于是堆记的账与这一块的真实大小不一致：挂进链、拆两半、抹零都按那个错的数走。
-	// 这样的这一笔不当成"给得出来的块"：进门先比一次，超了就和要不到内存走同一个出口。
+	// headerDataMax is the largest data size a block header can record: that field is four
+	// bytes (the header is eight in total - four for the type word, four for the size). A request
+	// above it is stored as a much smaller number, so the heap's books no longer match the
+	// block's real size while chaining, splitting and wiping all follow the wrong figure. Such a
+	// request is not treated as one that can be served: it leaves through the same exit as an
+	// out-of-memory request.
 	//
 	// en: headerDataMax is the largest data size a block header can record: that field is four
 	// bytes (the header is eight in total - four for the type word, four for the size). A request
@@ -691,15 +652,17 @@ const (
 	// request is not treated as one that can be served: it leaves through the same exit as an
 	// out-of-memory request.
 	headerDataMax = int64(0xFFFFFFFF)
-	// FreeSentinel 写进已经加入空闲链表的那块头的类型字那个位置：重复释放时能被识别，变成空操作。
+	// FreeSentinel is written into the type-word slot of a block already on the free list: a double free is recognised and becomes a no-op.
 	FreeSentinel = 0x68636565
-	// DestroyingTag 是"这一块正在被析构"：析构之前先把它写进同一个槽，于是绕回来的那一趟
-	// （同一块被两处指着、或者字段里指回自己）能被直接识别、跳过——环与菱形引用
-	// 都只析构一次，不必另外记一张"走到哪析构到哪"的表。写完这一块不会再被读，所以盖掉类型字没有代价。
+	// DestroyingTag means "this block is being destroyed": it is written into the same slot before destruction, so a pass that loops back
+	// (the same block pointed to from two places, or a field pointing back to itself) is recognised and skipped directly -
+	// cycles and diamond references are each destroyed only once, without a separate "where have I destroyed" table.
+	// After writing, the block is never read again, so overwriting the type word costs nothing.
 	DestroyingTag = 0x64657374
-	// SharedTag 是"这一块被共用着"：文本把一个句柄交出去一处，就在同一个槽里写下它。
-	// 从这一句起这一块既不挂进空闲链表也不归还——拿着它的每一方到作用域尽头都还能读，
-	// 而 @free 认得这一个记号，两条归还的路都当空操作走过（见 @str_share）。
+	// SharedTag marks "this block is shared". Handing one text handle to a second position
+	// writes it into that same slot. From then on the block is neither chained nor released:
+	// every holder can still read it at the end of its scope, and @free recognises the mark so
+	// both return paths pass through as no-ops (see @str_share).
 	//
 	// en: SharedTag marks "this block is shared". Handing one text handle to a second position
 	// writes it into that same slot. From then on the block is neither chained nor released:
@@ -708,14 +671,16 @@ const (
 	SharedTag = 0x73687264
 )
 
-// 每一条线程自己那一份运行期状态：TLS 一个槽指着这一块内存，寄存器 R12 在这条线程跑
-// nf 代码的整段路上都是它的起点。块的大小与每一格的起点由下面那张清单算出来，起点从
-// 操作系统直接要来的时候每一格已经是 0。
+// The per-thread runtime state: one TLS slot points at this block and register R12 holds
+// its start for the whole time that thread runs nf code. stateCells below gives the block's
+// size and where each cell begins, and every cell is already zero when the block comes from
+// the operating system.
 //
-// 这一批格子原先是静态数据段里的，全程序一份。第二条线程一进来看见的就是第一条线程附加上去的
-// 处理器链与抛出，@throw_walk 会照着那条链把 rsp 摆回别人的栈里、把别人的接住块当成自己的，
-// 那是砸栈，不是数据竞争。搬进这一块之后，读一个位置是 `mov rax, [r12+号]`，
-// 与原先读静态那个位置一样是一条指令。
+// These cells used to sit in the static data segment, one copy for the whole program. A second
+// thread would walk straight into the first thread's handler chain and pending throw:
+// @throw_walk would restore rsp into someone else's stack and treat someone else's catch block
+// as its own - that is a smashed stack, not a data race. With them here, reading one cell is
+// `mov rax, [r12+n]`, one instruction, exactly as before.
 //
 // en: The per-thread runtime state: one TLS slot points at this block and register R12 holds
 // its start for the whole time that thread runs nf code. stateCells below gives the block's
@@ -728,18 +693,18 @@ const (
 // as its own - that is a smashed stack, not a data race. With them here, reading one cell is
 // `mov rax, [r12+n]`, one instruction, exactly as before.
 const (
-	StHTop         = 0  // 处理器链的头：只有 @throw_walk／@push_handler／@pop_handler 动它
-	StThrowCode    = 8  // 抛出那一个码
-	StThrowMsg     = 16 // 那一句"话"（一个文本句柄）
-	StThrowAt      = 24 // 抛出所在那一句的位置文本，用户代码里那条 SetPos 摆它
-	StOutErr       = 32 // 这一段字往哪儿写：0 标准输出、1 标准错误
-	StTraceRows    = 40 // 当场捕获的那一串"每一项的地址"
-	StTraceRowsN   = 48 // 捕获到第几项
-	StTraceRowsCap = 56 // 那一串装得下几项
-	StTraceAt      = 64 // 最里那一行的位置文本
-	StTraceRbp     = 72 // 抛出那一步留下的帧位置
-	StTraceBusy    = 80 // 捕获那一步的护栏：扩那一块时抛出的第二条不能套第二遍
-	StStackFloor   = 88 // 每一帧开场比的那一个栈底（这条线程自己的）
+	StHTop         = 0  // head of the handler chain: only @throw_walk/@push_handler/@pop_handler touch it
+	StThrowCode    = 8  // the code of the throw
+	StThrowMsg     = 16 // the "message" (a text handle)
+	StThrowAt      = 24 // the position text of the statement where the throw happened, set by the SetPos in user code
+	StOutErr       = 32 // where this run of characters goes: 0 = stdout, 1 = stderr
+	StTraceRows    = 40 // the run of "address of each item" captured on the spot
+	StTraceRowsN   = 48 // how many items have been captured
+	StTraceRowsCap = 56 // how many items that run can hold
+	StTraceAt      = 64 // the position text of the innermost line
+	StTraceRbp     = 72 // the frame position left by the throw step
+	StTraceBusy    = 80 // the guard for the capture step: a second throw while growing that block must not nest a second time
+	StStackFloor   = 88 // the stack floor compared at every frame entry (this thread's own)
 	// 段 5 那三格排在栈底之后：@thread_wait 读的是这块里的 StThreadError，
 	// 而它读的是别的线程那一块，所以那一个号必须是两边都认得的常数。
 	StDefaultHandler = 96  // 这一条线程顶上那条默认处理的落点
@@ -1013,11 +978,11 @@ func dataBytes() ([]byte, map[string]int) {
 	put("sFalse", []byte("false"))
 	put("sSpace", []byte(" "))
 	put("sNL", []byte("\n"))
-	put("sErrHead", []byte("出错了（"))
-	put("sErrMid", []byte("）："))
-	// 位置那一段只在 @throw_at 摆进来过位置时才打印：「（在 rpn.nf 6:16）」。
-	put("sAtHead", []byte("（在 "))
-	put("sAtTail", []byte("）"))
+	put("sErrHead", []byte("error ("))
+	put("sErrMid", []byte("): "))
+	// The position segment is only printed when @throw_at has placed a position: "(at rpn.nf 6:16)".
+	put("sAtHead", []byte(" (at "))
+	put("sAtTail", []byte(")"))
 	// 调用链每一行前面的四个空格：那一句"出错了…"顶格，链在它下面一行一行缩进。
 	put("sTraceIndent", []byte("    "))
 	// 一条只有测试用得上的自检：设了环境变量 NEF_HEAP 的程序在退出前打印一行 "heap <字节数>"，
@@ -1966,17 +1931,16 @@ func putErrline(b *rt) {
 	b.put(0, x64.RCX)
 	b.put(1, x64.RDX)
 	b.leaCell(x64.RCX, "sErrHead")
-	a.MovImm(x64.RDX, int64(len("出错了（")))
+	a.MovImm(x64.RDX, int64(len("error (")))
 	b.call("@write")
 	b.get(x64.RCX, 0)
 	b.call("@put_int")
 	b.leaCell(x64.RCX, "sErrMid")
-	a.MovImm(x64.RDX, int64(len("）：")))
+	a.MovImm(x64.RDX, int64(len("): ")))
 	b.call("@write")
 	b.get(x64.RCX, 1)
 	b.call("@put_str")
-	// 抛出那一步带着位置文本时才添上「（在 rpn.nf 6:16）」这一段：
-	// 槽里是 0（运行期自己抛的那几处）或那一段文本是空的，都照样只打印原来那一句。
+	// The position segment is only printed when @throw_at has placed a position: "(at rpn.nf 6:16)".
 	at := b.label()
 	b.loadState(x64.RCX, StThrowAt)
 	a.Test(x64.RCX, x64.RCX)
@@ -1986,12 +1950,12 @@ func putErrline(b *rt) {
 	a.Jcc(x64.E, at)
 	b.put(2, x64.RCX)
 	b.leaCell(x64.RCX, "sAtHead")
-	a.MovImm(x64.RDX, int64(len("（在 ")))
+	a.MovImm(x64.RDX, int64(len(" (at ")))
 	b.call("@write")
 	b.get(x64.RCX, 2)
 	b.call("@put_str")
 	b.leaCell(x64.RCX, "sAtTail")
-	a.MovImm(x64.RDX, int64(len("）")))
+	a.MovImm(x64.RDX, int64(len(")")))
 	b.call("@write")
 	a.Mark(at)
 	b.call("@put_nl")

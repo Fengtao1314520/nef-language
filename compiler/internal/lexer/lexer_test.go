@@ -26,7 +26,7 @@ func TestLexBasics(t *testing.T) {
 	got := kinds(mustLex(t, "let n:int = 3 + 4\n"))
 	want := "name:let name:n op:: name:int op:= num:3 op:+ num:4 nl:\n eof"
 	if got != want {
-		t.Fatalf("记号流不对\n得到 %s\n期望 %s", got, want)
+		t.Fatalf("token stream is wrong\ngot %s\nwant %s", got, want)
 	}
 }
 
@@ -45,29 +45,29 @@ func TestLiterals(t *testing.T) {
 	} {
 		toks := mustLex(t, tc.src)
 		if g := kinds(toks); g != tc.want {
-			t.Errorf("%s → 得到 %s，期望 %s", tc.src, g, tc.want)
+			t.Errorf("%s → got %s, want %s", tc.src, g, tc.want)
 		}
 	}
 }
 
 func TestNumberFollowedByBareName(t *testing.T) {
-	// `1e9` 不认：数字后面直接跟名字，当场报错
-	if _, err := Lex("let x:int = 1e9"); err == nil || !strings.Contains(err.Error(), "数字后面直接跟了名字") {
-		t.Fatalf("1e9 该报错，实际 %v", err)
+	// `1e9` is not accepted: a name directly after a number is an error on the spot
+	if _, err := Lex("let x:int = 1e9"); err == nil || !strings.Contains(err.Error(), "a name directly after a number") {
+		t.Fatalf("1e9 should error, got %v", err)
 	}
 }
 
-// 这一版没有八进制：0 开头后面还跟着多位数字的写法当场报错，
-// 不许把它按十进制悄悄收下。
+// This version has no octal: a 0-prefixed form followed by more digits is an error on the spot,
+// it must not be quietly accepted as decimal.
 func TestLeadingZeroNumberRejected(t *testing.T) {
 	for _, src := range []string{"let n:int = 0644", "let n:int = 00", "let n:int = 0_644"} {
-		if _, err := Lex(src); err == nil || !strings.Contains(err.Error(), "0 开头的写法不认") {
-			t.Fatalf("%s 该报错，实际 %v", src, err)
+		if _, err := Lex(src); err == nil || !strings.Contains(err.Error(), "0-prefixed form is not accepted") {
+			t.Fatalf("%s should error, got %v", src, err)
 		}
 	}
 	for _, src := range []string{"let n:int = 0", "let x:float = 0.5", "let n:int = 1_000", "let n:int = 0xFF"} {
 		if _, err := Lex(src); err != nil {
-			t.Fatalf("%s 不该报错，实际 %v", src, err)
+			t.Fatalf("%s should not error, got %v", src, err)
 		}
 	}
 }
@@ -75,7 +75,7 @@ func TestLeadingZeroNumberRejected(t *testing.T) {
 func TestFloatFlag(t *testing.T) {
 	toks := mustLex(t, "3 3.5")
 	if toks[0].IsFloat || !toks[1].IsFloat {
-		t.Fatalf("3 不该是小数、3.5 该是： %+v %+v", toks[0], toks[1])
+		t.Fatalf("3 should not be float, 3.5 should be: %+v %+v", toks[0], toks[1])
 	}
 }
 

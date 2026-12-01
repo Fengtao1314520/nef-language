@@ -1,10 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// references_test.go 钉"找引用"这一条：局部量、参数、函数、方法、字段、类型、枚举成员、
-// catch 的名字各找得齐，泛型的模板与实例归并成同一个符号，接口的方法带上 base 链那一家，
-// 跨文件引进来的名字认得回原声明，标准库的名字安静返回空。
-//
-// en: references_test.go pins find-references: locals, parameters, functions, methods, fields,
+// references_test.go pins find-references: locals, parameters, functions, methods, fields,
 // types, enum members and catch names are all found in full; a generic's template and instances
 // merge into one symbol; an interface method carries its base-chain family; an imported name
 // traces back to its original declaration; standard-library names answer nothing.
@@ -20,16 +16,13 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// atToken 把光标停在第 nth 次（0 起）写出来的那一个名字上：按词法记号找，
-// 注释与字符串里同名的那一截不算。
-//
-// en: atToken rests the cursor on the nth (0-based) written occurrence of a name: found by lexed
+// atToken rests the cursor on the nth (0-based) written occurrence of a name: found by lexed
 // token, so a same-named stretch inside a comment or string does not count.
 func atToken(t *testing.T, text, name string, nth int) Position {
 	t.Helper()
 	toks, err := lexer.Lex(text)
 	if err != nil {
-		t.Fatalf("样例词法过不去：%v", err)
+		t.Fatalf("the sample fails lexing: %v", err)
 	}
 	seen := 0
 	for _, tok := range toks {
@@ -43,13 +36,11 @@ func atToken(t *testing.T, text, name string, nth int) Position {
 		line := lineOf(text, tok.Line-1)
 		return Position{Line: tok.Line - 1, Character: utf16Len(line[:tok.Col-1])}
 	}
-	t.Fatalf("样例里没有第 %d 个 %s", nth+1, name)
+	t.Fatalf("the sample does not have the %dth %s", nth+1, name)
 	return Position{}
 }
 
-// sitesOf 把答复收成"第几行第几列"的清单，行从 0 起、列按 UTF-16，与协议同形。
-//
-// en: sitesOf collects the reply into a list of line/column pairs, line 0-based and column in
+// sitesOf collects the reply into a list of line/column pairs, line 0-based and column in
 // UTF-16, the same shape as the protocol.
 func sitesOf(locs []Location) []string {
 	var out []string
@@ -68,16 +59,16 @@ func TestReferencesLocal(t *testing.T) {
 `
 	locs := References("p.nf", text, atToken(t, text, "sum", 1), true)
 	if len(locs) != 4 {
-		t.Fatalf("sum 连声明带使用该有 4 处：%v", sitesOf(locs))
+		t.Fatalf("sum including declaration and usage should have 4 sites: %v", sitesOf(locs))
 	}
 	if locs[0].Range.Start.Line != 1 || locs[0].Range.Start.Character != 8 {
-		t.Fatalf("第一处该是声明那一行第 9 列：%v", locs[0])
+		t.Fatalf("the first site should be the declaration line, column 9: %v", locs[0])
 	}
 	locs = References("p.nf", text, atToken(t, text, "sum", 0), false)
 	if len(locs) != 3 {
-		t.Fatalf("不算声明该有 3 处使用：%v", sitesOf(locs))
+		t.Fatalf("excluding the declaration there should be 3 usages: %v", sitesOf(locs))
 	}
-	// 光标停在声明那一行自己的名字上也认得。
+	// The cursor resting on the declaration line's own name is also recognized.
 	if locs := References("p.nf", text, atToken(t, text, "sum", 0), true); len(locs) != 4 {
 		t.Fatalf("停在声明上也该找全 4 处：%v", sitesOf(locs))
 	}

@@ -17,16 +17,16 @@ func parseString(t *testing.T, src string) *ast.File {
 	t.Helper()
 	toks, err := lexer.Lex(src)
 	if err != nil {
-		t.Fatalf("词法：%v", err)
+		t.Fatalf("lexer: %v", err)
 	}
 	f, err := Parse("test.nf", toks)
 	if err != nil {
-		t.Fatalf("语法：%v", err)
+		t.Fatalf("parser: %v", err)
 	}
 	return f
 }
 
-// decls 取出顶层的 let／const（它们在语法树里算定义）。
+// decls extracts the top-level let/const (they count as definitions in the syntax tree).
 func decls(f *ast.File) []*ast.Decl {
 	var out []*ast.Decl
 	for _, d := range f.Defs {
@@ -59,23 +59,23 @@ class C base A {
 enum D { a = 0, b, c }
 `)
 	if len(f.Defs) != 5 {
-		t.Fatalf("定义数不对：%d", len(f.Defs))
+		t.Fatalf("the number of definitions is wrong: %d", len(f.Defs))
 	}
 	iface, ok := f.Defs[0].(*ast.Interface)
 	if !ok || len(iface.Fields) != 2 {
-		t.Fatalf("接口字段没收齐：%+v", f.Defs[0])
+		t.Fatalf("the interface fields are not all collected: %+v", f.Defs[0])
 	}
 	obj := f.Defs[1].(*ast.Object)
 	if obj.Kind != "struct" || obj.Base == nil || len(obj.Fields) != 1 {
-		t.Fatalf("struct 形状不对：%+v", obj)
+		t.Fatalf("the struct shape is wrong: %+v", obj)
 	}
 	c := f.Defs[3].(*ast.Object)
 	if len(c.Methods) != 1 || c.Methods[0].NameText != "add" || c.Methods[0].Ret == nil {
-		t.Fatalf("class 方法不对：%+v", c.Methods)
+		t.Fatalf("the class method is wrong: %+v", c.Methods)
 	}
 	e := f.Defs[4].(*ast.Enum)
 	if len(e.Members) != 3 || e.Members[2].Value != nil {
-		t.Fatalf("枚举成员不对：%+v", e.Members)
+		t.Fatalf("the enum members are wrong: %+v", e.Members)
 	}
 }
 
@@ -342,8 +342,8 @@ func TestMissingTypeAnnotationIsError(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = Parse("t.nf", toks)
-	if err == nil || !strings.Contains(err.Error(), "必须标类型") {
-		t.Fatalf("省类型标注该报错，实际 %v", err)
+	if err == nil || !strings.Contains(err.Error(), "requires an explicit type annotation") {
+		t.Fatalf("missing type annotation should be an error, got %v", err)
 	}
 }
 
@@ -405,8 +405,8 @@ func TestParseFinally(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = Parse("t.nf", toks); err == nil || !strings.Contains(err.Error(), "try 后面要跟 catch 或 finally") {
-		t.Fatalf("两句都不写该报错，实际 %v", err)
+	if _, err = Parse("t.nf", toks); err == nil || !strings.Contains(err.Error(), "try must be followed by catch or finally") {
+		t.Fatalf("neither catch nor finally should be an error, got %v", err)
 	}
 }
 

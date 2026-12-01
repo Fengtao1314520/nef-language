@@ -10,10 +10,7 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// TestParseTypeParameterTables 钉住四类声明上的类型参数表：`class`、`struct`、顶层函数、
-// 类体内的方法都收；名字不限制长短；多个参数逗号分隔；没有尖括号的普通声明读出来是空表。
-//
-// en: TestParseTypeParameterTables pins the parameter table on the four declaration forms:
+// TestParseTypeParameterTables pins the parameter table on the four declaration forms:
 // class, struct, top-level function and class-body method all take it; names are unrestricted;
 // several parameters separate by commas; an ordinary declaration without brackets parses to an
 // empty table.
@@ -49,26 +46,23 @@ method twice<Element>(v:Element):Element {
 		}
 	}
 	if box == nil || pair == nil || fn == nil {
-		t.Fatalf("三份声明没读全：box=%v pair=%v fn=%v", box, pair, fn)
+		t.Fatalf("the three declarations were not all read: box=%v pair=%v fn=%v", box, pair, fn)
 	}
 	if got := paramNames(box.TypeParams); got != "Content" {
-		t.Errorf("class 的类型参数表读成 %q，要 Content", got)
+		t.Errorf("the type parameter table of class is read as %q, want Content", got)
 	}
 	if got := paramNames(pair.TypeParams); got != "First, Second" {
-		t.Errorf("struct 的类型参数表读成 %q，要 First, Second", got)
+		t.Errorf("the type parameter table of struct is read as %q, want First, Second", got)
 	}
 	if got := paramNames(fn.TypeParams); got != "Element" {
-		t.Errorf("顶层函数的类型参数表读成 %q，要 Element", got)
+		t.Errorf("the type parameter table of the top-level function is read as %q, want Element", got)
 	}
 	if fn.NameText != "twice" || len(fn.Params) != 1 {
-		t.Errorf("函数那一段被类型参数表带偏了：%s 的参数个数 %d", fn.NameText, len(fn.Params))
+		t.Errorf("the function segment was led astray by the type parameter table: %s has %d parameters", fn.NameText, len(fn.Params))
 	}
 }
 
-// TestParseClassBodyMethodTypeParams 钉住类体内那一行方法声明也收类型参数表：
-// 顶层函数与类内方法共用 parseFunc 这一处读法，这一段还不生成方法体，但语法要收得下。
-//
-// en: TestParseClassBodyMethodTypeParams pins that a method declared inside a class body also
+// TestParseClassBodyMethodTypeParams pins that a method declared inside a class body also
 // takes the table: top-level functions and class-body methods share parseFunc. This segment
 // does not generate bodies yet, but the syntax must parse.
 func TestParseClassBodyMethodTypeParams(t *testing.T) {
@@ -110,13 +104,13 @@ interface AB {
 }
 `); err == nil {
 		t.Errorf("接口里的方法声明带了类型参数，语法层没拦")
-	} else if !strings.Contains(err.Error(), "接口里的方法声明不能带类型参数") {
-		t.Errorf("接口那一处报的话不对：%v", err)
+	} else if !strings.Contains(err.Error(), "interface method declaration cannot have type parameters") {
+		t.Errorf("the interface error message is wrong: %v", err)
 	}
 	if _, err := parse(t, "class Box<list<int>> {\n    v:int\n}\n"); err == nil {
 		t.Errorf("类型参数里套了尖括号，语法层没拦")
-	} else if !strings.Contains(err.Error(), "尖括号") {
-		t.Errorf("嵌套参数那一句报的话不对：%v", err)
+	} else if !strings.Contains(err.Error(), "unclosed type argument list") {
+		t.Errorf("the nested parameter error message is wrong: %v", err)
 	}
 }
 

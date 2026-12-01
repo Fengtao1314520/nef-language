@@ -1,14 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// formatting.go 是"格式化文档"那一条：缩进按花括号深度重排，行尾空白去掉，连续空行并成
-// 一行，同一行里记号之间的空白按几条不会认错的规则收齐。字符串、字符与注释的原文一个字节
-// 不动：记号只用来划出代码与它们各自的边界，重排的是记号之间的空白，不是记号本身。
-//
-// 不做的那几样也写在这儿：尖括号（`<`、`>`、`<<`、`>>`）前后的空白不动——类型实参与比较
-// 运算共用这几个记号，只凭词法分不清；冒号后面原来有没有空格照旧（声明里 `x:int` 与
-// struct 字面量里 `x: 1` 都是对的）；块注释内部不重排。
-//
-// en: formatting.go answers format-document: indentation follows brace depth, trailing
+// formatting.go answers format-document: indentation follows brace depth, trailing
 // whitespace goes, runs of blank lines collapse to one, and whitespace between tokens on a line
 // is tidied by a few rules that cannot misread. Strings, characters and comments keep every byte
 // of their original text: tokens only mark where code and each of them begin and end; what is
@@ -26,19 +18,14 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// FormattingOptions 是编辑器随格式化请求给的两个选项：一级缩进几个空格、用空格还是制表符。
-//
-// en: FormattingOptions are the two options the editor sends with a formatting request: how
+// FormattingOptions are the two options the editor sends with a formatting request: how
 // many spaces one level indents, and spaces or tabs.
 type FormattingOptions struct {
 	TabSize      int  `json:"tabSize"`
 	InsertSpaces bool `json:"insertSpaces"`
 }
 
-// Formatting 返回把整份文本排好的那一条改动。词法过不去（字符串没写完这些）返回 nil：
-// 半截文本的边界划不准，不动比动错好。排完与原文相同也返回 nil。
-//
-// en: Formatting returns the one edit that lays out the whole text. When lexing fails (an
+// Formatting returns the one edit that lays out the whole text. When lexing fails (an
 // unfinished string and the like) it returns nil: the boundaries of a half-written text cannot
 // be marked reliably, and leaving it alone beats moving it wrong. A result identical to the
 // original also returns nil.

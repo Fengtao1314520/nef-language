@@ -14,17 +14,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// protocol.go 只建这一截用得到的协议类型（LSP 3.17）。写全表要引一份外部定义，
-// 这一份跟编译器一样不依赖任何东西，所以按需手写。
-//
-// en: protocol.go defines only the protocol types this slice needs (LSP 3.17). Writing the full
+// protocol.go defines only the protocol types this slice needs (LSP 3.17). Writing the full
 // schema would mean importing an external definition; like the compiler, this package depends
 // on nothing, so the parts used are handwritten.
 package ls
 
-// Position 是行与列，两个数都从 0 起，列数的是 UTF-16 单元（不是字节）。
-//
-// en: Position is a line and column, both counted from 0, where the column counts UTF-16 units
+// Position is a line and column, both counted from 0, where the column counts UTF-16 units
 // rather than bytes.
 type Position struct {
 	Line      int `json:"line"`
@@ -36,9 +31,7 @@ type Range struct {
 	End   Position `json:"end"`
 }
 
-// Diagnostic 是一条波浪线。Severity 用协议那张表的数：1 是错。
-//
-// en: Diagnostic is one squiggle. Severity uses the protocol's own numbers: 1 is an error.
+// Diagnostic is one squiggle. Severity uses the protocol's own numbers: 1 is an error.
 type Diagnostic struct {
 	Range    Range  `json:"range"`
 	Severity int    `json:"severity,omitempty"`
@@ -48,17 +41,13 @@ type Diagnostic struct {
 
 const SeverityError = 1
 
-// publishDiagnostics 的参数。
-//
-// en: The parameters of publishDiagnostics.
+// The parameters of publishDiagnostics.
 type diagParams struct {
 	URI         string       `json:"uri"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
 }
 
-// initialize 的答复里那三样：同步方式、服务器名字与版本。
-//
-// en: The three things in the initialize reply: how documents sync, plus the server's name and
+// The three things in the initialize reply: how documents sync, plus the server's name and
 // version.
 type serverInfo struct {
 	Name    string `json:"name"`
@@ -72,12 +61,14 @@ type syncOptions struct {
 
 type capabilities struct {
 	TextDocumentSync syncOptions `json:"textDocumentSync"`
-	// CompletionProvider 与 HoverProvider：声明了这两条编辑器才会发那两种请求。
+	// CompletionProvider and HoverProvider: the editor sends those two requests only when they
+	// are declared.
 	CompletionProvider *completionOptions `json:"completionProvider,omitempty"`
 	HoverProvider      bool               `json:"hoverProvider,omitempty"`
-	// DefinitionProvider：声明了这一条编辑器才会发"跳转定义"（按 F12 那一条）。
+	// DefinitionProvider: the editor sends "go to definition" (F12) only when this is declared.
 	DefinitionProvider bool `json:"definitionProvider,omitempty"`
-	// DocumentSymbolProvider 与 FoldingRangeProvider：大纲（Ctrl+Shift+O）与左侧那一列折叠箭头，
+	// DocumentSymbolProvider and FoldingRangeProvider: the outline (Ctrl+Shift+O) and the fold
+	// arrows in the gutter,
 	// 同样是声明了编辑器才会发那两种请求。
 	DocumentSymbolProvider bool `json:"documentSymbolProvider,omitempty"`
 	FoldingRangeProvider   bool `json:"foldingRangeProvider,omitempty"`

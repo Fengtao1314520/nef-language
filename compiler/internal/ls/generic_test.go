@@ -1,10 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// generic_test.go 钉泛型在编辑器这一侧看到什么：点号后面列出的是字段与方法的名字
-// （不是 `take<string>` 那种带键的名字），参数提示答的是这一次调用真正落到的那一只实例，
-// 光标停在模板的名字上时答的是带类型参数的那一份签名。
-//
-// en: generic_test.go pins what the editor sees for generics: after a dot the list holds field
+// generic_test.go pins what the editor sees for generics: after a dot the list holds field
 // and method names (not keyed names like take<string>), parameter help answers the instance this
 // call actually lands on, and hovering the template's own name shows the signature with its type
 // parameters.
@@ -36,33 +32,27 @@ let n:int = twice(1)
 let s:string = twice("甲")
 `
 
-// TestCompletionAfterDotOnAnInstance 钉住点号后面补出来的是名字本身：
-// `c.` 要给出 v、get、take 三条，`take` 只能出现一次（两种实参的键不能各列一条）。
-//
-// en: TestCompletionAfterDotOnAnInstance pins that the dot offers names: c. must list v, get and
+// TestCompletionAfterDotOnAnInstance pins that the dot offers names: c. must list v, get and
 // take, with take once - two keyed instances must not each add a line.
 func TestCompletionAfterDotOnAnInstance(t *testing.T) {
 	text := genericSrc + "c.\n"
 	got := labels(Completion("/p/sample.nf", text, cursorAfter(text, "c.")))
 	for _, w := range []string{"v", "get", "take"} {
 		if !hasLabel(got, w) {
-			t.Errorf("c. 后面补不出 %s：%v", w, got)
+			t.Errorf("cannot complete %s after c.: %v", w, got)
 		}
 	}
 	for _, line := range got {
 		if strings.Contains(line, "<") {
-			t.Errorf("补全里出现了带尖括号的键：%v", got)
+			t.Errorf("a keyed name with angle brackets appeared in completion: %v", got)
 		}
 	}
 	if strings.Count(strings.Join(got, "\n"), "\ntake") > 1 {
-		t.Errorf("take 列了不止一条：%v", got)
+		t.Errorf("take was listed more than once: %v", got)
 	}
 }
 
-// TestSignatureHelpNamesTheInstance 钉住参数提示答的是这一次调用真正落到的那一只实例：
-// `twice(1)` 是 `twice(v: int): int`，`twice("甲")` 是 `twice(v: string): string`。
-//
-// en: TestSignatureHelpNamesTheInstance pins that help shows the instance each call reaches:
+// TestSignatureHelpNamesTheInstance pins that help shows the instance each call reaches:
 // twice(1) reads twice(v: int): int, twice("甲") reads twice(v: string): string.
 func TestSignatureHelpNamesTheInstance(t *testing.T) {
 	two := `method twice<Element>(v:Element):Element {
@@ -74,10 +64,10 @@ let s:string = twice("甲")
 `
 	first := SignatureHelpInfo("p.nf", two, cursorAfter(two, "twice(1"))
 	if first == nil || len(first.Signatures) != 1 {
-		t.Fatalf("twice(1 里没给出参数提示：%+v", first)
+		t.Fatalf("no parameter help given in twice(1: %+v", first)
 	}
 	if got := first.Signatures[0].Label; got != "twice(v: int): int" {
-		t.Errorf("第一份实例的签名不对：得到 %q", got)
+		t.Errorf("the signature of the first instance is wrong: got %q", got)
 	}
 	second := SignatureHelpInfo("p.nf", two, cursorAfter(two, `twice("甲"`))
 	if second == nil || len(second.Signatures) != 1 {

@@ -1,10 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// decl.go 是给工具那一侧的另一个入口：只知道一个名字时，找出它写下的地方，连带它上面那一段注释。
-// 编辑器悬停走的是"光标在哪一行哪一列"那一条路（complete.go），调试器手上只有名字与它在哪一份
-// 文件里——变量栏、悬停取值、监视表达式都是这样。两处用的是同一套账：解析结果与检查表。
-//
-// en: decl.go is the other door for the tooling side: given only a name, find where it was written
+// decl.go is the other door for the tooling side: given only a name, find where it was written
 // and the comment above it. The editor's hover comes in by cursor position (complete.go); the
 // debug adapter holds a name and the file it lives in - the variables view, hover-while-paused and
 // watch expressions all look like that. Both doors read the same books: the parsed program and the
@@ -17,11 +13,7 @@ import (
 	"neflang.org/nf/internal/ast"
 )
 
-// DocForName 返回一个名字写下的地方上面那一段注释（排好版的三段：中文、英文、示例）。
-// path 是调试器给的文件名：读的是盘上那一份，也就是这一次运行的产物对应的源文件。
-// 名字找不到、文件读不到、或者那一个声明上面没写注释，都返回空串。
-//
-// en: DocForName returns the comment written above where that name was declared, laid out as the
+// DocForName returns the comment written above where that name was declared, laid out as the
 // three sections (Chinese, English, example). The path is the file the debug adapter names: it reads
 // what is on disk, the source the running artifact was built from. A name it cannot find, a file it
 // cannot read, or a declaration with nothing above it all give an empty string.
@@ -50,9 +42,7 @@ func DocForName(path, name string) string {
 	return renderDoc(docAbove(lines, at.Line))
 }
 
-// declNamed 先查检查表上的绑定（局部量、参数、字段都记在那儿），再查顶层定义与它们身上的成员。
-//
-// en: declNamed asks the checker's bindings first (locals, parameters and fields are recorded
+// declNamed asks the checker's bindings first (locals, parameters and fields are recorded
 // there), then the top-level definitions and the members on them.
 func (s source) declNamed(name string) any {
 	for n, b := range s.facts.Binds {

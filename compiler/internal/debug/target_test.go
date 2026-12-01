@@ -1,7 +1,8 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// target_test.go 拿一份假内存验解码：块头、容器那 40 字节、桶、文本、帧链，
-// 每一个偏移都照 internal/runtime 与 codegen 那一侧写的算式来，谁改了布局这里就失败。
+// target_test.go verifies decoding with a fake memory: block headers, the container's 40 bytes,
+// buckets, text, frame chain - every offset follows the formulas written on the internal/runtime
+// and codegen side; whoever changes the layout will fail here.
 package debug_test
 
 import (
@@ -16,23 +17,24 @@ import (
 )
 
 const (
-	base    = 0x1000 // 映像起点：代码偏移 0x40 那一条检查点落在地址 0x1040 上
-	textA   = 0x2000 // 文本块（句柄指这里，头在它前面 8 字节）
-	listA   = 0x3000 // 容器对象
-	listD   = 0x3100 // 容器的数据块
-	dictA   = 0x4000 // 一张 dict
-	dictD   = 0x4100 // dict 的桶
-	frame   = 0x7000 // 当前帧的 rbp
-	caller  = 0x8000 // 上一层的 rbp
-	site0   = 0x40   // 检查点在代码段里的偏移
+	base    = 0x1000 // image start: the checkpoint at code offset 0x40 lands on address 0x1040
+	textA   = 0x2000 // text block (handle points here, header is 8 bytes before it)
+	listA   = 0x3000 // container object
+	listD   = 0x3100 // container's data block
+	dictA   = 0x4000 // a dict
+	dictD   = 0x4100 // dict's buckets
+	frame   = 0x7000 // current frame's rbp
+	caller  = 0x8000 // upper frame's rbp
+	site0   = 0x40   // checkpoint's offset in the code segment
 	site1   = 0x90
-	staticA = 0x5000 // 静态槽那一片：顶层那些名字住在这儿，不在任何一帧上
+	staticA = 0x5000 // the static slot area: top-level names live here, not on any frame
 )
 
 func put64(mem []byte, addr uintptr, v uint64) { binary.LittleEndian.PutUint64(mem[addr-base:], v) }
 func put32(mem []byte, addr uintptr, v uint32) { binary.LittleEndian.PutUint32(mem[addr-base:], v) }
 
-// 文本块：句柄往前那 8 字节是占位头（静态字面量就是全 0），句柄起是字节数、码点数、正文。
+// Text block: the 8 bytes before the handle are a placeholder header (static literals are all 0),
+// from the handle onward is byte count, code point count, body.
 func writeText(mem []byte, addr uintptr, s string) {
 	put32(mem, addr-8, 0)
 	put32(mem, addr-4, uint32(len(s)))
@@ -50,14 +52,15 @@ func writeList(mem []byte, addr uintptr, items []uint64) {
 	}
 }
 
-// 一张两个键值的 dict：桶里三格（状态、键、值），中间夹一个位置空的看会不会被数进去。
+// A dict with two key-value pairs: three cells in the bucket (state, key, value), with an empty
+// slot in between to see if it gets counted.
 func writeDict(mem []byte, pairs [][2]uintptr) {
 	put64(mem, addrOf(dictA)+runtime.CellLen, uint64(len(pairs)))
 	put64(mem, addrOf(dictA)+runtime.CellCap, uint64(len(pairs)+2))
 	put64(mem, addrOf(dictA)+runtime.CellData, uint64(dictD))
 	for i, p := range pairs {
 		b := addrOf(dictD) + uintptr(i*2)*uintptr(runtime.BucketPad)
-		put64(mem, b, 1) // 用了
+		put64(mem, b, 1) // used
 		put64(mem, b+uintptr(runtime.BucketKey), uint64(p[0]))
 		put64(mem, b+uintptr(runtime.BucketVal), uint64(p[1]))
 	}
@@ -71,12 +74,13 @@ func newTarget() (*debug.Target, []byte) {
 	writeText(mem, textA+0x100, "甲乙")
 	writeList(mem, listA, []uint64{10, 20, 30})
 	writeDict(mem, [][2]uintptr{{textA, 7}, {textA + 0x100, 9}})
-	// 两帧：当前帧的上一层 rbp 与返回地址；返回地址 = 映像基址 + 代码偏移。
+	// Two frames: the current frame's upper rbp and return address; return address = image base +
+	// code offset.
 	put64(mem, frame+0, caller)
 	put64(mem, frame+8, base+site1)
 	put64(mem, caller+0, 0)
 	put64(mem, caller+8, base+site0)
-	// 这一帧上的三格：slot0 是 int，slot1 是一段文本的句柄，slot2 是个小数。
+	// Three cells on this frame: slot0 is int, slot1 is a text handle, slot2 is a float.
 	put64(mem, frame-8, 42)
 	put64(mem, frame-16, textA)
 	put64(mem, frame-24, mathBits(1.5))

@@ -1,15 +1,21 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// uncaught_e2e_test.go 覆盖一条规则：**无人接住的抛出同样要走顶层那份释放记录**。
+// uncaught_e2e_test.go covers one rule: **an uncaught throw must also go through the top-level
+// release record**.
 //
-// nef.main 开场挂一条**默认处理器**：抛出走完中间各帧的帧内清理记录后仍无人接住时命中这一段——
-// 打印提示、释放顶层的块、以退出码 1 结束，与"正常走完"和 `exit` 的释放行为对齐；
-// 若没有这条处理器，`@throw_walk` 命中空链时会直接"打印提示 → @exit(1)"，跳过 `nef.release_top`。
+// nef.main installs a **default handler** at the start: when a throw has walked through the
+// in-frame cleanup records of all intermediate frames and still nobody catches it, this segment is
+// hit - print a message, release the top-level blocks, and exit with code 1, aligned with the
+// release behavior of "normal completion" and `exit`; without this handler, `@throw_walk` hitting
+// an empty chain would directly "print message -> @exit(1)", skipping `nef.release_top`.
 //
-// 两条测试各覆盖一侧：这条规则**从外部观察不到差别**（`NEF_HEAP` 报的是向堆累计申请的
-// 总字节数，块归还空闲链不会减少它，三种收尾的堆用量因此完全相同）。结构测试验证"调用有没有、
-// 排在哪、护栏在不在"；端到端测试验证"这条路径不破坏内存"——进入的是 nef.main 的帧，
-// 要释放的块按静态槽那份记录处理，栈布局错误会释放别人持有的内存。
+// The two tests each cover one side: this rule **cannot be observed from the outside** (`NEF_HEAP`
+// reports the total bytes cumulatively requested from the heap; returning blocks to the free list
+// does not reduce it, so the heap usage of the three endings is exactly the same). The structural
+// test verifies "whether the call exists, where it is placed, whether the guardrail is there"; the
+// end-to-end test verifies "this path does not corrupt memory" - what is entered is the nef.main
+// frame, the blocks to be released are handled according to the static slot record, and a stack
+// layout error would release memory held by others.
 
 package lower_test
 
@@ -22,7 +28,8 @@ import (
 	"neflang.org/nf/internal/ir"
 )
 
-// runHeapAny 与 runHeap 相同，但不要求退出码为 0——`exit` 与无人接住的抛出两条路径都要核对退出码与堆用量。
+// runHeapAny is the same as runHeap, but does not require exit code 0 - both the `exit` and
+// uncaught throw paths need to verify exit code and heap usage.
 func runHeapAny(t *testing.T, src string) (string, int, int64) {
 	t.Helper()
 	t.Setenv("NEF_HEAP", "1")
@@ -30,16 +37,17 @@ func runHeapAny(t *testing.T, src string) (string, int, int64) {
 	re := regexp.MustCompile(`(?m)^heap (\d+)(?: \d+)?\r?\n$`)
 	m := re.FindStringSubmatch(out)
 	if m == nil {
-		t.Fatalf("没看到堆用量那一行：%q", out)
+		t.Fatalf("did not see the heap usage line: %q", out)
 	}
 	n, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil {
-		t.Fatalf("堆用量那一行读不成数：%q", out)
+		t.Fatalf("the heap usage line cannot be read as a number: %q", out)
 	}
 	return strings.Replace(out, m[0], "", 1), code, n
 }
 
-// idxOf 返回这一个函数里第一条命中条件的指令下标，找不到返回 -1。
+// idxOf returns the index of the first instruction in this function that matches the condition,
+// or -1 if not found.
 func idxOf(fn *ir.Func, hit func(ir.Inst) bool) int {
 	for i, in := range fn.Body {
 		if hit(in) {
@@ -59,7 +67,7 @@ func isTopCall(in ir.Inst) bool {
 	return ok && strings.HasPrefix(c.Fn, "nef.top.")
 }
 
-// countOf 数一种指令在这一个函数里出现几次。
+// countOf counts how many times a kind of instruction appears in this function.
 func countOf(fn *ir.Func, hit func(ir.Inst) bool) int {
 	n := 0
 	for _, in := range fn.Body {
@@ -70,7 +78,8 @@ func countOf(fn *ir.Func, hit func(ir.Inst) bool) int {
 	return n
 }
 
-// 共同的顶层场景：一个 `class`、一个 list、一段文本都登记在静态槽上，抛出点在三层调用之下。
+// Common top-level scenario: a `class`, a list, and a text segment are all registered in static
+// slots; the throw point is three levels of calls deep.
 const uncaughtSrc = `
 class Bag {
     n:int
@@ -231,8 +240,8 @@ throw (120, "不干了")
 	}{
 		{normal, "跑到尽头 3\n", 0},
 		{withExit, "先印一行 3\n收工\n", 100},
-		{uncaught, "跑到尽头 3\n出错了（120）：不干了（在 t.nf 7:1）\n", 1},
-		{uncaught, "跑到尽头 3\n出错了（120）：不干了（在 t.nf 7:1）\n", 1}, // 同一场景运行两遍，第二遍验证重复执行结果一致
+		{uncaught, "跑到尽头 3\nerror (120): 不干了 (at t.nf:7:1)\n", 1},
+		{uncaught, "跑到尽头 3\nerror (120): 不干了 (at t.nf:7:1)\n", 1}, // run the same scenario twice; the second run verifies that repeated execution gives the same result
 	} {
 		body, code, heap := runHeapAny(t, one.src)
 		if body != one.body || code != one.code {
@@ -253,8 +262,8 @@ throw (120, "不干了")
 // 默认处理那一段进入的是 nef.main 的帧，释放的是静态槽那份记录登记的块——栈摆错就会析构别人持有的内存。
 func TestUncaughtThrowFromDepth(t *testing.T) {
 	body, code, _ := runHeapAny(t, uncaughtSrc)
-	want := "跑到这儿\n出错了（120）：不干了（在 t.nf 8:5）\n" +
-		"    t.nf 8:5 deep3\n    t.nf 13:12 deep2\n    t.nf 16:12 deep1\n    t.nf 21:15 t.nf\n"
+	want := "跑到这儿\nerror (120): 不干了 (at t.nf:8:5)\n" +
+		"    t.nf:8:5 deep3\n    t.nf:13:12 deep2\n    t.nf:16:12 deep1\n    t.nf:21:15 t.nf\n"
 	if body != want || code != 1 {
 		t.Fatalf("三帧之下的抛出没走到兜底那一段：\n got %q 码 %d\nwant %q 码 1", body, code, want)
 	}
@@ -273,11 +282,11 @@ try {
 }
 console.print("这行不该印")
 `)
-	want := "接住了 121 1\n出错了（122）：再抛一趟（在 t.nf 7:5）\n"
+	want := "接住了 121 1\nerror (122): 再抛一趟 (at t.nf:7:5)\n"
 	if body != want || code != 1 {
 		t.Fatalf("接住块里再抛没收好：\n got %q 码 %d\nwant %q 码 1", body, code, want)
 	}
-	if strings.Count(body, "出错了") != 1 {
+	if strings.Count(body, "error (") != 1 {
 		t.Fatalf("那一句印了不止一次，像是绕回来了：%q", body)
 	}
 }

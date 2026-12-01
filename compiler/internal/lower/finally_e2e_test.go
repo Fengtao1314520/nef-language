@@ -1,9 +1,12 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// finally_e2e_test.go 钉 `finally` 那一段：四条出口每一条都要先跑完它，而且只跑一次。
+// finally_e2e_test.go pins the `finally` segment: all four exits must run it first, and only
+// once.
 //
-// 四条出口是走完、`return`、抛出（有人接与没人接两种）、跳出循环（`break` 与 `continue`）。
-// 抛出那一路还分三种：本层接住、本层没写 catch、接住块里又抛出一条新的。
+// The four exits are: normal completion, `return`, throw (two kinds: caught and uncaught), and
+// breaking out of a loop (`break` and `continue`).
+// The throw path further splits into three: caught at this level, no catch written at this level,
+// and a new throw from inside the catch block.
 
 package lower_test
 

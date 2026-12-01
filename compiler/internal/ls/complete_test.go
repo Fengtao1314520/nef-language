@@ -1,9 +1,11 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// complete_test.go 钉补全与悬停问到的那几件事：点号后面列得出具体的成员，
-// 鼠标停在名字上认得出签名，中文混在一行里时列还数得准。
+// complete_test.go pins the things that completion and hover ask: after a dot, specific members
+// can be listed; when the mouse stops on a name, the signature is recognized; when Chinese is
+// mixed into a line, the column is still counted accurately.
 //
-// 这一组样例故意用"写到一半"的源码：`p.` 后面什么都没有，正是用户输入到一半的状态。
+// This group of samples deliberately uses "half-written" source: nothing after `p.`, exactly the
+// state of a user typing halfway.
 package ls
 
 import (
@@ -15,22 +17,25 @@ import (
 	"neflang.org/nf/internal/check"
 )
 
-// sampleSrc 里三样都用得上：一个枚举、一个带字段与方法的类、一只容器。
+// sampleSrc uses all three: an enum, a class with fields and methods, and a container.
 const sampleSrc = "enum Kind {\n    add,\n    sub,\n    mul\n}\n\nclass Page {\n    url: string\n    width: int\n\n    method open(to: string): boolean {\n        url = to\n        return true\n    }\n\n    method close(): int {\n        return 0\n    }\n}\n\nlet p: Page = new Page(url: \"甲\", width: 2)\nlet xs: list<int> = [1, 2]\n"
 
-// cursorAfter 停在那一个锚点写完之后：补全问的就是"接着这一点往下打"。
-// 列按 UTF-16 单元数算——编辑器给的就是这个数，一行里有过中文时它与字节数不一样。
+// cursorAfter stops after that anchor has been written: completion asks "keep typing from this
+// point".
+// The column is counted in UTF-16 units - that is what the editor gives; when a line has had
+// Chinese, it differs from the byte count.
 func cursorAfter(text, anchor string) Position {
 	i := strings.LastIndex(text, anchor)
 	if i < 0 {
-		panic("样例里没有那一段：" + anchor)
+		panic("that segment is not in the sample: " + anchor)
 	}
 	nl := strings.LastIndexByte(text[:i], '\n')
 	return Position{Line: strings.Count(text[:i], "\n"), Character: utf16Len(text[nl+1 : i+len(anchor)])}
 }
 
-// cursorOn 停在那一个名字的**整词**第一次不在别处出现的起始字符上：悬停问的是
-// "鼠标这一点上是什么"，按整词找才不会停到 `return` 里那个 n 上。
+// cursorOn stops on the starting character of the **whole word** first occurrence of that name
+// that does not appear elsewhere: hover asks "what is at this mouse point"; searching by whole
+// word avoids stopping on the n in `return`.
 func cursorOn(text, token string) Position {
 	i := -1
 	for j := strings.LastIndex(text, token); j >= 0; j = strings.LastIndex(text[:j], token) {
@@ -45,7 +50,7 @@ func cursorOn(text, token string) Position {
 		break
 	}
 	if i < 0 {
-		panic("样例里没有那一个独立的名字：" + token)
+		panic("that independent name is not in the sample: " + token)
 	}
 	nl := strings.LastIndexByte(text[:i], '\n')
 	return Position{Line: strings.Count(text[:i], "\n"), Character: utf16Len(text[nl+1 : i])}
@@ -56,12 +61,12 @@ func TestCompletionAfterADotListsMembers(t *testing.T) {
 	got := labels(Completion("/p/sample.nf", text, cursorAfter(text, "p.")))
 	for _, w := range []string{"url", "width", "open", "close"} {
 		if !hasLabel(got, w) {
-			t.Errorf("p. 后面补不出 %s：%v", w, got)
+			t.Errorf("cannot complete %s after p.: %v", w, got)
 		}
 	}
 	for _, w := range []string{"add", "trim", "print"} {
 		if hasLabel(got, w) {
-			t.Errorf("Page 身上没有 %s，却补了出来：%v", w, got)
+			t.Errorf("Page does not have %s, but it was completed: %v", w, got)
 		}
 	}
 }
@@ -70,10 +75,10 @@ func TestCompletionByShapeGroupEnumAndPackage(t *testing.T) {
 	text := sampleSrc + "xs.\n"
 	got := labels(Completion("/p/sample.nf", text, cursorAfter(text, "xs.")))
 	if !hasLabel(got, "add") || !hasLabel(got, "insert_at") {
-		t.Errorf("list<int> 后面补不出容器那几条：%v", got)
+		t.Errorf("cannot complete the container members after list<int>: %v", got)
 	}
 	if hasLabel(got, "union") || hasLabel(got, "keys") {
-		t.Errorf("union 与 keys 不在 list 身上：%v", got)
+		t.Errorf("union and keys are not on list: %v", got)
 	}
 
 	text = sampleSrc + "Kind.\n"

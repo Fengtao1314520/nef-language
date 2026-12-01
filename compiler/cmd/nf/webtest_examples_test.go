@@ -1,14 +1,18 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// webtest_examples_test.go 把 `webtest/libs/` 那两个包里的注释示例逐条编译一遍。
+// webtest_examples_test.go compiles each comment example in the two packages under
+// `webtest/libs/`.
 //
-// 示例写在声明上面那一段注释里（`例：` 起头那一段，悬停把它显示成一个 nf 围栏），
-// 句子讲的是"脚本里怎么用这一条"。它们只要求过检查，不要求实际运行：
-// 实际运行要起浏览器，而这里要的只是"示例里的名字与写法对得上库现在的样子"。
+// Examples are written in the comment block above a declaration (the paragraph starting with
+// `例：`, shown as an nf fence on hover), and the sentences describe "how to use this in a
+// script". They only need to pass the checker, not actually run: running needs a browser, and
+// what is wanted here is only "the names and spellings in the examples match the library's
+// current shape".
 //
-// 每条示例都拼在同一个底子上检查：两句 import 加四个句柄。底子放在临时目录里，
-// 但那两句 import 要按 `libs/` 那条路径规则找得到包，所以临时目录里做的是
-// `libs/web_test` 与 `libs/test_run` 两份包目录的拷贝（包不大，四份 .nf 与两份 nf.json）。
+// Each example is checked on the same base: two imports plus four handles. The base lives in a
+// temp directory, but those two imports must find the packages by the `libs/` path rule, so the
+// temp directory holds copies of the `libs/web_test` and `libs/test_run` package directories
+// (the packages are small: four .nf files and two nf.json).
 package main
 
 import (
@@ -19,7 +23,8 @@ import (
 	"testing"
 )
 
-// exampleProbe 是那层底子。名字与示例里用的那几个句柄要对得上：改句柄的名字要一起改示例。
+// exampleProbe is that base layer. The names must match the handles used in the examples:
+// renaming a handle means updating the examples too.
 const exampleProbe = `import wt from "libs/web_test"
 import tr from "libs/test_run"
 
@@ -41,8 +46,9 @@ method probe() {
 }
 `
 
-// libExampleDirs 是这两个包里的 .nf 门面；示例只从这两份里收（frame.nf 与 wire.nf 是包内的手脚，
-// 外面叫不到，那两份的注释只配英文，不配示例）。
+// libExampleFiles are the .nf facades in these two packages; examples are collected only from
+// these two (frame.nf and wire.nf are in-package plumbing, not callable from outside, and their
+// comments carry English only, no examples).
 var libExampleFiles = []string{
 	"libs/web_test/web_test.nf",
 	"libs/test_run/test_run.nf",
@@ -58,24 +64,24 @@ func TestWebTestCommentExamplesCompile(t *testing.T) {
 	for _, f := range []string{"libs/web_test/nf.json", "libs/web_test/frame.nf", "libs/web_test/wire.nf",
 		"libs/web_test/web_test.nf", "libs/test_run/nf.json", "libs/test_run/test_run.nf"} {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f))); err != nil {
-			t.Fatalf("底子那份包没拷全（%s）：%v", f, err)
+			t.Fatalf("base package not fully copied (%s): %v", f, err)
 		}
 	}
 	checked := 0
 	for _, rel := range libExampleFiles {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
-			t.Fatalf("读不到 %s：%v", rel, err)
+			t.Fatalf("cannot read %s: %v", rel, err)
 		}
 		for _, eg := range examplesIn(string(raw)) {
 			probe := filepath.Join(dir, "probe"+itoa(checked)+".nf")
 			if err := os.WriteFile(probe, []byte(strings.Replace(exampleProbe, "%s", indent(eg.lines), 1)), 0o644); err != nil {
-				t.Fatalf("写不下那一份底：%v", err)
+				t.Fatalf("cannot write that base: %v", err)
 			}
 			out, code := runNf(t, nf, "check", probe)
 			checked++
 			if code != 0 {
-				t.Errorf("%s 里 %s 那条示例编译不过：%s\n示例原文：\n%s", rel, eg.name, tail(out), strings.Join(eg.lines, "\n"))
+				t.Errorf("%s example %s does not compile: %s\nexample source:\n%s", rel, eg.name, tail(out), strings.Join(eg.lines, "\n"))
 			}
 		}
 	}

@@ -28,8 +28,8 @@ method middle(n:int) {
 }
 middle(2)
 `)
-	want := "出错了（135）：没人接（在 t.nf 3:5）\n" +
-		"    t.nf 3:5 deep\n    t.nf 6:5 middle\n    t.nf 8:1 t.nf\n"
+	want := "error (135): 没人接 (at t.nf:3:5)\n" +
+		"    t.nf:3:5 deep\n    t.nf:6:5 middle\n    t.nf:8:1 t.nf\n"
 	if got != want || code != 1 {
 		t.Fatalf("链的形状不对：\n got %q 码 %d\nwant %q 码 1", got, code, want)
 	}

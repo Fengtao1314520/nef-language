@@ -1,14 +1,20 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// abandon_e2e_test.go 覆盖抛出跨过的中间帧的释放逻辑。
+// abandon_e2e_test.go covers the release logic for intermediate frames crossed by a throw.
 //
-// 抛出要从写 throw 的那一帧往外走到接住块为止：本帧登记的句柄在 @throw 之前释放；
-// 若缺少跨帧处理，中间那几帧登记的句柄无人释放，接住块自身 try 体里登记的同样无人释放。
-// 泄漏以整块为单位，表现为 heap_e2e_test.go 里"跨两帧抛"那一条的每轮堆用量持续增长。
+// A throw walks outward from the frame that wrote throw until the catch block: handles registered
+// in the current frame are released before @throw; without cross-frame handling, handles
+// registered in intermediate frames are never released, and those registered in the catch block's
+// own try body are likewise never released.
+// Leaks are in whole-block units, manifesting as steadily growing per-round heap usage in the
+// "throw across two frames" case in heap_e2e_test.go.
 //
-// 机制是把帧内清理记录附加到处理器链：登记过句柄的帧在开场附加一条（@push_abandon），
-// @throw_walk 走到时跳进那一帧尾部的清理代码，释放完成后调用 @throw_walk 继续向外走。
-// 两侧都要固定：不漏释放，也**不多释放**——接住块还要读的那些名字必须保持有效。
+// The mechanism attaches in-frame cleanup records to the handler chain: a frame that registered
+// handles appends one at the start (@push_abandon); when @throw_walk reaches it, it jumps into
+// that frame's tail cleanup code, and after release completes calls @throw_walk to continue
+// outward.
+// Both sides must be pinned: no missed releases, and **no extra releases** - the names the catch
+// block still reads must remain valid.
 
 package lower_test
 
@@ -19,8 +25,10 @@ import (
 	"neflang.org/nf/internal/ir"
 )
 
-// crossSrc 是三帧：top 接住、middle 是中间帧（登记了一个句柄）、deep 写 throw。
-// 三帧都持有对象；接住块读的 held 声明在 try 之外——它一个都不许被释放。
+// crossSrc is three frames: top catches, middle is the intermediate frame (registered one
+// handle), deep writes throw.
+// All three frames hold objects; the held that the catch block reads is declared outside the try
+// - none of it may be released.
 const crossSrc = `
 method deep(n:int) {
     throw (130, "从最里头抛")
@@ -47,17 +55,21 @@ method top(n:int):int {
 console.print(top(7))
 `
 
-// TestCrossFrameThrowReleasesMiddleFrames 是端到端用例：中间帧与接住块所在层的登记都已释放，
-// 而 try 之外声明的句柄在接住块里仍可读——释放它会销毁仍在使用的对象。
+// TestCrossFrameThrowReleasesMiddleFrames is the end-to-end case: registrations in the
+// intermediate frame and the catch block's level are all released, while handles declared outside
+// the try are still readable in the catch block - releasing them would destroy objects still in
+// use.
 func TestCrossFrameThrowReleasesMiddleFrames(t *testing.T) {
 	got, code := run(t, crossSrc)
 	if want := "130 从最里头抛 3\n-130\n"; got != want || code != 0 {
-		t.Fatalf("跨帧抛出这一趟不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("cross-frame throw trip is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestCrossFrameThrowPadsChainBalance 检查处理器链的释放配对：接住块里再向外抛，两层各释放各的；
-// 接住块读得到外层 try 体里登记的句柄（它已被内层抛出走过一次，槽位抹成 0 才是正确状态）。
+// TestCrossFrameThrowPadsChainBalance checks the handler chain's release pairing: throwing
+// outward again from a catch block, each layer releases its own; the catch block can read handles
+// registered in the outer try body (it has been walked once by the inner throw, and the slot
+// being zeroed is the correct state).
 func TestCrossFrameThrowPadsChainBalance(t *testing.T) {
 	got, code := run(t, `
 method boom(n:int) {
@@ -134,8 +146,8 @@ method middle(n:int) {
 }
 middle(2)
 `)
-	if want := "出错了（135）：没人接（在 t.nf 6:5）\n" +
-		"    t.nf 6:5 deep\n    t.nf 10:5 middle\n    t.nf 12:1 t.nf\n"; got != want || code != 1 {
+	if want := "error (135): 没人接 (at t.nf:6:5)\n" +
+		"    t.nf:6:5 deep\n    t.nf:10:5 middle\n    t.nf:12:1 t.nf\n"; got != want || code != 1 {
 		t.Fatalf("没人接那一条不对：\n got %q 码 %d\nwant %q 码 1", got, code, want)
 	}
 }

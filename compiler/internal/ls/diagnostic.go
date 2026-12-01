@@ -14,18 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// diagnostic.go 把前端那一串带行列的报错翻成编辑器画得出来的波浪线。
-//
-// 两处换算是这里的全部学问：
-//   - nf 的列是 1 起的字节列（internal/lexer/lexer.go 的 advance 每吃一个字节加一），
-//     LSP 的列是 0 起的 UTF-16 单元数，行里有过中文就得换算，不然波浪线整体右移。
-//   - 报错常常落在行尾之后（"想要 )，实际看到 行尾"就指在换行那个位置），
-//     这时倒着退一个位置盖住行尾最后一个字符，不然画出一条零宽的线，屏幕上什么都看不见。
-//
-// 每一份参与检查的文件都自带自己的文本与记号宽度：错在 import 那一侧时，拿当前文件的行
-// 去换另一份文件的列，画出来的是错地方。
-//
-// en: diagnostic.go turns the front end's line-and-column errors into squiggles an editor can
+// diagnostic.go turns the front end's line-and-column errors into squiggles an editor can
 // draw. The whole craft is two conversions: nf columns are 1-based byte columns (advance in
 // internal/lexer/lexer.go adds one per byte) while LSP columns count 0-based UTF-16 units, so
 // any line containing Chinese has to be converted or every squiggle shifts right; and errors
@@ -51,18 +40,14 @@ import (
 	"neflang.org/nf/internal/pkgload"
 )
 
-// unit 是一份参与这一趟检查的文件，带着它自己的文本行与记号宽度。
-//
-// en: unit is one file taking part in this check pass, carrying its own text lines and token
+// unit is one file taking part in this check pass, carrying its own text lines and token
 // widths.
 type unit struct {
 	lines  []string
 	widths map[[2]int]int
 }
 
-// at 把一处 1 起、按字节数的行列报错翻成一条诊断。
-//
-// en: at converts one 1-based, byte-counted line/column error into a diagnostic.
+// at converts one 1-based, byte-counted line/column error into a diagnostic.
 func (u *unit) at(line, col int, msg string) Diagnostic {
 	if line < 1 {
 		line = 1

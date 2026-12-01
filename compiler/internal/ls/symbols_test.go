@@ -1,9 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// symbols_test.go 钉大纲那一条：顶层的类型、函数与常量列不列得出，身上的字段与方法排不排得进去，
-// 一条声明的结束行有没有走到下一项开始之前，以及 initialize 有没有把这一条本事报给编辑器。
-//
-// en: symbols_test.go pins the outline: whether top-level types, functions and constants are
+// symbols_test.go pins the outline: whether top-level types, functions and constants are
 // listed, fields and methods nest under them, a declaration's range runs up to where the next item
 // starts, and whether initialize advertises the capability.
 package ls
@@ -40,31 +37,31 @@ const limit:int = 3
 func TestOutlineListsDeclarationsAndMembers(t *testing.T) {
 	syms := Outline("p.nf", outlineSample)
 	if len(syms) != 5 {
-		t.Fatalf("顶层该有五条（Note、Point、Color、twice、limit），得到 %d 条：%v", len(syms), namesOf(syms))
+		t.Fatalf("there should be five top-level items (Note, Point, Color, twice, limit), got %d: %v", len(syms), namesOf(syms))
 	}
 	names := namesOf(syms)
 	for i, want := range []string{"Note", "Point", "Color", "twice", "limit"} {
 		if names[i] != want {
-			t.Fatalf("第 %d 条该是 %s，得到 %v", i+1, want, names)
+			t.Fatalf("the %dth should be %s, got %v", i+1, want, names)
 		}
 	}
 	if syms[0].Kind != symKind.class {
-		t.Errorf("class 该报 SymbolKind 5，得到 %d", syms[0].Kind)
+		t.Errorf("class should report SymbolKind 5, got %d", syms[0].Kind)
 	}
 	if syms[1].Kind != symKind.structKind {
-		t.Errorf("struct 该报 SymbolKind 23，得到 %d", syms[1].Kind)
+		t.Errorf("struct should report SymbolKind 23, got %d", syms[1].Kind)
 	}
 	if syms[4].Kind != symKind.constant {
-		t.Errorf("const 该报 SymbolKind 14，得到 %d", syms[4].Kind)
+		t.Errorf("const should report SymbolKind 14, got %d", syms[4].Kind)
 	}
 	if got := namesOf(syms[0].Children); len(got) != 2 || got[0] != "body" || got[1] != "shout" {
-		t.Errorf("Note 身上的字段与方法没排进去：%v", got)
+		t.Errorf("the fields and methods on Note are not nested: %v", got)
 	}
 	if syms[0].Children[1].Kind != symKind.method {
-		t.Errorf("方法该报 SymbolKind 6，得到 %d", syms[0].Children[1].Kind)
+		t.Errorf("method should report SymbolKind 6, got %d", syms[0].Children[1].Kind)
 	}
 	if got := namesOf(syms[2].Children); len(got) != 2 || got[0] != "red" {
-		t.Errorf("枚举成员没排进去：%v", got)
+		t.Errorf("enum members are not nested: %v", got)
 	}
 }
 
@@ -74,9 +71,10 @@ func TestOutlineRangesCoverTheWholeDeclaration(t *testing.T) {
 	for _, s := range syms {
 		by[s.Name] = s
 	}
-	// class Note 从第 1 行走到 struct Point 之前的空行（第 6 行），折起来正好罩住这一身。
+	// class Note runs from line 1 to the blank line before struct Point (line 6); folding it
+	// exactly covers this whole body.
 	if n := by["Note"].Range; n.Start.Line != 0 || n.End.Line < 5 {
-		t.Errorf("Note 的范围没罩住整条：%+v", n)
+		t.Errorf("Note's range does not cover the whole declaration: %+v", n)
 	}
 	// 名字那一段要落在写名字的那一列上，大纲的跳转与重命名按它定位。
 	sel := by["twice"].SelectionRange

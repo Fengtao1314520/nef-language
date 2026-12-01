@@ -20,31 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// inflate.go 实现 @http_inflate：把 deflate 压缩的应答正文解开（RFC 1951）。
-//
-// 为什么要有这一条：winhttp 的自动解压只认不带包裹的 raw deflate，而网上多数服务器
-// 给的是 zlib 包裹的那一种（RFC 1950，两个字节的头、四个字节的校验尾）。开着 deflate
-// 那一位去读，读到一半系统就报 0x80004004。所以 http.go 那一侧只开 gzip 一位，
-// deflate 应答原样收下来，由这一条自己解——两种包裹都认：开头两个字节符合 zlib
-// 的头就跳过它，不符合就当 raw deflate 从头解。gzip 不经过这里：系统已经解开了。
-//
-// 解法是标准的三段：块头（最后一块标志加两比特类型）、 Huffman 表（固定表直接填，
-// 动态表先解码长再建表）、符号流（字面量直接输出，长度加距离那一组往回拷）。
-// 码表用"按长度计数"的那一种建法与读法：count[长度] 记该长度有几个码，symbol 按
-// 长度排好，读的时候一位一位攒，攒到落在哪个长度的区间里就取对应的符号。
-// 回拷的窗口就是输出缓冲本身：距离最远 32768，输出一直留着，往回找即可。
-//
-// 入参 rcx＝压缩的 bytes 块，返回 rax＝解开的新 bytes 块；解不开返回 0，
-// 由调用方（@http_body）关句柄再抛 10110。本条自己分配的工作块与输出缓冲
-// 在返回前（无论成败）都释放；入参那一块归调用方，这里只读。
-//
-// 状态放在一块堆上的工作区里（帧槽只有三个：入参块、工作区、结果块），子程序
-// （取比特、读符号、建表、扩容、输出一个字节）之间靠工作区传值。取比特那一条
-// 不碰 rsi／rdi，读符号那一条因此能把两张表的地址一直拿在这两个寄存器里。
-// 失败那一路先把 rsp 拨回帧底——子程序是 call 进去的，栈上还留着返回地址，
-// 不拨回去 epilogue 那一条 ret 就取错了位置。
-//
-// en: inflate.go implements @http_inflate: it unpacks a deflate-compressed response body
+// inflate.go implements @http_inflate: it unpacks a deflate-compressed response body
 // (RFC 1951). Why this routine exists: winhttp's automatic decompression only recognises raw
 // deflate without a wrapper, while most servers on the web send the zlib-wrapped kind (RFC
 // 1950, a two-byte header and a four-byte checksum tail). Reading with the deflate flag on
@@ -74,66 +50,58 @@ package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// inflate 工作区里各格的偏移。前段是输入输出与比特缓冲，中段是四张码表
-// （字面量／距离／码长各一套 count+symbol，外加动态块那一条长度数组与建表用的
-// offs），后段是子程序之间传值的临时格。全部八字节一格，符号与计数也按八字节
-// 存——多占几 KB 换来每一处读写都是同一条 MovLoad／MovStore。
-//
-// en: Offsets of the cells in the inflate workspace. The front holds input, output and the
+// Offsets of the cells in the inflate workspace. The front holds input, output and the
 // bit buffer; the middle holds the four code tables (count+symbol each for literal, distance
 // and code-length, plus the dynamic block's length array and the offs used while building);
 // the tail holds the scratch cells the subroutines pass values through. Every cell is eight
 // bytes - symbols and counts too - a few KB extra buys every access being the same
 // MovLoad/MovStore.
 const (
-	wIn     = 0    // 压缩字节的起点（入参块 + BytesBody）
-	wInLen  = 8    // 压缩字节数
-	wInPos  = 16   // 下一个要读的字节
-	wBitBuf = 24   // 比特缓冲（先读进来的字节放高位）
-	wBitCnt = 32   // 缓冲里现有的比特数（任何一次取用之后小于 8）
-	wOut    = 40   // 输出缓冲
-	wOutCap = 48   // 它的容量
-	wOutPos = 56   // 已输出的字节数
-	wLitCnt = 64   // 字面量表 count[16]
-	wLitSym = 192  // 字面量表 symbol[288]
-	wDstCnt = 2496 // 距离表 count[16]
-	wDstSym = 2624 // 距离表 symbol[30]
-	wLens   = 2864 // 动态块的码长数组 [318]（288 字面量 + 30 距离）
-	wClCnt  = 5408 // 码长表 count[16]
-	wClSym  = 5536 // 码长表 symbol[19]
-	wOffs   = 5688 // 建表用的 offs[17]
-	wCode   = 5824 // 读符号：攒起来的码
-	wFirst  = 5832 // 读符号：该长度区间的第一个码
-	wIndex  = 5840 // 读符号：symbol 里的游标
-	wLen    = 5848 // 读符号：当前长度
-	wLensP  = 5856 // 建表入参：码长数组
-	wN      = 5864 // 建表入参：符号个数
-	wCntP   = 5872 // 建表入参：count
-	wSymP   = 5880 // 建表入参：symbol
-	wLeft   = 5904 // 建表：完整性核对剩下的额度
-	wI      = 5912 // 通用游标
-	wTmp    = 5928 // 临时格
+	wIn     = 0    // start of the compressed bytes (input block + BytesBody)
+	wInLen  = 8    // compressed byte count
+	wInPos  = 16   // next byte to read
+	wBitBuf = 24   // bit buffer (earlier-read bytes sit in the high bits)
+	wBitCnt = 32   // bits currently in the buffer (less than 8 after any take)
+	wOut    = 40   // output buffer
+	wOutCap = 48   // its capacity
+	wOutPos = 56   // bytes emitted so far
+	wLitCnt = 64   // literal table count[16]
+	wLitSym = 192  // literal table symbol[288]
+	wDstCnt = 2496 // distance table count[16]
+	wDstSym = 2624 // distance table symbol[30]
+	wLens   = 2864 // dynamic block code-length array [318] (288 literals + 30 distances)
+	wClCnt  = 5408 // code-length table count[16]
+	wClSym  = 5536 // code-length table symbol[19]
+	wOffs   = 5688 // offs[17] used while building
+	wCode   = 5824 // read symbol: the accumulated code
+	wFirst  = 5832 // read symbol: first code in this length's range
+	wIndex  = 5840 // read symbol: cursor into symbol
+	wLen    = 5848 // read symbol: current length
+	wLensP  = 5856 // build table input: code-length array
+	wN      = 5864 // build table input: symbol count
+	wCntP   = 5872 // build table input: count
+	wSymP   = 5880 // build table input: symbol
+	wLeft   = 5904 // build table: remaining allowance for the integrity check
+	wI      = 5912 // general-purpose cursor
+	wTmp    = 5928 // scratch cell
 	wTmp2   = 5936
 	wTmp3   = 5944
-	wLast   = 5952 // 块头：最后一块标志
-	wType   = 5960 // 块头：类型
-	wHlit   = 5968 // 动态块：字面量符号个数
-	wHdist  = 5976 // 动态块：距离符号个数
-	wHclen  = 5984 // 动态块：码长符号个数
-	wTotal  = 5992 // 动态块：hlit + hdist
-	wSym    = 6000 // 当前解出的符号
-	wMLen   = 6008 // 匹配的长度（stored 块借它放 LEN）
-	wDist   = 6016 // 匹配的距离
-	wRep    = 6024 // 码长重复次数
-	wPrev   = 6032 // 重复 16 那一种要抄的前一个码长
-	wBitsN  = 6040 // 取比特入参：要几个比特
-	wSize   = 6048 // 工作区总大小
+	wLast   = 5952 // block header: last-block flag
+	wType   = 5960 // block header: type
+	wHlit   = 5968 // dynamic block: literal symbol count
+	wHdist  = 5976 // dynamic block: distance symbol count
+	wHclen  = 5984 // dynamic block: code-length symbol count
+	wTotal  = 5992 // dynamic block: hlit + hdist
+	wSym    = 6000 // the symbol just decoded
+	wMLen   = 6008 // match length (stored blocks borrow it for LEN)
+	wDist   = 6016 // match distance
+	wRep    = 6024 // code-length repeat count
+	wPrev   = 6032 // the previous code length to copy for repeat-16
+	wBitsN  = 6040 // take-bits input: how many bits
+	wSize   = 6048 // total workspace size
 )
 
-// inflate 的三张静态表加一条顺序表：长度码的基数与额外比特数、距离码的基数与
-// 额外比特数、动态块码长的读取顺序。数值是 RFC 1951 第 3.2.5 节写死的那几张。
-//
-// en: inflate's three static tables plus one order table: the length codes' bases and extra
+// inflate's three static tables plus one order table: the length codes' bases and extra
 // bit counts, the distance codes' bases and extra bit counts, and the reading order of the
 // dynamic block's code lengths. The numbers are the ones fixed in RFC 1951 section 3.2.5.
 var (
@@ -144,10 +112,7 @@ var (
 	infClOrder  = []byte{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
 )
 
-// inflateData 把上面那五段写进数据段：基数两字节一格（小端），额外比特数与
-// 顺序表一字节一格。
-//
-// en: inflateData writes the five arrays above into the data section: bases two bytes per
+// inflateData writes the five arrays above into the data section: bases two bytes per
 // cell (little-endian), extra bit counts and the order table one byte per cell.
 func inflateData(put func(name string, bs []byte)) {
 	u16 := func(vs []uint16) []byte {
@@ -164,27 +129,24 @@ func inflateData(put func(name string, bs []byte)) {
 	put("infClOrder", infClOrder)
 }
 
-// httpInflate 发射 @http_inflate。整体形状：三个帧槽（入参块、工作区、结果块），
-// 其余状态全在工作区；五个子程序各是一段标号，call 进去 ret 出来，失败一律跳到
-// lFail 那一条共同收尾。
-//
-// en: httpInflate emits @http_inflate. Overall shape: three frame slots (input block,
+// httpInflate emits @http_inflate. Overall shape: three frame slots (input block,
 // workspace, result block), all other state in the workspace; five subroutines are each a
 // labelled block, entered with call and left with ret, and every failure jumps to the one
 // shared tail at lFail.
 func httpInflate(b *rt) {
 	const (
-		fIn  = 0 // 入参：压缩的 bytes 块
-		fWs  = 1 // 工作区
-		fOut = 2 // 结果块
-		fRbx = 3 // 调用方原有的 rbx：本条借 rbx 常驻工作区指针，收尾时归还
+		fIn  = 0 // input: the compressed bytes block
+		fWs  = 1 // workspace
+		fOut = 2 // result block
+		fRbx = 3 // the caller's original rbx: this routine borrows rbx to hold the workspace pointer, returned at the tail
 	)
 	a := b.a
 
-	// 工作区指针常驻 rbx：wl／ws 直接以它作基址，不再经 rax 取地址，
-	// 因此读／写工作区不会踩掉 rax 里正拿着的值。rbx 是被调方保存的那一组，
-	// @alloc／@free／@bytes_new 与系统调用都不动它；进门先把调用方原有的 rbx
-	// 落进帧槽，两条收尾（成功与失败）各自归还。
+	// The workspace pointer lives in rbx: wl/ws use it directly as the base, no longer
+	// fetching the address through rax, so reading/writing the workspace does not clobber
+	// whatever rax is holding. rbx is in the callee-saved group; @alloc/@free/@bytes_new
+	// and the system calls all leave it alone; on entry the caller's original rbx is
+	// parked in a frame slot, and both tails (success and failure) restore it.
 	wl := func(reg int, off int32) { a.MovLoad(reg, x64.RBX, off) }
 	ws := func(off int32, reg int) { a.MovStore(x64.RBX, off, reg) }
 	wl2 := func(r1 int, o1 int32, r2 int, o2 int32) {
@@ -196,11 +158,11 @@ func httpInflate(b *rt) {
 		ws(off, x64.RAX)
 	}
 
-	lBits := b.label()      // rcx＝要几个比特 → rax＝值；不碰 rsi／rdi
-	lDecode := b.label()    // rcx＝count、rdx＝symbol → rax＝符号
-	lConstruct := b.label() // rcx＝码长、rdx＝个数、r8＝count、r9＝symbol
-	lReserve := b.label()   // rcx＝需要的容量：不够就翻倍搬一次
-	lOutByte := b.label()   // rcx＝一个字节：追加到输出
+	lBits := b.label()      // rcx = how many bits -> rax = value; leaves rsi/rdi alone
+	lDecode := b.label()    // rcx = count, rdx = symbol -> rax = symbol
+	lConstruct := b.label() // rcx = code lengths, rdx = count, r8 = count, r9 = symbol
+	lReserve := b.label()   // rcx = capacity needed: doubles and copies once if short
+	lOutByte := b.label()   // rcx = one byte: append to output
 	lFail := b.label()
 
 	b.prologue()
@@ -210,10 +172,10 @@ func httpInflate(b *rt) {
 	a.Xor(x64.RDX, x64.RDX)
 	b.call("@alloc")
 	b.put(fWs, x64.RAX)
-	a.Mov(x64.RBX, x64.RAX) // 工作区指针常驻 rbx
-	wzero(wOut)             // 失败收尾按它是不是 0 决定要不要释放
+	a.Mov(x64.RBX, x64.RAX) // workspace pointer lives in rbx
+	wzero(wOut)             // the failure tail checks whether this is 0 to decide whether to free
 
-	// 输入：块头之后那一段字节。
+	// Input: the bytes after the block header.
 	b.get(x64.RAX, fIn)
 	a.LeaMem(x64.RDX, x64.RAX, BytesBody)
 	ws(wIn, x64.RDX)
@@ -225,9 +187,10 @@ func httpInflate(b *rt) {
 	wzero(wBitCnt)
 	wzero(wOutPos)
 
-	// zlib 包裹的识别：第一个字节低四位是 8（deflate 方法），两个字节合起来的
-	// 十六位数能被 31 整除（RFC 1950 的核对式）。中了就跳过那两个字节；
-	// FLG 的第 5 位若还带着字典标志，再跳四个字节。不符合就当 raw deflate。
+	// zlib wrapper detection: the low four bits of the first byte are 8 (deflate method),
+	// and the two-byte value is divisible by 31 (RFC 1950's check). On a match, skip those
+	// two bytes; if bit 5 of FLG also carries the dictionary flag, skip four more bytes.
+	// Otherwise treat it as raw deflate.
 	hdrDone := b.label()
 	posSet := b.label()
 	wl(x64.RAX, wInLen)
@@ -258,7 +221,7 @@ func httpInflate(b *rt) {
 	ws(wInPos, x64.RAX)
 	a.Mark(hdrDone)
 
-	// 输出缓冲先申请 8192 字节，不够再翻倍（与 @http_body 同一条路）。
+	// The output buffer starts at 8192 bytes and doubles when short (same path as @http_body).
 	a.MovImm(x64.RCX, httpFirst)
 	a.Xor(x64.RDX, x64.RDX)
 	b.call("@alloc")
@@ -272,7 +235,7 @@ func httpInflate(b *rt) {
 	dynamic := b.label()
 	blockEnd := b.label()
 
-	// 块头：一个比特"是不是最后一块"，两个比特类型。
+	// Block header: one bit "is this the last block", two bits for the type.
 	a.Mark(blockTop)
 	a.MovImm(x64.RCX, 1)
 	a.Call(lBits)
@@ -287,11 +250,12 @@ func httpInflate(b *rt) {
 	a.Jcc(x64.E, fixed)
 	a.CmpImm(x64.RAX, 2)
 	a.Jcc(x64.E, dynamic)
-	a.Jmp(lFail) // 类型 3 没有定义
+	a.Jmp(lFail) // type 3 is undefined
 
-	// 类型 0：原样存放。比特缓冲清零即对齐到字节边界（取比特那一条保证
-	// 任何一次取用之后缓冲里不足八个比特，清掉的就是当前字节剩下的那几位），
-	// 随后 LEN 与 NLEN 两个十六位数互为反码，再逐字节收下 LEN 个。
+	// Type 0: stored. Zeroing the bit buffer aligns to a byte boundary (the bits routine
+	// guarantees fewer than eight bits remain after any take, so what is cleared is the
+	// leftover bits of the current byte); then LEN and NLEN are two 16-bit values that are
+	// each other's complement, and LEN bytes are read one at a time.
 	storedLoop := b.label()
 	a.Mark(stored)
 	wzero(wBitBuf)
@@ -320,7 +284,8 @@ func httpInflate(b *rt) {
 	ws(wMLen, x64.RAX)
 	a.Jmp(storedLoop)
 
-	// 类型 1：固定表。码长是写死的四段，填进长度数组再按动态表同一条路建表。
+	// Type 1: fixed tables. The code lengths are four hardcoded runs, filled into the length
+	// array and then built through the same path as the dynamic tables.
 	fill := func(from, to, val int) {
 		top := b.label()
 		b.get(x64.RDI, fWs)
@@ -342,16 +307,17 @@ func httpInflate(b *rt) {
 	fill(256, 280, 7)
 	fill(280, 288, 8)
 	fill(288, 318, 5)
-	// 固定表的符号个数是写死的 288 与 30：落进动态块那两格，
-	// 好与动态块共用下面那一段建表（字面量与距离两张都建）。
+	// The fixed tables' symbol counts are hardcoded 288 and 30: written into the dynamic
+	// block's two cells so the build-table code below is shared (both literal and distance).
 	a.MovImm(x64.RAX, 288)
 	ws(wHlit, x64.RAX)
 	a.MovImm(x64.RAX, 30)
 	ws(wHdist, x64.RAX)
 	a.Jmp(constructBoth)
 
-	// 类型 2：动态表。先读三个个数，再按顺序表读码长的码长，建码长表，
-	// 用它解出全部码长（16／17／18 是三种重复），最后建字面量与距离两张表。
+	// Type 2: dynamic tables. Read three counts, then read the code-lengths' code lengths in
+	// order-table order, build the code-length table, use it to decode all code lengths
+	// (16/17/18 are three kinds of repeat), and finally build the literal and distance tables.
 	clTop, clDone := b.label(), b.label()
 	lenTop, lenDone := b.label(), b.label()
 	lenLiteral, len16, len17, lenFill, lenNext := b.label(), b.label(), b.label(), b.label(), b.label()
@@ -373,7 +339,7 @@ func httpInflate(b *rt) {
 	a.Call(lBits)
 	a.AddImm(x64.RAX, 4)
 	ws(wHclen, x64.RAX)
-	// 长度数组清零（318 格）。
+	// Zero the length array (318 cells).
 	b.get(x64.RDI, fWs)
 	a.AddImm(x64.RDI, wLens)
 	a.MovImm(x64.RCX, 318)
@@ -436,7 +402,7 @@ func httpInflate(b *rt) {
 	a.Jcc(x64.E, len16)
 	a.CmpImm(x64.RAX, 17)
 	a.Jcc(x64.E, len17)
-	// 18：零重复 11～138 次。
+	// 18: repeat zero 11 to 138 times.
 	a.MovImm(x64.RCX, 7)
 	a.Call(lBits)
 	a.AddImm(x64.RAX, 11)
@@ -453,7 +419,7 @@ func httpInflate(b *rt) {
 	a.Mark(len16)
 	wl(x64.RAX, wI)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, lFail) // 第一个就是重复 16：没有前一个可抄
+	a.Jcc(x64.E, lFail) // the first symbol is repeat-16: there is no previous one to copy
 	b.get(x64.RDI, fWs)
 	a.AddImm(x64.RDI, wLens)
 	wl(x64.RAX, wI)
@@ -471,7 +437,7 @@ func httpInflate(b *rt) {
 	a.Add(x64.RAX, x64.RCX)
 	wl(x64.RDX, wTotal)
 	a.Cmp(x64.RAX, x64.RDX)
-	a.Jcc(x64.A, lFail) // 重复越过了总数
+	a.Jcc(x64.A, lFail) // the repeat runs past the total
 	a.Mark(fillLoop)
 	wl(x64.RAX, wRep)
 	a.Test(x64.RAX, x64.RAX)
@@ -504,7 +470,7 @@ func httpInflate(b *rt) {
 	a.Mark(lenNext)
 	a.Jmp(lenTop)
 	a.Mark(lenDone)
-	// 结束符（256）必须有码，否则这一块永远收不了尾。
+	// The end-of-block symbol (256) must have a code, otherwise this block can never terminate.
 	b.get(x64.RDI, fWs)
 	a.MovLoad(x64.RAX, x64.RDI, wLens+256*8)
 	a.Test(x64.RAX, x64.RAX)
@@ -531,8 +497,9 @@ func httpInflate(b *rt) {
 	a.AddImm(x64.R9, wDstSym)
 	a.Call(lConstruct)
 
-	// 符号流：小于 256 是字面量，256 是块尾，257～285 是长度码——查基数加
-	// 额外比特得长度，再读一个距离码同样算出距离，往回拷那一段。
+	// Symbol stream: below 256 is a literal, 256 is the block end, 257-285 are length codes
+	// - look up the base plus extra bits to get the length, then read a distance code the
+	// same way to get the distance, and copy that span backwards.
 	codes := b.label()
 	codeLit, codeNext := b.label(), b.label()
 	copyLoop, matchDone := b.label(), b.label()
@@ -592,7 +559,7 @@ func httpInflate(b *rt) {
 	ws(wDist, x64.RAX)
 	wl2(x64.RAX, wDist, x64.RCX, wOutPos)
 	a.Cmp(x64.RAX, x64.RCX)
-	a.Jcc(x64.A, lFail) // 距离比已输出的还远：没有可抄的
+	a.Jcc(x64.A, lFail) // the distance is farther than what has been emitted: nothing to copy
 	wl2(x64.RCX, wOutPos, x64.RAX, wMLen)
 	a.Add(x64.RCX, x64.RAX)
 	a.Call(lReserve)
@@ -615,7 +582,7 @@ func httpInflate(b *rt) {
 	a.AddImm(x64.RCX, -1)
 	a.Jmp(copyLoop)
 	a.Mark(matchDone)
-	// 回拷的那一段也计入已输出：游标加上匹配长度。
+	// The copied span also counts as emitted: advance the cursor by the match length.
 	wl(x64.RAX, wOutPos)
 	wl(x64.RCX, wMLen)
 	a.Add(x64.RAX, x64.RCX)
@@ -627,7 +594,7 @@ func httpInflate(b *rt) {
 	a.Mark(codeNext)
 	a.Jmp(codes)
 
-	// 块尾：不是最后一块就接着读下一块；是最后一块就把输出装进 bytes 块。
+	// Block end: if not the last block, read the next one; if it is the last, pack the output into a bytes block.
 	a.Mark(blockEnd)
 	wl(x64.RAX, wLast)
 	a.Test(x64.RAX, x64.RAX)
@@ -645,14 +612,15 @@ func httpInflate(b *rt) {
 	b.get(x64.RCX, fWs)
 	b.call("@free")
 	b.get(x64.RAX, fOut)
-	b.get(x64.RBX, fRbx) // 归还调用方的 rbx
+	b.get(x64.RBX, fRbx) // restore the caller's rbx
 	b.epilogue()
 
-	// ---- 子程序 ----
+	// ---- subroutines ----
 
-	// 取比特：rcx＝个数（0～16），rax＝值。缓冲里不够就一个字节一个字节补，
-	// 补到够为止；输入读完还要补即失败。取用之后缓冲里不足八个比特——
-	// stored 块对齐字节边界靠的就是这一条。不碰 rsi／rdi。
+	// Take bits: rcx = count (0-16), rax = value. If the buffer is short, top it up one
+	// byte at a time until enough; if the input is exhausted and more is needed, fail.
+	// After any take the buffer holds fewer than eight bits - stored blocks rely on this
+	// to align to a byte boundary. Leaves rsi/rdi alone.
 	bitsNeed, bitsHave, bitsZero := b.label(), b.label(), b.label()
 	a.Mark(lBits)
 	a.Test(x64.RCX, x64.RCX)
@@ -702,9 +670,10 @@ func httpInflate(b *rt) {
 	a.Xor(x64.RAX, x64.RAX)
 	a.Ret()
 
-	// 读符号：rcx＝count、rdx＝symbol。一位一位攒码，攒到 code-count < first
-	// 就落在当前长度的区间里，取 symbol[index + code - first]。十五位都落不進
-	// 任何区间即失败。两张表的地址放 rsi／rdi——取比特不碰它们。
+	// Read symbol: rcx = count, rdx = symbol. Accumulate the code one bit at a time;
+	// when code-count < first it falls in the current length's range, and the symbol is
+	// symbol[index + code - first]. If fifteen bits fall in no range, fail. The two table
+	// addresses live in rsi/rdi - the bits routine leaves them alone.
 	decLoop, decHit := b.label(), b.label()
 	a.Mark(lDecode)
 	a.Mov(x64.RSI, x64.RCX)
@@ -726,7 +695,7 @@ func httpInflate(b *rt) {
 	wl(x64.RAX, wLen)
 	a.ShlImm(x64.RAX, 3)
 	a.Add(x64.RAX, x64.RSI)
-	a.MovLoad(x64.RDX, x64.RAX, 0) // count[长度]
+	a.MovLoad(x64.RDX, x64.RAX, 0) // count[length]
 	wl(x64.RCX, wCode)
 	a.Sub(x64.RCX, x64.RDX)
 	wl(x64.R8, wFirst)
@@ -757,10 +726,12 @@ func httpInflate(b *rt) {
 	a.MovLoad(x64.RAX, x64.RAX, 0)
 	a.Ret()
 
-	// 建表：rcx＝码长数组、rdx＝符号个数、r8＝count、r9＝symbol。
-	// 先数每个长度有几个码；全是零即没有这张表（距离表允许）；额度核对
-	// （left 每长一位翻倍再减去该长度的个数）出负数即超订，失败。剩下正额度
-	// 是"不完整"的表，不拒绝（固定距离表天生如此）；随后按长度排好 symbol。
+	// Build table: rcx = code-length array, rdx = symbol count, r8 = count, r9 = symbol.
+	// First count how many codes have each length; all zeros means there is no table (allowed
+	// for the distance table); the allowance check (left doubles each length step then
+	// subtracts that length's count) going negative means over-subscribed, fail. A positive
+	// remainder is an "incomplete" table, not rejected (the fixed distance table is born
+	// that way); then sort symbol by length.
 	zeroCnt, countLoop, countDone, countNext := b.label(), b.label(), b.label(), b.label()
 	leftLoop, leftDone, offsInit := b.label(), b.label(), b.label()
 	offsLoop, offsDone := b.label(), b.label()
@@ -788,7 +759,7 @@ func httpInflate(b *rt) {
 	wl(x64.RAX, wI)
 	a.ShlImm(x64.RAX, 3)
 	a.Add(x64.RDI, x64.RAX)
-	a.MovLoad(x64.RDX, x64.RDI, 0) // 这一个符号的码长
+	a.MovLoad(x64.RDX, x64.RDI, 0) // this symbol's code length
 	wl(x64.RDI, wCntP)
 	a.Mov(x64.RAX, x64.RDX)
 	a.ShlImm(x64.RAX, 3)
@@ -806,7 +777,7 @@ func httpInflate(b *rt) {
 	a.MovLoad(x64.RAX, x64.RDI, 0)
 	wl(x64.RCX, wN)
 	a.Cmp(x64.RAX, x64.RCX)
-	a.Jcc(x64.E, constructRet) // 全零：没有这张表
+	a.Jcc(x64.E, constructRet) // all zeros: no table
 	a.MovImm(x64.RAX, 1)
 	ws(wLeft, x64.RAX)
 	a.MovImm(x64.RAX, 1)
@@ -827,15 +798,17 @@ func httpInflate(b *rt) {
 	a.Sub(x64.RAX, x64.RDX)
 	ws(wLeft, x64.RAX)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.S, lFail) // 超订
+	a.Jcc(x64.S, lFail) // over-subscribed
 	wl(x64.RAX, wI)
 	a.AddImm(x64.RAX, 1)
 	ws(wI, x64.RAX)
 	a.Jmp(leftLoop)
 	a.Mark(leftDone)
-	// left>0 是"不完整"的码表：固定距离表（30 个 5 比特码）天生如此，RFC 1951 允许。
-	// 不完整不拒绝——真读到没用上的那一段码，读符号那一条十五位落不进区间自会失败。
-	// 这里只拦"超订"（left<0，已在上面那圈里拦下）。
+	// left>0 is an "incomplete" code table: the fixed distance table (30 five-bit codes) is
+	// born that way, and RFC 1951 allows it. Incomplete is not rejected - if a code in the
+	// unused range is actually read, the symbol reader's fifteen bits will fall in no range
+	// and fail on their own. Only "over-subscribed" (left<0) is blocked here, already caught
+	// in the loop above.
 	a.Mark(offsInit)
 	b.get(x64.RDI, fWs)
 	a.AddImm(x64.RDI, wOffs)
@@ -881,7 +854,7 @@ func httpInflate(b *rt) {
 	a.Mov(x64.RAX, x64.RDX)
 	a.ShlImm(x64.RAX, 3)
 	a.Add(x64.RDI, x64.RAX)
-	a.MovLoad(x64.R8, x64.RDI, 0) // offs[码长]
+	a.MovLoad(x64.R8, x64.RDI, 0) // offs[code length]
 	a.Mov(x64.R9, x64.R8)
 	a.AddImm(x64.R9, 1)
 	a.MovStore(x64.RDI, 0, x64.R9)

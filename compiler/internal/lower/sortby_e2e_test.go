@@ -1,9 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// sortby_e2e_test.go 覆盖 `list.sort_by(比较器)`：比较器是一份函数值，
-// 排序就地完成、稳定，元素可以是任意类型（这次用 class 字段、整数倒序与小数三档）。
-//
-// en: sortby_e2e_test.go covers list.sort_by(comparator): the comparator is a function value,
+// sortby_e2e_test.go covers list.sort_by(comparator): the comparator is a function value,
 // the sort happens in place and stays stable, and elements may be of any type (a class field,
 // integers in reverse and floats are the three cases here).
 
@@ -30,7 +27,7 @@ for (p:Player in xs) {
 `)
 	want := "乙 20\n丙 25\n甲 30\n"
 	if got != want || code != 0 {
-		t.Fatalf("按 class 字段排序不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("sorting by class field is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
@@ -54,12 +51,13 @@ console.print(ws)
 `)
 	want := "[3, 2, 1]\n[\"丙丙丙\", \"乙乙\", \"甲\"]\n"
 	if got != want || code != 0 {
-		t.Fatalf("比较器反向时顺序不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("the order is wrong when the comparator is reversed:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestSortByFloatElements 覆盖小数元素：比较器的两个参数走 xmm0／xmm1，
-// 与直接调用同一套摆法，不能把位型当整数交进 rcx／rdx。
+// TestSortByFloatElements: covers float elements: the two parameters of the comparator go through
+// xmm0/xmm1, the same arrangement as a direct call; the bit pattern must not be handed into
+// rcx/rdx as an integer.
 func TestSortByFloatElements(t *testing.T) {
 	got, code := run(t, `
 method by_value(a:float, b:float):int {

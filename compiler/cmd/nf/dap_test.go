@@ -1,10 +1,12 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// dap_test.go 端到端跑一趟调试：真起一个 `nf dap`（它就是适配器），按调试协议跟它说话，
-// 让它去起被调试的那个子进程。断点要真停、变量要真读得出来、继续之后程序要实际运行完。
+// dap_test.go runs a full end-to-end debug session: spawns a real `nf dap` (which is the
+// adapter), talks to it over the debug protocol, and lets it spawn the debugged subprocess.
+// Breakpoints must really stop, variables must really be readable, and after continuing the
+// program must actually run to completion.
 //
-// 程序的屏幕输出走协议里的 output 事件回来，测试这一侧不另去接子进程的管道：
-// 子进程的标准输出由适配器握着。
+// The program's screen output comes back via the protocol's output event; the test side does not
+// separately hook the subprocess's pipes: the subprocess's stdout is held by the adapter.
 package main
 
 import (
@@ -23,7 +25,8 @@ import (
 	"time"
 )
 
-// 最后那两行是给"暂停"留的：停在 console.print(k) 上之后再按暂停，得还能停在下一句上。
+// The last two lines are for "pause": after stopping at console.print(k), pressing pause must
+// still stop at the next statement.
 const dapProgram = "method twice(n: int): int {\n    let m: int = n * 2\n    return m\n}\n\nlet k: int = twice(21)\nconsole.print(k)\nconsole.print(k + 1)\n"
 
 type dapClient struct {
@@ -40,22 +43,23 @@ func startDAP(t *testing.T, exe string) *dapClient {
 	cmd := exec.Command(exe, "dap")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		t.Fatalf("接不上标准输入：%v", err)
+		t.Fatalf("cannot connect stdin: %v", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		t.Fatalf("接不上标准输出：%v", err)
+		t.Fatalf("cannot connect stdout: %v", err)
 	}
 	c := &dapClient{t: t, cmd: cmd, stdin: stdin,
 		replies: make(chan map[string]any, 32), events: make(chan map[string]any, 32)}
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("起不来 nf dap：%v", err)
+		t.Fatalf("cannot start nf dap: %v", err)
 	}
 	go c.readLoop(bufio.NewReader(stdout))
 	return c
 }
 
-// readLoop 拆适配器写回来的报文：答复归 replies，事件归 events。
+// readLoop splits the messages the adapter writes back: responses go to replies, events go to
+// events.
 func (c *dapClient) readLoop(r *bufio.Reader) {
 	defer close(c.replies)
 	defer close(c.events)
@@ -97,7 +101,7 @@ func readFrame(r *bufio.Reader) (string, error) {
 		}
 	}
 	if length < 0 {
-		return "", fmt.Errorf("报文头里没有 Content-Length")
+		return "", fmt.Errorf("no Content-Length in the message header")
 	}
 	body := make([]byte, length)
 	if _, err := io.ReadFull(r, body); err != nil {
@@ -106,8 +110,8 @@ func readFrame(r *bufio.Reader) (string, error) {
 	return string(body), nil
 }
 
-// request 写一条请求并等它的答复：调试协议靠 request_seq 对号，这里一条一条来，
-// 对不上号就是适配器自己乱了。
+// request writes one request and waits for its reply: the debug protocol matches by
+// request_seq; here we go one by one, and a mismatch means the adapter itself is confused.
 func (c *dapClient) request(cmd string, args map[string]any) map[string]any {
 	c.t.Helper()
 	c.seq++
@@ -117,31 +121,32 @@ func (c *dapClient) request(cmd string, args map[string]any) map[string]any {
 	}
 	body, err := json.Marshal(m)
 	if err != nil {
-		c.t.Fatalf("拼不出请求：%v", err)
+		c.t.Fatalf("cannot assemble the request: %v", err)
 	}
 	if _, err := fmt.Fprintf(c.stdin, "Content-Length: %d\r\n\r\n%s", len(body), body); err != nil {
-		c.t.Fatalf("写不进请求：%v", err)
+		c.t.Fatalf("cannot write the request: %v", err)
 	}
 	select {
 	case got, ok := <-c.replies:
 		if !ok {
-			c.t.Fatalf("等 %s 的答复时那一头断了", cmd)
+			c.t.Fatalf("the other end broke while waiting for the %s reply", cmd)
 		}
 		if num(got["request_seq"]) != c.seq {
-			c.t.Fatalf("%s 的答复对不上号：要 %d，得到 %v", cmd, c.seq, got["request_seq"])
+			c.t.Fatalf("the %s reply does not match: want %d, got %v", cmd, c.seq, got["request_seq"])
 		}
 		if got["success"] != true {
-			c.t.Fatalf("%s 回的是失败：%v", cmd, got["body"])
+			c.t.Fatalf("%s replied with failure: %v", cmd, got["body"])
 		}
 		return got
 	case <-time.After(60 * time.Second):
-		c.t.Fatalf("等 %s 的答复超时", cmd)
+		c.t.Fatalf("timed out waiting for the %s reply", cmd)
 	}
 	return nil
 }
 
-// requestFail 与 request 一样写一条请求等答复，但允许那一侧回失败：
-// 用来钉"该拒绝的地方要真拒绝"。返回 (body, success)。
+// requestFail writes a request and waits for a reply like request, but allows the other side to
+// reply with failure: used to pin "where it should refuse, it must actually refuse". Returns
+// (body, success).
 func (c *dapClient) requestFail(cmd string, args map[string]any) (map[string]any, bool) {
 	c.t.Helper()
 	c.seq++
@@ -151,37 +156,38 @@ func (c *dapClient) requestFail(cmd string, args map[string]any) (map[string]any
 	}
 	body, err := json.Marshal(m)
 	if err != nil {
-		c.t.Fatalf("拼不出请求：%v", err)
+		c.t.Fatalf("cannot assemble the request: %v", err)
 	}
 	if _, err := fmt.Fprintf(c.stdin, "Content-Length: %d\r\n\r\n%s", len(body), body); err != nil {
-		c.t.Fatalf("写不进请求：%v", err)
+		c.t.Fatalf("cannot write the request: %v", err)
 	}
 	select {
 	case got, ok := <-c.replies:
 		if !ok {
-			c.t.Fatalf("等 %s 的答复时那一头断了", cmd)
+			c.t.Fatalf("the other end broke while waiting for the %s reply", cmd)
 		}
 		return bodyOf(got), got["success"] == true
 	case <-time.After(60 * time.Second):
-		c.t.Fatalf("等 %s 的答复超时", cmd)
+		c.t.Fatalf("timed out waiting for the %s reply", cmd)
 	}
 	return nil, false
 }
 
-// wantEvent 等一条事件；kind 对不上就接着等（协议里事件会串着来）。
+// wantEvent waits for one event; if the kind does not match, keep waiting (events come in
+// sequence in the protocol).
 func (c *dapClient) wantEvent(kind string) map[string]any {
 	c.t.Helper()
 	select {
 	case got, ok := <-c.events:
 		if !ok {
-			c.t.Fatalf("等事件 %s 时那一头断了", kind)
+			c.t.Fatalf("the other end broke while waiting for event %s", kind)
 		}
 		if got["event"] != kind {
-			c.t.Fatalf("等事件 %s，先来的是 %v", kind, got["event"])
+			c.t.Fatalf("waiting for event %s, got %v first", kind, got["event"])
 		}
 		return got
 	case <-time.After(60 * time.Second):
-		c.t.Fatalf("等事件 %s 超时", kind)
+		c.t.Fatalf("timed out waiting for event %s", kind)
 	}
 	return nil
 }

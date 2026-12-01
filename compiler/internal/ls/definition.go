@@ -1,10 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// definition.go 是"跳转定义"那一条：编辑器把光标停在一个名字上问"这个名字定义在哪儿"。
-// 认名字的几条路与悬停共用同一套（调用点、点号后面的成员、名字绑到的声明、本文件里的类型名、
-// 引进来的名字），差别只在悬停返回一段文字、这一条返回一个位置。
-//
-// en: definition.go is the "go to definition" answer: the editor rests the cursor on a name and
+// definition.go is the "go to definition" answer: the editor rests the cursor on a name and
 // asks where that name is defined. The ways of recognising a name are shared with hover (a call
 // site, the member after a dot, the declaration a name binds to, a type name in this file, an
 // imported name); the only difference is that hover returns text while this returns a position.
@@ -15,18 +11,13 @@ import (
 	"neflang.org/nf/internal/check"
 )
 
-// Location 是协议里的那一个位置：哪一份文件、哪一行哪一列到哪一行哪一列。
-//
-// en: Location is the protocol's answer: which file, and from which line and column to which.
+// Location is the protocol's answer: which file, and from which line and column to which.
 type Location struct {
 	URI   string `json:"uri"`
 	Range Range  `json:"range"`
 }
 
-// Definition 返回光标处那一个名字的定义位置。认不出来就返回空：
-// 标准库那些动作、内建类型与组名都没有写在源码里的一行，指不过去。
-//
-// en: Definition returns where the name under the cursor is defined. When it cannot tell, it
+// Definition returns where the name under the cursor is defined. When it cannot tell, it
 // returns nothing - the standard-library actions, the built-in types and the group names are
 // not written on a line of source, so there is nothing to point at.
 func Definition(path, text string, at Position) []Location {
@@ -90,9 +81,11 @@ func Definition(path, text string, at Position) []Location {
 	if !found {
 		return nil
 	}
-	// 范围落在定义那一行的开头：节点带的位置是它自己那一个记号（`method`、`let`、`class`），
-	// 名字在那一行的第几列要读那一行的文本才知道，而包里的定义不在编辑器打开的这份文本里。
-	// 跳转要的是"到那一行去"，列从 0 起就够了。协议里的行列从 0 数，语言里那一套从 1 数。
+	// The range lands at the start of the definition line: the position the node carries is its
+	// own keyword (`method`, `let`, `class`), and which column the name is at on that line can
+	// only be known by reading the line's text, which is not available for definitions in a
+	// package. "Go to that line" is enough; column 0 suffices. Protocol lines and columns are
+	// 0-based; the language's are 1-based.
 	return []Location{{
 		URI: uriFromPath(file),
 		Range: Range{
@@ -102,11 +95,7 @@ func Definition(path, text string, at Position) []Location {
 	}}
 }
 
-// locate 找那一个节点写在哪一份文件的哪一处：先在这一次编译涉及的那些文件里按指针比一遍，
-// 顶层定义、身上的字段与方法、方法的参数都算数。节点自己带着位置，但位置不记它是哪一份文件，
-// 所以这一步不能省——包里的定义与工程里的定义在这一趟是两份不同的文件。
-//
-// en: locate finds which file holds that node and where: it compares pointers through the files
+// locate finds which file holds that node and where: it compares pointers through the files
 // this compile touched, counting a top-level definition, the fields and methods on it and a
 // method's parameters. A node carries its own position but a position does not say which file it
 // came from, so this step cannot be skipped - a definition in a package and one in the project
@@ -125,10 +114,7 @@ func locate(prog *check.Program, node any) (string, ast.Pos, bool) {
 	return "", ast.Pos{}, false
 }
 
-// matchDef 比一个顶层定义：整条定义、身上的字段与方法、方法的参数与返回，都可能是悬停指着的那个节点。
-// enum 的成员是值而不是指针，按名字比那一步在调用处已经落下，这里只认带指针的那几类。
-//
-// en: matchDef compares one top-level definition: the definition itself, the fields and methods
+// matchDef compares one top-level definition: the definition itself, the fields and methods
 // on it, and a method's parameters can all be the node hover pointed at. Enum members are values
 // rather than pointers, so the name-by-name step happens at the call site; here only the pointer
 // kinds are compared.

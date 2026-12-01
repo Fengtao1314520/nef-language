@@ -14,19 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// complete.go 是编辑器里那两件事：打到一个名字后面时能补出什么，鼠标停在一个名字上看到什么。
-//
-// 一条规矩：这里不另算一遍语言规则。能点出来的名字全部问 `internal/check`——容器与文本身上
-// 有哪几条写在 `stdMember` 与 `stdFuncs` 那两张表里，自己写的类、枚举与包问检查这一趟返回的
-// 那几张表（`Facts.Sigs`、`Facts.Declared`、`Facts.Fields`、`Facts.Packages`）。
-// 补全与波浪线依据同一套检查结果，不会补出一个编译不过的名字。
-//
-// 这里有一处无法回避的情况：光标那一句是写到一半的，`page.` 直接交给检查器，语法那一侧当它没写完。
-// 所以在光标处插一个占位名再走一遍前端——插在后面，它前面那些名字的行列一个都不动，
-// 而检查器要把点号左边那一段算出类型，必须走到那一段。占位名只为这一次问答存在，
-// 编辑器看到的文本始终是原来那一份。
-//
-// en: complete.go covers the two things an editor asks for: what can be completed after a name
+// complete.go covers the two things an editor asks for: what can be completed after a name
 // being typed, and what the mouse sees when it rests on a name. One rule: this file does not
 // recompute language rules. Every name it can offer is asked of internal/check - which members
 // a container or a piece of text has is written in the stdMember and stdFuncs tables, and
@@ -50,15 +38,11 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// probe 是插进光标处的那一个占位名。语言里的名字都不是这个样子，无需处理撞名的情况。
-//
-// en: probe is the placeholder name inserted at the cursor. No name in the language looks like
+// probe is the placeholder name inserted at the cursor. No name in the language looks like
 // this, so a name collision needs no handling.
 const probe = "nfEditorProbe"
 
-// 补全条目右边那一个图标，用协议里的 CompletionItemKind 那几个数。
-//
-// en: The icon shown to the right of a completion entry, using the CompletionItemKind numbers
+// The icon shown to the right of a completion entry, using the CompletionItemKind numbers
 // from the protocol.
 const (
 	kindMethod = 2
@@ -72,10 +56,7 @@ const (
 	kindKeyw   = 14
 )
 
-// Completion 返回光标那个位置能补出来的东西。已经打出来的那一段不在这里筛：编辑器自己按前缀筛，
-// 少一处筛法就少一处与编辑器不一样的可能。
-//
-// en: Completion returns everything that can be completed at the cursor position. Filtering
+// Completion returns everything that can be completed at the cursor position. Filtering
 // against what has already been typed does not happen here: the editor filters by prefix
 // itself, and one less filter is one less way to disagree with the editor.
 func Completion(path, text string, at Position) []CompletionItem {

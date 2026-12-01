@@ -14,12 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// uri.go 在编辑器那一侧的 file: URI 与检查器这一侧的斜杠路径之间来回翻。
-//
-// 不直接用 net/url 拼：Go 那一侧拼 Windows 路径时不把盘符后的冒号编成 %3A，
-// 而 LSP 约定（以及 VS Code 的默认写法）是 file:///c%3A/…。
-//
-// en: uri.go converts back and forth between the editor's file: URIs and the slash-separated
+// uri.go converts back and forth between the editor's file: URIs and the slash-separated
 // paths used on the checker's side. net/url is not used for assembling: Go does not encode the
 // colon after a drive letter, while the LSP convention (and VS Code's default spelling) is
 // file:///c%3A/...
@@ -33,10 +28,7 @@ import (
 	"strings"
 )
 
-// pathFromURI 交出斜杠、不解 "./" 的那一种路径，与 check.Program 里 File.Path 同一种写法。
-// 不是 file: 的（例如 Untitled:）原样当名字用：这一版只服务存在盘上的文件。
-//
-// en: pathFromURI returns the slash-separated, non-normalised ("./" not resolved) path, the
+// pathFromURI returns the slash-separated, non-normalised ("./" not resolved) path, the
 // same spelling as File.Path in check.Program. Something that is not a file: URI (Untitled: for
 // instance) is used as-is as a name: this version only serves files that exist on disk.
 func pathFromURI(uri string) string {
@@ -46,7 +38,7 @@ func pathFromURI(uri string) string {
 	}
 	p := u.Path
 	if len(p) >= 3 && p[0] == '/' && p[1] != '/' && p[2] == ':' {
-		p = p[1:] // /c:/x 是 Windows 的写法，检查器那一头认 c:/x
+		p = p[1:] // /c:/x is the Windows spelling; the checker side recognises c:/x
 	}
 	return p
 }

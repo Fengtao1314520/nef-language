@@ -4,58 +4,68 @@ package check
 
 import "testing"
 
-// thread_test.go 覆盖 `thread` 这一组的检查面：那一条组函数的三个位置各要什么、
-// 句柄那一族的拒绝规则、以及哪一些类型能跨过线程、哪一些不能。
+// thread_test.go covers the checker surface of the `thread` group: what each of the three
+// positions of that group function requires, the rejection rules for the handle family, and
+// which types can cross a thread and which cannot.
 //
-// 这里只管"检查阶段就说"的那几条；实际运行那一条端到端在 `internal/lower/thread_e2e_test.go`。
+// This only covers the "said at the checker stage" rules; the actual run end-to-end is in
+// `internal/lower/thread_e2e_test.go`.
 
 func TestThreadStartShapes(t *testing.T) {
-	// 写出来的函数名与 `fn` 名字两种都收：第一个位置要的是那一个函数的入口地址。
+	// Both a written function name and an `fn` name are accepted: the first position wants the
+	// entry address of that function.
 	expectOK(t, `method w(n:int):int { return n }
 let a:Thread<int> = thread.start(w, 1)
 let f:fn(int):int = w
 let b:Thread<int> = thread.start(f, 2)
 console.print(a.wait(), b.wait())
 `)
-	// 句柄身上那一个尖括号参数跟着被起的那个函数的返回类型走。
+	// The type parameter on the handle follows the return type of the function being started.
 	expectOK(t, `method w(s:string):string { return s }
 let a:Thread<string> = thread.start(w, "甲")
 console.print(a.wait())
 `)
-	// 尖括号里填错了要按现成那一句：那是类型不符，不是"线程写错了"。
+	// Filling the type parameter wrong uses the existing sentence: it is a type mismatch, not
+	// "thread written wrong".
 	expectErr(t, `method w(n:int):int { return n }
-let a:Thread<string> = thread.start(w, 1)
-`, "这里要的是 Thread<string>，给的是 Thread<int>；类型之间不自动转换")
-	// 入参个数不对借的是现成那一句"收几个参数"。
+let a:Thread<string> = thread.start(w, 1)`,
+		"expected Thread<string>, got Thread<int>; types do not convert automatically")
+	// Wrong argument count borrows the existing "takes N arguments" sentence.
 	expectErr(t, `method w(n:int):int { return n }
 let a:Thread<int> = thread.start(w)`,
-		"thread.start 收 2 个参数，这里给了 1 个")
-	// 被起的那个函数只许收一个参数：运行期那张表每一格只有一个位置留给实参。
+		"thread.start takes 2 arguments, got 1")
+	// The function being started may only take one argument: each cell in the runtime table has
+	// only one position for the argument.
 	expectErr(t, `method w(a:int, b:int):int { return a }
 let t:Thread<int> = thread.start(w, 1)`,
-		"w 收 2 个参数：起一条线程要的是它只收一个参数")
-	// 没有返回值也不行：句柄身上那一个尖括号参数没有出处。
+		"w takes 2 arguments: starting a thread requires it to take only one argument")
+	// No return value is also not allowed: the type parameter on the handle has no source.
 	expectErr(t, `method w(n:int) { console.print(n) }
 let t:Thread<int> = thread.start(w, 1)`,
-		"w 没有返回值：句柄身上要写它返回的那一个类型")
-	// 第一个位置不是函数（是个整数、是个容器）时说的是那一句"要的是函数名或 fn 名字"。
+		"w has no return value: the handle needs the type it returns written on it")
+	// When the first position is not a function (an integer, a container), the sentence is
+	// "expects a function name or an fn name".
 	expectErr(t, `let n:int = 1
 let t:Thread<int> = thread.start(n, 1)`,
-		"thread.start 的第一个入参要的是写出来的函数名或一个 fn 名字")
-	// 泛型的顶层函数不能直接交出去：那一只实例要填什么，这一处没有凭据。
+		"the first argument of thread.start expects a written function name or an fn name")
+	// A generic top-level function cannot be handed out directly: what to fill in for that
+	// instance has no evidence here.
 	expectErr(t, `method twice<Element>(v:Element):Element { return v }
 let t:Thread<int> = thread.start(twice, 1)`,
-		"twice 是泛型，先填尖括号里的类型再交出去")
-	// 类型名那一侧：Thread 只带一个尖括号参数，写法与容器同一条判据。
-	expectErr(t, `let t:Thread = null`, "Thread 需要 1 个尖括号参数，实际 0 个")
-	expectErr(t, `let t:Thread<int, int> = null`, "Thread 需要 1 个尖括号参数，实际 2 个")
+		"twice is generic; fill in the type parameter first before handing it out")
+	// The type-name side: Thread carries only one type parameter, same criterion as containers.
+	expectErr(t, `let t:Thread = null`, "Thread requires 1 type parameter, got 0")
+	expectErr(t, `let t:Thread<int, int> = null`, "Thread requires 1 type parameter, got 2")
 }
 
-// TestThreadCrossTypes 覆盖能跨过线程的那一样白名单与不能的那一排。
-// 判据是"这一类的归还点按线程各一份定下来没有"：值类型与文本不参与递归归还，
-// `class` 句柄归谁由第 1.7.4 节第三句裁了，剩下的都还没有答复。
+// TestThreadCrossTypes covers the whitelist of what can cross a thread and the row of what
+// cannot.
+// The criterion is "has the release point for this kind been settled per thread": value types
+// and text do not participate in recursive release, `class` handle ownership was ruled in
+// section 1.7.4 sentence three, and the rest have no answer yet.
 func TestThreadCrossTypes(t *testing.T) {
-	// 值类型（含枚举与 byte 那一族）与文本、class 句柄都能走两头。
+	// Value types (including enums and the byte family), text, and class handles can all go both
+	// ways.
 	for _, one := range []struct{ decl, arg, ret string }{
 		{"method w(v:int):int { return v }", "0", "int"},
 		{"method w(v:boolean):boolean { return v }", "true", "boolean"},
@@ -70,13 +80,14 @@ func TestThreadCrossTypes(t *testing.T) {
 let t:Thread<`+one.ret+`> = thread.start(w, `+one.arg+`)
 `)
 	}
-	// 容器、bytes、盒子、函数值各拒一句（同一句原话，换的是类型名）。
+	// Containers, bytes, boxes, and function values each get one rejection sentence (the same
+	// sentence, with the type name swapped).
 	expectErr(t, `method w(xs:list<int>):int { return length(xs) }
 let t:Thread<int> = thread.start(w, [1, 2])`,
 		"list<int> 不能交给另一条线程：这一类的归还点还没按线程各一份定下来")
 	expectErr(t, `method w(b:Bytes):int { return length(b) }
 let t:Thread<int> = thread.start(w, bytes.allocate(4))`,
-		"Bytes 不能交给另一条线程：这一类的归还点还没按线程各一份定下来")
+		"Bytes cannot be handed to another thread: the release point for this kind has not been settled per thread yet")
 	expectErr(t, `method w(o:object):int { return 1 }
 let t:Thread<int> = thread.start(w, 7 as object)`,
 		"object 不能交给另一条线程：这一类的归还点还没按线程各一份定下来")

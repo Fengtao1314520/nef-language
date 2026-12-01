@@ -13,20 +13,26 @@ import (
 	"time"
 )
 
-// http_e2e_test.go 覆盖 `http` 这一组成员：HTTP 客户端走 winhttp。
+// http_e2e_test.go covers the `http` group members: the HTTP client goes through winhttp.
 //
-// 对端固定是本测试进程里用 Go 启动的 HTTP 服务器（`httptest`），请求不出本机：
-// 访问外网需要当日数据写入文件并设置离线开关才可靠，而这一层要验证的是它自身是否连通、
-// 状态码／头／正文三项各从哪里来、以及那三种句柄是否都关闭干净。
-// TLS 路径（https）不在本测试范围：本机服务器需要证书，证书相关事项在 1.0 之后再一并处理。
+// The peer is fixed to an HTTP server started with Go in this test process (`httptest`); requests
+// do not leave the machine: accessing the external network requires writing same-day data to a
+// file and setting an offline switch to be reliable, and what this layer verifies is whether it
+// itself is connected, where the status code/headers/body three items each come from, and whether
+// those three kinds of handles are all closed cleanly.
+// The TLS path (https) is not in this test's scope: the local server needs a certificate, and
+// certificate-related matters will be handled together after 1.0.
 
-// urlOf 返回 httptest 服务器的地址，可直接写进 Nef 字符串字面量。
+// urlOf returns the httptest server's address, which can be written directly into a Nef string
+// literal.
 func urlOf(srv *httptest.Server) string { return srv.URL }
 
-// TestHttpGet 验证三个返回项：状态码是数值、正文是一整块字节、头是一行一条。
+// TestHttpGet: verifies the three return items: status code is a number, body is a whole block of
+// bytes, headers are one per line.
 //
-// 头各行按原样返回（"名字: 值"），测试只检查"这一行存在"，不比较行的顺序，也不比较 Date 的值——
-// 顺序与日期由服务器决定，把它们写死就变成依赖环境状态的比较。
+// Header lines are returned as-is ("name: value"); the test only checks "this line exists", does
+// not compare line order, and does not compare the Date value - order and date are decided by the
+// server, and hard-coding them would become a comparison dependent on environment state.
 func TestHttpGet(t *testing.T) {
 	var gotPath, gotMethod string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,21 +50,23 @@ console.print(r)
 `)
 	lines := strings.Split(strings.TrimRight(got, "\n"), "\n")
 	if code != 0 || len(lines) != 3 {
-		t.Fatalf("GET 这一趟不对：\n got %q 码 %d\n要三行", got, code)
+		t.Fatalf("GET trip is wrong:\n got %q code %d\nwant three lines", got, code)
 	}
 	if lines[0] != "200 pong 乙 8" || lines[1] != "true true" {
-		t.Fatalf("前两行不对：%q", got)
+		t.Fatalf("first two lines are wrong: %q", got)
 	}
 	if !strings.Contains(lines[2], "Response") || !strings.Contains(lines[2], "200") {
-		t.Fatalf("第三行该按内建 struct 的印法说自己是 Response、带着状态码：%q", lines[2])
+		t.Fatalf("third line should say it is a Response with the status code, per the built-in struct print form: %q", lines[2])
 	}
 	if gotPath != "/hello" || gotMethod != "GET" {
-		t.Fatalf("服务器看到的这一趟不对：%s %s", gotMethod, gotPath)
+		t.Fatalf("what the server sees for this trip is wrong: %s %s", gotMethod, gotPath)
 	}
 }
 
-// TestHttpPostEcho 验证发送出去的字节块：正文按原样进入服务器，方法是 POST。
-// 服务器把收到的字节原样返回，于是"发送量"与"接收量"两头对得上。
+// TestHttpPostEcho: verifies the byte block sent out: the body enters the server as-is, the
+// method is POST.
+// The server returns the received bytes as-is, so the "sent amount" and "received amount" match
+// on both ends.
 func TestHttpPostEcho(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -76,8 +84,9 @@ let r:Response = http.post("`+urlOf(srv)+`/echo", msg, [], 5000)
 console.print(r.status, length(msg), length(r.body), text.from_bytes(r.body))
 console.print(r.body[0], r.body[8])
 `)
-	// 「甲」的 UTF-8 首字节是 231，「丙」的末字节是 153：两端各取一个字节，
-	// 送出去与答回来的若不一致会当场对不上。
+	// The first UTF-8 byte of 「甲」 is 231, the last byte of 「丙」 is 153: take one byte from
+	// each end; if what is sent and what is answered back do not match, it will be caught on the
+	// spot.
 	want := "200 9 9 甲乙丙\n231 153\n"
 	if got != want || code != 0 {
 		t.Fatalf("POST 这一趟不对：\n got %q 码 %d\nwant %q", got, code, want)

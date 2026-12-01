@@ -14,21 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package rtjson 是 json 组的 Go 参考实现。
-//
-// 它只做两件事：判断一段文本是否为严格 JSON、把它解析成一棵树。真正运行在产物里的实现
-// 在 `internal/runtime/json.go`，由 Go 发机器码；这一份留着做双向比对，理由与 `internal/rtre`、
-// `internal/rtfloat` 一样——按位翻译出的指令每一行都可能错在字节上，需要一份可读的对照表。
-//
-// 四条与 Go 标准库不一样的地方，测试里逐条固定：
-//
-//   - 单个代理字符（`\ud800` 无法构成代理对）判为非法；Go 用 U+FFFD 替换后继续解析。
-//   - 键的先后顺序照原文保留，不像 `map[string]any` 那样打乱。
-//   - 同一个键写两次：后一个覆盖前一个，位置仍是第一次那一个。
-//   - 数只有两种面：整数面（`3`、`-12`）与小数面（`3.0`、`1e9`）。整数面装不进 int64
-//     时退化为小数面，与机器码版走法一致。
-//
-// en: Package rtjson is the Go reference implementation of the json group. It does
+// Package rtjson is the Go reference implementation of the json group. It does
 // exactly two things: decide whether a piece of text is strict JSON, and break it into a tree.
 // The implementation that actually runs in the product is internal/runtime/json.go, emitted as
 // machine code by Go. This copy stays for the two-way comparison, for the same reason as
@@ -47,85 +33,73 @@ import (
 	"unicode/utf8"
 )
 
-// Kind 是树上一个节点的种类。编号与机器码那一份共用，改一处要改两处。
-//
-// en: Kind is the kind of one node in the tree. The numbers are shared with the machine-code
+// Kind is the kind of one node in the tree. The numbers are shared with the machine-code
 // copy, so a change must be made in both places.
 type Kind uint8
 
 const (
-	KNull Kind = iota // JSON 的 null
+	KNull Kind = iota // JSON null
 	KTrue
 	KFalse
-	KInt   // 整数面的数
-	KFloat // 带小数点或指数的数，也包括装不进 int64 的整数面
+	KInt   // integer-face number
+	KFloat // number with a decimal point or exponent, including integer faces that do not fit in int64
 	KStr
 	KArr
 	KObj
 )
 
-// kindNames 是 json.kind 返回的那六个词；KTrue 与 KFalse 都指 boolean，KInt 与 KFloat 都指 number。
-//
-// en: kindNames is the six words json.kind returns; KTrue and KFalse both answer boolean, KInt
+// kindNames is the six words json.kind returns; KTrue and KFalse both answer boolean, KInt
 // and KFloat both answer number.
 var kindNames = [...]string{"null", "boolean", "boolean", "number", "number", "string", "array", "object"}
 
-// Name 返回 json.kind 该说的那一个词。
-//
-// en: Name returns the word json.kind should say.
+// Name returns the word json.kind should say.
 func (k Kind) Name() string { return kindNames[k] }
 
-// Reason 表示错误类别。0 表示没有错误。
-//
-// en: Reason names the kind of error. 0 means no error.
+// Reason names the kind of error. 0 means no error.
 type Reason int
 
 const (
 	RNone      Reason = iota
-	RTruncated        // 文本到头了，该值还没读完
-	RValue            // 这个位置不是任何一种值的开头
-	RObjClose         // 对象里这里该是一个逗号或者右花括号
-	RKeyQuote         // 对象里这里该有一个引号起头的键
-	RColon            // 键后面该有一个冒号
-	RArrClose         // 数组里这里该是一个逗号或者右方括号
-	RStrClose         // 文本少了收尾的那一个引号
-	RControl          // 文本里有一个没写转义的控制字符
-	REScape           // 反斜杠后面跟着一个用不了的转义
-	RHex              // \u 后面不是四个十六进制的数字
-	RSurrogate        // 半个代理字符，无法构成代理对
-	RNumber           // 这个数的写法不合规则
-	RNullLit          // null 拼到一半就断了
-	RTrueLit          // true 拼到一半就断了
-	RFalseLit         // false 拼到一半就断了
-	RJunk             // 值的末尾多出来了东西
+	RTruncated        // the text ran out before the value was fully read
+	RValue            // this position is not the start of any kind of value
+	RObjClose         // an object expects a comma or a closing brace here
+	RKeyQuote         // an object expects a quoted key here
+	RColon            // a colon is expected after the key
+	RArrClose         // an array expects a comma or a closing bracket here
+	RStrClose         // the string is missing its closing quote
+	RControl          // an unescaped control character in the string
+	REScape           // an unusable escape follows the backslash
+	RHex              // not four hexadecimal digits after \u
+	RSurrogate        // a lone surrogate half that cannot form a pair
+	RNumber           // the number spelling does not follow the rules
+	RNullLit          // null is cut off mid-word
+	RTrueLit          // true is cut off mid-word
+	RFalseLit         // false is cut off mid-word
+	RJunk             // extra material after the end of the value
 )
 
-// reasonText 是面向用户的说明正文，"第几行第几列"由 Explain 拼在前面。
-//
-// en: reasonText holds the body of the user-facing message; Explain prepends "line n, column m".
+// reasonText holds the body of the user-facing message; Explain prepends "line n, column m".
 var reasonText = [...]string{
 	RNone:      "",
-	RTruncated: "这一片到这儿就断了，后头还差东西",
-	RValue:     "这里该是一个值",
-	RObjClose:  "这里该是一个逗号或者右花括号",
-	RKeyQuote:  "这里该有一个引号起头的键",
-	RColon:     "键的后面该有一个冒号",
-	RArrClose:  "这里该是一个逗号或者右方括号",
-	RStrClose:  "文本少了收尾的那一个引号",
-	RControl:   "文本里有一个没写转义的控制字符",
-	REScape:    "反斜杠后面跟着一个用不了的转义",
-	RHex:       "u 后面该是四个十六进制的数字",
-	RSurrogate: "这里有一个配不成对的半个代理字符",
-	RNumber:    "这个数的写法不合规矩",
-	RNullLit:   "null 拼到一半就断了",
-	RTrueLit:   "true 拼到一半就断了",
-	RFalseLit:  "false 拼到一半就断了",
-	RJunk:      "值的尾巴上多出来了东西",
+	RTruncated: "input is truncated: the value is not finished",
+	RValue:     "expected a value here",
+	RObjClose:  "expected a comma or a closing brace here",
+	RKeyQuote:  "expected a quoted key here",
+	RColon:     "expected a colon after the key",
+	RArrClose:  "expected a comma or a closing bracket here",
+	RStrClose:  "missing the closing quote of the string",
+	RControl:   "unescaped control character in the string",
+	REScape:    "invalid escape after the backslash",
+	RHex:       "expected four hexadecimal digits after u",
+	RSurrogate: "lone surrogate half that cannot form a pair",
+	RNumber:    "malformed number",
+	RNullLit:   "null is cut off mid-word",
+	RTrueLit:   "true is cut off mid-word",
+	RFalseLit:  "false is cut off mid-word",
+	RJunk:      "trailing garbage after the value",
 }
 
-// ReasonText 返回说明正文；0 号返回空文本。
-//
-// en: ReasonText returns the body; reason 0 returns empty text.
+// ReasonText returns the body; reason 0 returns empty text.
 func ReasonText(r Reason) string {
 	if r <= RNone || int(r) >= len(reasonText) {
 		return ""
@@ -133,24 +107,19 @@ func ReasonText(r Reason) string {
 	return reasonText[r]
 }
 
-// Node 是树上的一个节点。Keys 与 Vals 等长；KInt 同时存一份小数表示，
-// 与机器码里那两个槽位（整数一个、小数一个）保持同一形状。
-//
-// en: Node is one node of the tree. Keys and Vals are always the same length, and KInt also
+// Node is one node of the tree. Keys and Vals are always the same length, and KInt also
 // keeps a float on the side - the same shape as the two positions in machine code (one for the
 // integer, one for the float).
 type Node struct {
 	Kind  Kind
 	Int   int64
 	Float float64
-	Text  string // KStr 解过码的值
+	Text  string // decoded value for KStr
 	Keys  []string
 	Vals  []*Node
 }
 
-// put 收下写入的一对：键已存在就换掉那个位置的值，位置不动（重复键规则）。
-//
-// en: put stores a pair being written: if the key is already there, the value at that position
+// put stores a pair being written: if the key is already there, the value at that position
 // is replaced and the position itself does not move (the duplicate-key rule).
 func (n *Node) put(key string, v *Node) {
 	for i, k := range n.Keys {
@@ -163,19 +132,15 @@ func (n *Node) put(key string, v *Node) {
 	n.Vals = append(n.Vals, v)
 }
 
-// Tree 是一趟解析的答复。Root 为空指针就说明这段文本不是合法 JSON，Reason 与 Pos 指出错在哪。
-//
-// en: Tree is the answer of one parse. A nil Root means the text is not valid JSON, and Reason
+// Tree is the answer of one parse. A nil Root means the text is not valid JSON, and Reason
 // with Pos say where it broke.
 type Tree struct {
 	Root   *Node
 	Reason Reason
-	Pos    int // 错在哪一个字节上（从 0 数）
+	Pos    int // which byte the error is at (counted from 0)
 }
 
-// 下面这些常量是一个节点在堆上的字段偏移，机器码那份按同一布局摆放；改一处要改两处。
-//
-// en: The constants below are the field offsets of one node on the heap; the machine-code copy
+// The constants below are the field offsets of one node on the heap; the machine-code copy
 // lays it out from the same table, so a change must be made in both places.
 const (
 	NodeSz = 48
@@ -187,9 +152,7 @@ const (
 	IVals  = 40
 )
 
-// 数的上界：正数到 2^63-1，负数绝对值到 2^63，与 text.to_int 相同的两条界限。
-//
-// en: Bounds for numbers: positive up to 2^63-1, negative magnitude up to 2^63 - the same two
+// Bounds for numbers: positive up to 2^63-1, negative magnitude up to 2^63 - the same two
 // limits as text.to_int.
 const (
 	intLim  = int64(922337203685477580)
@@ -197,9 +160,7 @@ const (
 	intMax8 = 8
 )
 
-// parser 是这台机器的一次运行。位置按字节数，与机器码那一版完全一致。
-//
-// en: parser is one run of this machine. Positions are counted in bytes, identical to the
+// parser is one run of this machine. Positions are counted in bytes, identical to the
 // machine-code version.
 type parser struct {
 	s   string
@@ -207,17 +168,11 @@ type parser struct {
 	bad Reason
 }
 
-// note 记录错误类别与字节位置，返回空节点让上层原样回退。
-// 首次记录的那一条生效：后续各层只是在回退，不再改写。
-//
-// 名字不叫 fail：check 里"编译器对用户说的每一句话"的清单按 `fail` 收集句子
-// （messages_test.go），而这一份是给用户看的对照表，它输出的中文不计入那份清单。
-//
-// en: note records which kind of problem, at which byte, and returns an empty node so the level
+// note records which kind of problem, at which byte, and returns an empty node so the level
 // above retreats unchanged. The first note recorded takes effect: every later level is only
 // unwinding and must not overwrite it. The name is not `fail` because the check that collects
 // "every sentence the compiler says to the user" gathers sentences by the name fail
-// (messages_test.go), and this file is a comparison table for humans - its Chinese is not
+// (messages_test.go), and this file is a comparison table for humans - its output is not
 // counted in that ledger.
 func (p *parser) note(at Reason) *Node {
 	if p.bad == RNone {
@@ -226,9 +181,7 @@ func (p *parser) note(at Reason) *Node {
 	return nil
 }
 
-// Parse 解析一整段文本。返回的 Root 为空就是这段文本不合法。
-//
-// en: Parse reads a whole piece of text. An empty Root means the text is invalid.
+// Parse reads a whole piece of text. An empty Root means the text is invalid.
 func Parse(text string) Tree {
 	p := &parser{s: text}
 	root := p.value()
@@ -243,9 +196,7 @@ func Parse(text string) Tree {
 	return Tree{Root: root}
 }
 
-// ws 跳过 JSON 允许的四种空白：空格、制表、换行、回车。其他字符（换页、竖 tab）不算空白。
-//
-// en: ws skips the four whitespace characters JSON accepts: space, tab, line feed, carriage
+// ws skips the four whitespace characters JSON accepts: space, tab, line feed, carriage
 // return. Others (form feed, vertical tab) are not whitespace.
 func (p *parser) ws() {
 	for p.i < len(p.s) {
@@ -258,9 +209,7 @@ func (p *parser) ws() {
 	}
 }
 
-// value 解析一个值。所有调用它的路径都已先跳过空白，所以这一层不再跳。
-//
-// en: value parses one value. Every path that calls it skips whitespace first, so this level
+// value parses one value. Every path that calls it skips whitespace first, so this level
 // does not skip again.
 func (p *parser) value() *Node {
 	p.ws()
@@ -291,9 +240,7 @@ func (p *parser) value() *Node {
 	}
 }
 
-// lit 识别那三个整词字面量：整段比中才前移位置。
-//
-// en: lit recognises the three single-word literals, and only advances the position when the
+// lit recognises the three single-word literals, and only advances the position when the
 // whole span matched.
 func (p *parser) lit(word string, k Kind, off Reason) *Node {
 	rest := p.s[p.i:]
@@ -305,21 +252,16 @@ func (p *parser) lit(word string, k Kind, off Reason) *Node {
 		p.i += n
 		return &Node{Kind: k}
 	}
-	p.i += n // 停在第一个不匹配的字节上；逐字节都对上但文本更短，那就是文本尽头
+	p.i += n // stop at the first mismatched byte; if every byte matched but the text is shorter, that is the end of the text
 	return p.note(off)
 }
 
-// text 解析字符串本体：以引号开始、以引号结束，返回解码后的内容。键与值都走这一步。
-//
-// 全程没有转义时把原文整段交出（机器码版就是 @str_sub，一次分配）；
-// 有转义才逐位累积。
-//
-// en: text parses the body of a string: it starts at a quote, ends at a quote, and returns the
+// text parses the body of a string: it starts at a quote, ends at a quote, and returns the
 // decoded contents. Both keys and values take this step. When nothing needed escaping the
 // original span is handed over whole (the machine-code version is @str_sub, one allocation);
 // only when there is an escape does it accumulate one position at a time.
 func (p *parser) text() (string, bool) {
-	start := p.i + 1 // 正文起点：头一个引号不算
+	start := p.i + 1 // start of the body: the opening quote does not count
 	p.i++
 	var out []byte
 	esc := false
@@ -336,7 +278,7 @@ func (p *parser) text() (string, bool) {
 			p.note(RControl)
 			return "", false
 		case c != '\\':
-			if esc { // 已开始逐位累积，未转义的字节也要接上
+			if esc { // already accumulating one position at a time, unescaped bytes must be appended too
 				out = append(out, c)
 			}
 			p.i++
@@ -345,7 +287,7 @@ func (p *parser) text() (string, bool) {
 				out = append(out, p.s[start:p.i]...)
 				esc = true
 			}
-			p.i++ // 吃掉反斜杠
+			p.i++ // consume the backslash
 			if p.i >= len(p.s) {
 				p.note(RTruncated)
 				return "", false
@@ -359,9 +301,7 @@ func (p *parser) text() (string, bool) {
 	return "", false
 }
 
-// escape 处理反斜杠后面那一段，把解出来的字节接在 *out 上。走进来时 p.i 就指着那一个字母。
-//
-// en: escape handles what follows the backslash and appends the decoded bytes to *out. On entry
+// escape handles what follows the backslash and appends the decoded bytes to *out. On entry
 // p.i already points at that letter.
 func (p *parser) escape(out *[]byte) bool {
 	e := p.s[p.i]
@@ -385,7 +325,7 @@ func (p *parser) escape(out *[]byte) bool {
 			return false
 		}
 		switch {
-		case cp >= 0xDC00 && cp <= 0xDFFF: // 低位代理单独起头，无法构成代理对
+		case cp >= 0xDC00 && cp <= 0xDFFF: // low surrogate starting alone cannot form a pair
 			p.note(RSurrogate)
 			return false
 		case cp >= 0xD800 && cp <= 0xDBFF:
@@ -407,15 +347,13 @@ func (p *parser) escape(out *[]byte) bool {
 			*out = append(*out, encode(cp)...)
 		}
 	default:
-		p.note(REScape) // 位置就停在这个字母上
+		p.note(REScape) // the position stops on this letter
 		return false
 	}
 	return true
 }
 
-// hex4 读取 \u 后面的四个十六进制数字，返回对应的码点。
-//
-// en: hex4 reads the four hexadecimal digits after \u and returns that code point.
+// hex4 reads the four hexadecimal digits after \u and returns that code point.
 func (p *parser) hex4() (uint32, bool) {
 	var cp uint32
 	for k := 0; k < 4; k++ {
@@ -446,10 +384,7 @@ func hexVal(c byte) (uint32, bool) {
 	return 0, false
 }
 
-// encode 把一个码点编码为 UTF-8，算法与机器码里 x64 的 utf8 那一步完全一致：
-// 首字节按长度或上不同的前缀掩码（0、0xC0、0xE0、0xF0），后续每个字节取 6 个位再或上 0x80。
-//
-// en: encode encodes one code point as UTF-8, using byte-for-byte the same algorithm as the
+// encode encodes one code point as UTF-8, using byte-for-byte the same algorithm as the
 // utf8 step in x64: the lead byte ORs in a different mask depending on length (0, 0xC0,
 // 0xE0, 0xF0) and each following byte takes six bits plus 0x80.
 func encode(cp uint32) []byte {
@@ -477,9 +412,7 @@ func encode(cp uint32) []byte {
 	return out
 }
 
-// number 解析一个数：先校验写法，再决定它取整数面还是小数面。
-//
-// en: number parses one number: the spelling is validated first, then it is decided whether the
+// number parses one number: the spelling is validated first, then it is decided whether the
 // value takes the integer face or the float face.
 func (p *parser) number() *Node {
 	start := p.i
@@ -492,7 +425,7 @@ func (p *parser) number() *Node {
 		p.note(RTruncated)
 		return nil
 	}
-	if p.s[p.i] == '0' { // 以 0 起头时只能是一个 0，不接受 01
+	if p.s[p.i] == '0' { // a leading 0 can only be a single 0, 01 is not accepted
 		p.i++
 		if p.i < len(p.s) && p.s[p.i] >= '0' && p.s[p.i] <= '9' {
 			p.note(RNumber)
@@ -524,17 +457,15 @@ func (p *parser) number() *Node {
 		return &Node{Kind: KFloat, Float: parseFloat(face)}
 	}
 	v, ok := accum(face, neg)
-	if !ok { // 装不进 int64 的整数面退化为小数面，与机器码那一版同一个走法
+	if !ok { // an integer face that does not fit in int64 degrades to the float face, the same path as the machine-code version
 		return &Node{Kind: KFloat, Float: parseFloat(face)}
 	}
 	return &Node{Kind: KInt, Int: v, Float: float64(v)}
 }
 
-// parseFloat 在 float.go：那一版与运行期 @str_to_float 同一算法，不采用 Go 的正确舍入。
+// parseFloat lives in float.go: that version uses the same algorithm as the runtime @str_to_float, not Go's correct rounding.
 
-// digits 统计一串十进制数字，一个都没有时返回 false。
-//
-// en: digits counts a run of decimal digits and returns false when there is none.
+// digits counts a run of decimal digits and returns false when there is none.
 func (p *parser) digits() bool {
 	n := 0
 	for p.i < len(p.s) && p.s[p.i] >= '0' && p.s[p.i] <= '9' {
@@ -544,10 +475,7 @@ func (p *parser) digits() bool {
 	return n > 0
 }
 
-// accum 把整数面的数字串折叠为 int64；溢出时返回 false。
-// 乘法之前先与上界的十分之一比较，恰好等于该值时最后一位还要与符号界限比较——与 @str_to_int 同一套。
-//
-// en: accum folds the integer-face digits into an int64, returning false when it no longer
+// accum folds the integer-face digits into an int64, returning false when it no longer
 // fits. The comparison against one tenth of the bound happens BEFORE the multiplication, and
 // when the value sits exactly on that line the last digit is checked against the sign - the
 // same scheme as @str_to_int.
@@ -574,12 +502,10 @@ func accum(face string, neg bool) (int64, bool) {
 	return acc, true
 }
 
-// object 解析一个 `{...}`。
-//
-// en: object parses a `{...}`.
+// object parses a `{...}`.
 func (p *parser) object() *Node {
 	n := &Node{Kind: KObj}
-	p.i++ // 吃掉 {
+	p.i++ // consume the {
 	p.ws()
 	if p.i < len(p.s) && p.s[p.i] == '}' {
 		p.i++
@@ -626,12 +552,10 @@ func (p *parser) object() *Node {
 	}
 }
 
-// array 解析一个 `[...]`。
-//
-// en: array parses a `[...]`.
+// array parses a `[...]`.
 func (p *parser) array() *Node {
 	n := &Node{Kind: KArr}
-	p.i++ // 吃掉 [
+	p.i++ // consume the [
 	p.ws()
 	if p.i < len(p.s) && p.s[p.i] == ']' {
 		p.i++
@@ -659,22 +583,17 @@ func (p *parser) array() *Node {
 	}
 }
 
-// Explain 返回面向用户的说明："第 3 行第 12 列：这里该是一个值"。文本无误时返回空串。
-//
-// en: Explain returns the user-facing message: "line 3, column 12: expected a value here". Valid
+// Explain returns the user-facing message: "line 3, column 12: expected a value here". Valid
 // text returns an empty string.
 func (t Tree) Explain(text string) string {
 	if t.Reason == RNone {
 		return ""
 	}
 	line, col := LineCol(text, t.Pos)
-	return "第 " + strconv.Itoa(line) + " 行第 " + strconv.Itoa(col) + " 列：" + ReasonText(t.Reason)
+	return "line " + strconv.Itoa(line) + ", column " + strconv.Itoa(col) + ": " + ReasonText(t.Reason)
 }
 
-// LineCol 把字节位置换算为行号与列号，两者都从 1 起。列按码点计：UTF-8 的续字节
-// 一律落在 0x80～0xBF，跳过它们即按字符计数。
-//
-// en: LineCol turns a byte position into a line and column, both counted from 1. The column
+// LineCol turns a byte position into a line and column, both counted from 1. The column
 // counts code points: UTF-8 continuation bytes always fall in 0x80-0xBF, so skipping them means
 // counting characters.
 func LineCol(text string, at int) (line, col int) {
@@ -698,7 +617,5 @@ func LineCol(text string, at int) (line, col int) {
 	return
 }
 
-// Runes 统计一段 UTF-8 中的码点数。
-//
-// en: Runes counts the code points in a piece of UTF-8.
+// Runes counts the code points in a piece of UTF-8.
 func Runes(s string) int { return utf8.RuneCountInString(s) }

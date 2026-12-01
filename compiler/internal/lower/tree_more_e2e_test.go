@@ -9,22 +9,24 @@ import (
 	"testing"
 )
 
-// tree_more_e2e_test.go 覆盖遍历目录树的两个成员：
-// file.list_names_tree 返回整棵树的所有全路径（目录本身也计入一条），
-// file.remove_tree 递归删除目录及其内容。两个成员都在临时目录里真实创建和删除。
-// 同时固定枚举使用的模式串：`*` 后面必须紧跟一个 0，
-// 否则上一轮残留的名字尾巴会延续，第二次枚举会变成"按那个尾巴筛选"。
+// tree_more_e2e_test.go covers the two members for traversing directory trees:
+// file.list_names_tree returns all full paths of the entire tree (the directory itself also counts
+// as one entry), file.remove_tree recursively deletes a directory and its contents. Both members
+// actually create and delete in a temporary directory.
+// Also pins the pattern string used for enumeration: `*` must be immediately followed by a 0,
+// otherwise the leftover name tail from the previous round will continue, and the second
+// enumeration will become "filter by that tail".
 
-// buildTree 构造下面这棵目录树：
+// buildTree constructs the following directory tree:
 //
-//	根/甲.txt
-//	根/乙/丙.txt
-//	根/乙/丁/戊.txt
+//	root/甲.txt
+//	root/乙/丙.txt
+//	root/乙/丁/戊.txt
 func buildTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "乙", "丁"), 0o755); err != nil {
-		t.Fatalf("备料失败：%v", err)
+		t.Fatalf("setup failed: %v", err)
 	}
 	for name, body := range map[string]string{
 		"甲.txt":                          "一",
@@ -32,7 +34,7 @@ func buildTree(t *testing.T) string {
 		filepath.Join("乙", "丁", "戊.txt"): "三三三",
 	} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
-			t.Fatalf("备料失败：%v", err)
+			t.Fatalf("setup failed: %v", err)
 		}
 	}
 	return filepath.ToSlash(root)
@@ -40,7 +42,8 @@ func buildTree(t *testing.T) string {
 
 func TestFileWalkPathsTree(t *testing.T) {
 	d := buildTree(t)
-	// 根路径末尾带分隔符传入：返回的分隔符跟随它，期望串里不混用两种斜杠
+	// Root path passed in with a trailing separator: the returned separator follows it, no mixing
+	// of two kinds of slashes in the expected string
 	got, code := run(t, `
 let root:string = "`+d+`/"
 let xs:list<string> = file.list_names_tree(root)
@@ -50,8 +53,9 @@ for (i:int from 0 until length(xs)) {
     console.print(xs[i])
 }
 `)
-	// 根路径末尾带分隔符时，第一层就使用该分隔符；更深层的名字本身不再带分隔符，
-	// 补的是本机的 `\`——这两点遵循 file.list_names_paths 早已定下的写法。
+	// When the root path ends with a separator, the first level uses that separator; deeper level
+	// names themselves no longer carry a separator, what is added is the local `\` - these two
+	// points follow the convention already established by file.list_names_paths.
 	want := "5\n" +
 		d + "/乙\n" +
 		d + "/乙\\丁\n" +
@@ -59,21 +63,21 @@ for (i:int from 0 until length(xs)) {
 		d + "/乙\\丙.txt\n" +
 		d + "/甲.txt\n"
 	if got != want || code != 0 {
-		t.Fatalf("整棵树的全路径不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("full paths of the entire tree are wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 
-	// 根不存在与根是文件：两条都报 10043，与 file.list_names_paths 的答复一致
+	// Root does not exist and root is a file: both report 10043, consistent with file.list_names_paths' reply
 	for _, probe := range []string{d + "/没有这一层", d + "/甲.txt"} {
 		got, code = run(t, `console.print(length(file.list_names_tree("`+probe+`")))`)
-		if code != 1 || !strings.Contains(got, "10043）：打不开这个目录") {
-			t.Fatalf("%q 得到 %q 码 %d，要 10043 那一句", probe, got, code)
+		if code != 1 || !strings.Contains(got, "10043): cannot open this directory") {
+			t.Fatalf("%q got %q code %d, want the 10043 message", probe, got, code)
 		}
 	}
-	// 空目录：只含 . 与 ..，返回的是空列表
+	// Empty directory: contains only . and .., returns an empty list
 	empty := filepath.ToSlash(t.TempDir())
 	got, code = run(t, `console.print(length(file.list_names_tree("`+empty+`")))`)
 	if got != "0\n" || code != 0 {
-		t.Fatalf("空目录得到 %q 码 %d，要 0", got, code)
+		t.Fatalf("empty directory got %q code %d, want 0", got, code)
 	}
 }
 

@@ -14,20 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// docs.go 是内建动作在编辑器里出现的那三样东西：中文一句、英文一句、用法示例一段。
-//
-// 为什么要这张表：`console.print`、`list.add` 这些动作在语言里没有写它们的那一行——它们活在
-// `stdFuncs` 与 `stdMember` 里，悬停按声明位置回原文读注释那一条路对它们不成立。
-// 屏幕上要有说明与例子，就得有个地方放着；放的地方仍然是一张 Go 表，与 `params.go` 那张
-// 参数名表同一个键（落点名），同一条双向测试比齐。
-//
-// 三样内容各自的规矩：
-//   - Zh 与站上 `site/stdlib/` 那十四页表格里的"说明"同一句，两边不一致由测试当场指出；
-//   - En 是它的对应说法，不是逐字硬译，术语与站上英文记号一致；
-//   - Eg 是能编译过去的 nf 写法，逐条交给 `nf check`（`docs_test.go` 的 `TestEveryStdExampleCompiles`）。
-//     例子只要求编译过，不要求实际运行：网络、进程、文件那几条实际运行要搭沙盒。
-//
-// en: docs.go holds the three things a built-in action shows in the editor: one Chinese
+// docs.go holds the three things a built-in action shows in the editor: one Chinese
 // sentence, one English sentence, one usage example. Why this table exists: actions such as
 // `console.print` and `list.add` have no line in the language where they are written - they
 // live in stdFuncs and stdMember - so the path "read the comment above the declaration by
@@ -45,9 +32,7 @@ package check
 
 import "strings"
 
-// StdDoc 是一条内建动作的三样说明。
-//
-// en: StdDoc is the three-part documentation of one built-in action.
+// StdDoc is the three-part documentation of one built-in action.
 type StdDoc struct {
 	Zh string
 	En string
@@ -55,7 +40,7 @@ type StdDoc struct {
 }
 
 var stdDocs = map[string]StdDoc{
-	// —— console：屏幕输出与输入
+	// console: screen output and input
 	"console.print": {
 		Zh: "可以传任意多个值，值之间输出一个空格，末尾输出换行。它是变长参数，那个参数上没有声明类型，所以单个不带类型的 null 无法传入，在编译期就会报错，不是运行期错误。",
 		En: "Prints any number of values to standard output, separated by a space and followed by a newline. It is variadic and that parameter carries no declared type, so a bare null with no type cannot be passed: the compiler refuses it, it is not a runtime error.",
@@ -72,7 +57,7 @@ var stdDocs = map[string]StdDoc{
 		Eg: "let name: string = console.read()\nconsole.print(\"你好，\", name)",
 	},
 
-	// —— text：文本
+	// text: text
 	"text.to_int": {
 		Zh: "把文本解析成整数；无法解析时抛 10012 号（文本读不成数字），数太大装不进 int 时抛 10013 号。",
 		En: "Parses an integer; throws 10012 when the text does not parse and 10013 when it does not fit in an int.",
@@ -114,7 +99,7 @@ var stdDocs = map[string]StdDoc{
 		Eg: "let b: bytes = bytes.allocate(3)\nlet s: string = text.from_bytes(b)",
 	},
 
-	// —— number 与 length：数值输出与长度
+	// number and length: numeric output and length
 	"number.to_string": {
 		Zh: "基础类型按各自的格式输出：int、byte、enum 输出十进制，boolean 输出 true 或 false，unicode 输出对应的字符，float 输出最短往返且必带小数点的写法。struct 与 class 返回 类型名 { 字段: 值, … }，字段按登记的顺序排列，嵌套一层就接着拼接进去，文本字段带引号，未指向任何对象的字段返回 null。三种容器与 object 返回的形状与 console.print 的输出完全相同。string 本身不用它：传进来只会多复制一份。",
 		En: "Formats a basic value by its own rules: int, byte and enum as decimal, boolean as true or false, a code point as that character, a float in its shortest round-trip form and always with a decimal point. struct and class give Type { field: value, … } with the fields in the order they were declared, one level of nesting splices straight in, text fields keep their quotes and a field pointing at nothing gives null. The three containers and object come out exactly as console.print prints them. A string needs no help from it: passing one in only makes another copy.",
@@ -131,7 +116,7 @@ var stdDocs = map[string]StdDoc{
 		Eg: `let n: int = length("甲乙")`,
 	},
 
-	// —— math：数学
+	// math: math
 	"math.absolute_value": {
 		Zh: "传入 int 返回 int，传入 float 返回 float；byte 返回 int。对 int 的最小值取绝对值会溢出，抛 10021 号（整数运算溢出）。",
 		En: "Returns int for an int and float for a float; taking the absolute value of the smallest int overflows and throws 10021.",
@@ -238,7 +223,7 @@ var stdDocs = map[string]StdDoc{
 		Eg: `let t: float = math.tangent(0.0)`,
 	},
 
-	// —— time：时间
+	// time: time
 	"time.calendar": {
 		Zh: "把从 1970-01-01 零点（UTC）起算的秒拆成七个整数：year、month、day、hour、minute、second、weekday（0 = 星期一）。按 UTC 拆分，不看本机时区；秒数可以为负。",
 		En: "Splits seconds since the 1970-01-01 UTC epoch into seven integers: year, month, day, hour, minute, second, weekday.",

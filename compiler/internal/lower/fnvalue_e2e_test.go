@@ -1,11 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// fnvalue_e2e_test.go 覆盖函数当值：`fn(参数类型):返回类型` 接住一份入口地址，
-// 名字、实参、返回值与字段这四处都走得通，被调方按那一份地址发一次间接调用。
-// 三条硬事实钉在这里：交出去的是签名对得上的顶层函数（方法不算）、
-// 借用位上的文本读一次不转持有者、这一条路径每轮不长内存。
-//
-// en: fnvalue_e2e_test.go covers functions used as values: `fn(param types):return type` holds
+// fnvalue_e2e_test.go covers functions used as values: `fn(param types):return type` holds
 // an entry address, and a name, an argument, a return value and a field all carry it - the callee
 // issues one indirect call through that address. Three hard facts are pinned here: what may be
 // handed over is a top-level function whose signature matches (a method is not), a text argument
@@ -18,8 +13,9 @@ import (
 	"testing"
 )
 
-// TestFnValueThroughNameArgAndReturn 一份函数值走完整条路：接给一个名字、当实参交出去、
-// 从被调方那里返回一份再来一次、重新赋值之后再调一次。
+// TestFnValueThroughNameArgAndReturn: a function value walks the full path: handed to a name,
+// handed out as an argument, returned from the callee and called again, reassigned and called
+// once more.
 func TestFnValueThroughNameArgAndReturn(t *testing.T) {
 	got, code := run(t, `
 method twice(v:int):int {
@@ -47,13 +43,15 @@ f = pick(true)
 console.print(f(6), apply(f, 7))
 `)
 	if got != "6 16 20\n18 42\n" || code != 0 {
-		t.Fatalf("函数值这条路走出来是 %q 码 %d", got, code)
+		t.Fatalf("function value path walked out as %q code %d", got, code)
 	}
 }
 
-// TestFnValueBorrowedTextArgs 是比较器那一档：两个借来的文本各读一次长度，两边都不转持有者，
-// 所以同一种调用可以在一个循环里反复做。实参是从容器里读走的那两个位置，
-// 借用的那一位不接手，这一句走完就把读走的那两步归还；容器里那两个位置空着，格数不变。
+// TestFnValueBorrowedTextArgs: the comparator tier: two borrowed texts each read their length
+// once, neither side becomes a holder, so the same kind of call can be repeated in a loop.
+// The arguments are the two positions read from a container; the borrowed position does not take
+// over, and when this statement finishes, the two read steps are returned; the two positions in
+// the container are empty, the count unchanged.
 func TestFnValueBorrowedTextArgs(t *testing.T) {
 	got, code := run(t, `
 method by_length(a:string, b:string):int {
@@ -66,11 +64,12 @@ let first:int = by(words[0], words[1])
 console.print(first, by("甲乙丙", "丁"), length(words))
 `)
 	if got != "-6 2 2\n" || code != 0 {
-		t.Fatalf("借用的文本参数走进函数值这条路是 %q 码 %d", got, code)
+		t.Fatalf("borrowed text arguments walking the function value path are %q code %d", got, code)
 	}
 }
 
-// TestFnValueInFieldCall 字段里装一份函数值，再顺着点名调用它：与名字里接住的是同一件事。
+// TestFnValueInFieldCall: a field holds a function value, then called by name through it: the
+// same thing as catching it in a name.
 func TestFnValueInFieldCall(t *testing.T) {
 	got, code := run(t, `
 method twice(v:int):int {

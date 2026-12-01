@@ -4,8 +4,9 @@ package lower_test
 
 import "testing"
 
-// TestTypeAliasRun 验证类型别名在后端这一侧：别名写的程序照常运行得出结果——
-// 类型字、形状表、`new`、枚举成员、容器成员调用、`as`／`is` 全按解析到的最终名字走。
+// TestTypeAliasRun verifies type aliases on the backend side: programs written with aliases run
+// normally and produce results - type words, shape tables, `new`, enum members, container member
+// calls, `as`/`is` all follow the resolved final name.
 func TestTypeAliasRun(t *testing.T) {
 	got, code := run(t, `type Row2 = Row
 type Box2 = Box
@@ -38,13 +39,15 @@ console.print(box is Row2, box is Row)
 `)
 	want := "3 3 1 乙 1 2000 2\ntrue true\n"
 	if got != want || code != 0 {
-		t.Fatalf("别名写的程序跑偏了：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("program written with aliases went off track:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestTypeAliasHeapSameAsFullName 是"别名不是一种新类型"的实测：同一份负载，
-// 一份写全名、一份写别名，向堆累计申请的总字节数必须完全一致。
-// 对不上说明别名在后端留下了第二种痕迹——多一块、多一个类型字、多一条形状表都会让这个数变化。
+// TestTypeAliasHeapSameAsFullName is the empirical test that "an alias is not a new type": the
+// same workload, one written with the full name, one with the alias, must have exactly the same
+// total bytes cumulatively requested from the heap.
+// A mismatch means the alias left a second trace on the backend - an extra block, an extra type
+// word, an extra shape table row would all change this number.
 func TestTypeAliasHeapSameAsFullName(t *testing.T) {
 	full := `struct Row {
     x:int

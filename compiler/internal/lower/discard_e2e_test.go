@@ -1,20 +1,25 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// discard_e2e_test.go 覆盖"无人接住的值"的两处归属规则：
+// discard_e2e_test.go covers the two ownership rules for "values nobody catches":
 //
-//   - 一句里没人接住的那一份，到这一句尽头就析构——从容器位置读走的那一份（`xs[0];`、`xs.first();`、
-//     `xs.remove_at(0);`）、拼出来的一串（`"甲乙" + "丙丁";`）、标准库现造的那一份（`s.trim();`）。
-//   - `d.remove(key)` 删掉的那一条，值位置里的那一块也要析构。
+//   - A value nobody catches in a statement is destroyed at the end of that statement - the one
+//     read from a container position (`xs[0];`, `xs.first();`, `xs.remove_at(0);`), a concatenated
+//     string (`"甲乙" + "丙丁";`), one freshly created by the standard library (`s.trim();`).
+//   - The entry removed by `d.remove(key)`: the block in the value position must also be destroyed.
 //
-// 两处此前都每轮留一块，两万圈实测（`NEF_HEAP` 累计那一列，修复前 → 修复后；修复前那一批数字是把下面
-// 三处改动退回之后由同一批测试跑出来的）：
+// Both previously left a block per round; 20,000-round measurements (`NEF_HEAP` cumulative column,
+// before fix → after fix; the pre-fix numbers were produced by the same tests after reverting the
+// three changes below):
 //
-//   - `xs[0];`、`xs.first();`、`xs.remove_at(0);` 各 800,224 → 264；`d["键"];` 800,384 → 424；
-//     `"甲乙" + "丙丁";` 800,136 → 176；`s.trim();` 640,136 → 168；`new Node(n: 1);` 320,136 → 152；
-//     `[1, 2];` 3,333,008 → 224；`xs.slice(0, 1);` 4,235,280 → 344；`d.values();` 3,514,584 → 536。
-//     同一句改成用名字接住（`let one:string = xs[0];`）修复前后都是 264——这条规则只处理没人接住的那些。
-//   - `d.remove(key)` 删掉的那一条：值是文本时 800,384 → 424、值是 list 时 1,760,408 → 472。
-//     `s.remove(那一项)` 走同一条运行期例程，集合的值位置一直是 0，修复前后都是 424。
+//   - `xs[0];`, `xs.first();`, `xs.remove_at(0);` each 800,224 → 264; `d["键"];` 800,384 → 424;
+//     `"甲乙" + "丙丁";` 800,136 → 176; `s.trim();` 640,136 → 168; `new Node(n: 1);` 320,136 → 152;
+//     `[1, 2];` 3,333,008 → 224; `xs.slice(0, 1);` 4,235,280 → 344; `d.values();` 3,514,584 → 536.
+//     Changing the same statement to catch with a name (`let one:string = xs[0];`) is 264 both
+//     before and after the fix - this rule only handles the ones nobody catches.
+//   - The entry removed by `d.remove(key)`: value is text 800,384 → 424, value is list 1,760,408 →
+//     472.
+//     `s.remove(that item)` goes through the same runtime routine; the set's value position has
+//     always been 0, 424 both before and after the fix.
 
 package lower_test
 
@@ -22,43 +27,43 @@ import "testing"
 
 func TestDiscardedValueFreedAtStatementEnd(t *testing.T) {
 	cases := []struct{ name, src string }{
-		{"下标读走不接住", `
+		{"index read not caught", `
 for (i:int from 0 until 20000) {
     let xs:list<string> = ["甲乙" + "丙丁", "尾"]
     xs[0];
 }
 `},
-		{"dict 的下标读走不接住", `
+		{"dict index read not caught", `
 for (i:int from 0 until 20000) {
     let d:dict<string, string> = {}
     d.set("键", "甲乙" + "丙丁")
     d["键"];
 }
 `},
-		{"first 读走不接住", `
+		{"first read not caught", `
 for (i:int from 0 until 20000) {
     let xs:list<string> = ["甲乙" + "丙丁", "尾"]
     xs.first();
 }
 `},
-		{"remove_at 删下来不接住", `
+		{"remove_at removed not caught", `
 for (i:int from 0 until 20000) {
     let xs:list<string> = ["甲乙" + "丙丁", "尾"]
     xs.remove_at(0);
 }
 `},
-		{"拼出来的一串不接住", `
+		{"concatenated string not caught", `
 for (i:int from 0 until 20000) {
     "甲乙" + "丙丁";
 }
 `},
-		{"标准库现造的一串不接住", `
+		{"standard library created string not caught", `
 for (i:int from 0 until 20000) {
     let s:string = "  甲乙  "
     s.trim();
 }
 `},
-		{"new 出来的一块不接住", `
+		{"new created block not caught", `
 class Node {
     n:int
 }
@@ -66,18 +71,18 @@ for (i:int from 0 until 20000) {
     new Node(n: 1);
 }
 `},
-		{"list 字面量不接住", `
+		{"list literal not caught", `
 for (i:int from 0 until 20000) {
     [1, 2];
 }
 `},
-		{"取一段不接住", `
+		{"slice taken not caught", `
 for (i:int from 0 until 20000) {
     let xs:list<string> = ["甲", "乙"]
     xs.slice(0, 1);
 }
 `},
-		{"取全部值不接住", `
+		{"all values taken not caught", `
 for (i:int from 0 until 20000) {
     let d:dict<string, string> = {"甲": "乙" + "丙"}
     d.values();

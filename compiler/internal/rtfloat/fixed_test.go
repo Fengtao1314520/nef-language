@@ -10,33 +10,37 @@ import (
 	"neflang.org/nf/internal/rtfloat"
 )
 
-// 定长那一版是 @put_float 的图纸：它必须与 math/big 那一版逐字一致，
-// 而且专挑最难的地方撞——2 的整数次幂（它上下邻居的间隔不一样宽）、次正规、
-// 每个 binade 减一个位置的那一个。这些地方对了，机器码照抄就是对的。
+// The fixed-length version is the blueprint for @put_float: it must be byte-for-byte identical
+// to the math/big version, and it deliberately hits the hardest places - integer powers of 2
+// (the gaps to its upper and lower neighbors are not the same width), subnormals, and the one
+// that is one position less in each binade. If these places are right, the machine code copied
+// from them is right.
 
-// TestFixedMatchesBigReference 是"蓝本与参考实现逐值一致"这条测试。
+// TestFixedMatchesBigReference is the "blueprint and reference implementation match value by
+// value" test.
 func TestFixedMatchesBigReference(t *testing.T) {
 	bad := 0
 	for _, v := range sampleValues(100000) {
 		want := rtfloat.Shortest(v)
 		got, err := tryFixed(v)
 		if err != nil {
-			t.Fatalf("%v（%x）：定长版炸了：%v", v, math.Float64bits(v), err)
+			t.Fatalf("%v (%x): the fixed-length version blew up: %v", v, math.Float64bits(v), err)
 		}
 		if got != want {
 			bad++
 			if bad <= 10 {
-				t.Errorf("%v（%x）：定长版给 %q，参考版给 %q", v, math.Float64bits(v), got, want)
+				t.Errorf("%v (%x): the fixed-length version gives %q, the reference version gives %q", v, math.Float64bits(v), got, want)
 			}
 		}
 	}
 	if bad > 0 {
-		t.Fatalf("定长版与参考版不一致的有 %d 个", bad)
+		t.Fatalf("there are %d values where the fixed-length version and the reference version disagree", bad)
 	}
 }
 
-// TestFixedOnEveryPowerOfTwo 把每一个 2 的幂连同它上下各两个槽都撞一遍：
-// 这些位置摊成十进制最长、邻居间隔又与别处不同，最短往返的边角几乎全挤在这里。
+// TestFixedOnEveryPowerOfTwo hits every power of 2 along with two slots above and below it:
+// these positions expand to the longest in decimal, and the neighbor gaps differ from elsewhere;
+// almost all the corners of the shortest round-trip are squeezed here.
 func TestFixedOnEveryPowerOfTwo(t *testing.T) {
 	n := 0
 	for e := -1074; e <= 1023; e++ {
@@ -51,10 +55,10 @@ func TestFixedOnEveryPowerOfTwo(t *testing.T) {
 			}
 			want, got := rtfloat.Shortest(x), mustFixed(t, x)
 			if got != want {
-				t.Fatalf("%v（%x）：定长版 %q，参考版 %q", x, math.Float64bits(x), got, want)
+				t.Fatalf("%v (%x): the fixed-length version %q, the reference version %q", x, math.Float64bits(x), got, want)
 			}
 			if back := mustParse(t, got); back != x {
-				t.Fatalf("%v（%x）印成 %q，抄回来是 %v", x, math.Float64bits(x), got, back)
+				t.Fatalf("%v (%x) printed as %q, copied back is %v", x, math.Float64bits(x), got, back)
 			}
 			n++
 		}

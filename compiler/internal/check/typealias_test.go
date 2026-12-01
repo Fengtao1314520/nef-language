@@ -8,8 +8,9 @@ import (
 	"neflang.org/nf/internal/ast"
 )
 
-// threeFiles 是 twoFiles 那一个的三份版：跨文件的别名要连着三份才试得准
-// （入口引别名、中间那份定义别名并从第三份引一只类型、第三份只定义那一只类型）。
+// threeFiles is the three-file version of twoFiles: a cross-file alias needs three files to test
+// accurately (the entry imports the alias, the middle file defines the alias and imports a type
+// from the third file, and the third file only defines that type).
 func threeFiles(t *testing.T, a, b, c string) []Error {
 	t.Helper()
 	return Run(&Program{
@@ -18,22 +19,23 @@ func threeFiles(t *testing.T, a, b, c string) []Error {
 	})
 }
 
-// TestTypeAliasInTypePositions 覆盖别名"能用的地方"这一半：别名写在哪一处，解出来的
-// 都是右边那一个，参数、返回、字段、尖括号、默认值那几处都算。
+// TestTypeAliasInTypePositions covers the "where it can be used" half of an alias: wherever the
+// alias is written, it resolves to the right-hand side; parameters, returns, fields, type
+// parameters, and default values all count.
 func TestTypeAliasInTypePositions(t *testing.T) {
 	expectOK(t, `type Numbers = list<int>
 method first(xs:Numbers):int { return xs[0] }
 let a:Numbers = [3, 4]
 console.print(first(a))
 `)
-	// 尖括号里套别名，别名再套别名
+	// An alias nested in type parameters, and an alias nesting another alias
 	expectOK(t, `type K = string
 type Scores = dict<K, int>
 type Groups = list<Scores>
 let g:Groups = [{"甲": 1}]
 console.print(length(g), g[0]["甲"])
 `)
-	// 字段类型写别名（struct 与 class 各一处）
+	// Field types written as aliases (one each in struct and class)
 	expectOK(t, `type Count = int
 struct Row {
     n:Count
@@ -46,15 +48,16 @@ let b:Box = new Box()
 b.n = r.n
 console.print(r.n, b.n)
 `)
-	// 参数默认值那一个位置也按同一份类型查
+	// The parameter default value position is also checked against the same type
 	expectOK(t, `type Count = int
 method twice(n:Count = 2):Count { return n + n }
 console.print(twice(3), twice())
 `)
 }
 
-// TestTypeAliasEqualsFullName 覆盖"与写全名一模一样"那一半：造值、取枚举成员、装进盒子再判回来，
-// 写别名与写全名走的是同一条路。
+// TestTypeAliasEqualsFullName covers the "identical to writing the full name" half: building a
+// value, taking an enum member, boxing and then checking back - writing an alias and writing the
+// full name go through the same path.
 func TestTypeAliasEqualsFullName(t *testing.T) {
 	expectOK(t, `struct Row {
     x:int
@@ -69,7 +72,7 @@ let b:Box2 = new Box2()
 b.n = r.x
 console.print(r.x, b.n)
 `)
-	// 枚举成员通过别名取，`switch` 的标签也照样算列全
+	// Enum members taken through an alias; `switch` labels also count as fully listed
 	expectOK(t, `enum D { a, b }
 type Choice = D
 let c:Choice = Choice.b

@@ -1,8 +1,9 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// pack_test.go 钉 `nf pack` 交出来的那份容器。
+// pack_test.go pins the container `nf pack` hands over.
 //
-// 起真子进程：这一条命令写的每一句话都在标准错误上，退出码也是命令行一侧的。
+// Spawns real subprocesses: every sentence this command writes goes to stderr, and the exit
+// code is on the command-line side too.
 package main
 
 import (
@@ -23,7 +24,7 @@ import (
 	"neflang.org/nf/internal/pkgfmt"
 )
 
-// write 在 temp 目录下按斜杠路径造一份文件。
+// write creates a file under the temp directory by slash path.
 func write(t *testing.T, root, rel, text string) string {
 	t.Helper()
 	full := filepath.FromSlash(filepath.Join(root, rel))
@@ -36,7 +37,7 @@ func write(t *testing.T, root, rel, text string) string {
 	return full
 }
 
-// nfRun 跑一条命令，返回它写出来的全部文字与退出码。
+// nfRun runs a command and returns all the text it wrote and the exit code.
 func nfRun(t *testing.T, exe string, args ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command(exe, args...)
@@ -53,7 +54,8 @@ func nfRun(t *testing.T, exe string, args ...string) (string, int) {
 	return buf.String(), code
 }
 
-// 一个包：门面引包内另一份文件，再引一个依赖；依赖自己还带一份包内文件。
+// A package: the facade imports another file in the package, then a dependency; the dependency
+// itself carries another in-package file.
 func TestPackBuildsContainerFromSourceDirs(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()

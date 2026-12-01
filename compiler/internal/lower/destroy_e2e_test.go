@@ -15,7 +15,8 @@ import (
 	"neflang.org/nf/internal/parser"
 )
 
-// prog 把一段源码降到中间码（与 run 那条链同一条路，只是停在中间码这一层）。
+// prog lowers a source snippet to intermediate code (same chain as run, just stops at the IR
+// layer).
 func progOf(t *testing.T, src string) *ir.Prog {
 	t.Helper()
 	toks, err := lexer.Lex(src)
@@ -38,7 +39,8 @@ func progOf(t *testing.T, src string) *ir.Prog {
 	return ip
 }
 
-// findFn 按名字找那一个函数（顶层那一层的函数名是 "nef.top.<文件>"，方法是 "类名.方法名"）。
+// findFn finds that function by name (top-level function names are "nef.top.<file>", methods are
+// "ClassName.MethodName").
 func findFn(p *ir.Prog, name string) *ir.Func {
 	for _, f := range p.Funcs {
 		if f.Name == name {
@@ -48,9 +50,11 @@ func findFn(p *ir.Prog, name string) *ir.Func {
 	return nil
 }
 
-// lastRun 取函数体里**最后**一段连续的"nef.destroy ＋ 抹零"——块尾 close() 发射的那一段。
-// 早退路径（return／throw／exit／break）上各有一份同样形状，叫退出清理代码：发射在跳走之前，
-// 两条路径各执行一次，不会把同一块释放两遍（释放完那个位置就抹成 0，另一条路径看见的是空句柄）。
+// lastRun takes the **last** contiguous run of "nef.destroy + zero-out" in the function body -
+// the segment emitted by the block-tail close().
+// Early-exit paths (return/throw/exit/break) each have one of the same shape, called exit cleanup
+// code: emitted before the jump, each path executes once, and the same block is not released twice
+// (after release, that position is zeroed, and the other path sees an empty handle).
 func lastRun(fn *ir.Func) []string {
 	var cur, last []string
 	for _, in := range fn.Body {
@@ -60,7 +64,7 @@ func lastRun(fn *ir.Func) []string {
 			continue
 		}
 		if mv, ok := in.(*ir.Mov); ok && mv.S == ir.K(0) {
-			continue // 跟着那一笔析构的抹零，不算断开
+			continue // the zero-out following that destroy, does not count as a break
 		}
 		if len(cur) > 0 {
 			last = cur
@@ -73,7 +77,8 @@ func lastRun(fn *ir.Func) []string {
 	return last
 }
 
-// padsBefore 检查每一个"跳走"（@throw／@die／Ret）之前有没有一段退出清理代码。
+// padsBefore checks whether there is a segment of exit cleanup code before every "jump away"
+// (@throw/@die/Ret).
 func padsBefore(t *testing.T, fn *ir.Func) {
 	t.Helper()
 	for i, in := range fn.Body {

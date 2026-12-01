@@ -1,10 +1,13 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// diagnostic_test.go 固定"报错原话 + 行列"翻成编辑器那个位置波浪线的换算。
+// diagnostic_test.go pins the conversion of "error message + line/column" into the editor's
+// squiggle at that position.
 //
-// 两件容易弄错的：nf 的列是 1 起的**字节**列（internal/lexer/lexer.go 的 advance 每吃一个字节
-// 加一），LSP 的 character 是 0 起的 **UTF-16** 单元数，所以一行里只要有过中文或 emoji，
-// 两个数就差好几；另一件是报错指到行尾之外时不能画出一条倒着走的波浪线。
+// Two things easily confused: nf's column is a 1-based **byte** column (advance in
+// internal/lexer/lexer.go adds one for each byte consumed), LSP's character is a 0-based
+// **UTF-16** unit count, so as long as a line has had Chinese or emoji, the two numbers differ by
+// several; the other is that when an error points past the end of a line, a backwards-going
+// squiggle must not be drawn.
 package ls
 
 import (
@@ -19,7 +22,7 @@ func onlyDiag(t *testing.T, path, text string) Diagnostic {
 	got := Diagnostics(path, text)
 	list := got[path]
 	if len(list) != 1 {
-		t.Fatalf("%s 上该只有一条诊断，实际 %d 条：%+v", path, len(list), list)
+		t.Fatalf("%s should have only one diagnostic, actually %d: %+v", path, len(list), list)
 	}
 	return list[0]
 }
@@ -27,47 +30,49 @@ func onlyDiag(t *testing.T, path, text string) Diagnostic {
 func wantRange(t *testing.T, d Diagnostic, line, from, to int) {
 	t.Helper()
 	if d.Range.Start.Line != line || d.Range.Start.Character != from || d.Range.End.Character != to {
-		t.Errorf("波浪线位置不对\n想要：第 %d 行 %d～%d\n得到：第 %d 行 %d～%d",
+		t.Errorf("squiggle position is wrong\nwant: line %d %d~%d\ngot: line %d %d~%d",
 			line, from, to, d.Range.Start.Line, d.Range.Start.Character, d.Range.End.Character)
 	}
 }
 
-// 名字找不到：波浪线盖住那一个名字。
+// Name not found: the squiggle covers that name.
 func TestCheckErrorUnderlinesTheName(t *testing.T) {
 	const text = "method main(): int {\n    let n: int = tru\n    return n\n}\n"
 
 	d := onlyDiag(t, "/p/p1.nf", text)
 	if d.Message != "没有 tru 这个名字" {
-		t.Errorf("报错原话不对：%s", d.Message)
+		t.Errorf("the error message is wrong: %s", d.Message)
 	}
-	// 源码第 2 行第 18 列（1 起）就是 tru 那三个字母。
+	// Source line 2, column 18 (1-based) is exactly the three letters of tru.
 	wantRange(t, d, 1, 17, 20)
 	if d.Severity != 1 {
-		t.Errorf("诊断等级该是 1（错），得到 %d", d.Severity)
+		t.Errorf("the diagnostic severity should be 1 (error), got %d", d.Severity)
 	}
 	if d.Source != "nf" {
-		t.Errorf("来源该写 nf，得到 %q", d.Source)
+		t.Errorf("the source should be nf, got %q", d.Source)
 	}
 }
 
-// 同一行前面有中文与 emoji 时，字节列要换成 UTF-16 列：甲乙丙各算一个位置，😀 算两格。
+// When there is Chinese and emoji earlier on the same line, the byte column must be converted to
+// a UTF-16 column: 甲乙丙 each count as one position, 😀 counts as two cells.
 func TestByteColumnBecomesUTF16Column(t *testing.T) {
 	const text = "method main(): int {\n    let s: string = \"甲乙😀丙\" + tru\n    return 0\n}\n"
 
 	d := onlyDiag(t, "/p/p4.nf", text)
 	if d.Message != "没有 tru 这个名字" {
-		t.Errorf("报错原话不对：%s", d.Message)
+		t.Errorf("the error message is wrong: %s", d.Message)
 	}
 	wantRange(t, d, 1, 30, 33)
 }
 
-// 文本字面量的波浪线要连引号一起盖住：那一个记号在源码里是 "abc" 五个字符。
+// The squiggle for a text literal must cover the quotes too: that token is "abc" five characters
+// in the source.
 func TestStringLiteralUnderlinesQuotes(t *testing.T) {
 	const text = "method main(): int {\n    let n: int = \"abc\"\n    return n\n}\n"
 
 	d := onlyDiag(t, "/p/p6.nf", text)
 	if d.Message != `这里要的是 int，给的是 string；类型之间不自动转换` {
-		t.Errorf("报错原话不对：%s", d.Message)
+		t.Errorf("the error message is wrong: %s", d.Message)
 	}
 	wantRange(t, d, 1, 17, 22)
 }

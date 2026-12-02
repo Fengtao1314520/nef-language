@@ -1,18 +1,25 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// comment_citations_test.go 钉一条规矩：代码注释里不引用规范章节、裁定编号与内部文档路径。
+// comment_citations_test.go pins a rule: code comments must not cite spec sections, ruling
+// numbers, or internal document paths.
 //
-// 注释要说的是这段代码做什么、为什么这么做、什么情况下不成立。规范与决定记录是另一层材料：
-// 它们不在公开仓库里，读者点不到；写进注释既查不出对错，也会在规则改动之后变成假引用。
-// 因此这一条一律拒绝，出现一处就失败，报出文件与行号。
+// Comments should say what this code does, why it does it that way, and when it does not hold.
+// The spec and decision records are a different layer of material: they are not in the public
+// repository, readers cannot click to them; writing them into comments is neither verifiable nor
+// will they become false references after rules change. So this rule rejects them uniformly;
+// one occurrence fails, printing file and line.
 //
-// 扫描范围是这批改过注释的代码文件：compiler/ 的 .go（testdata 除外，那些是编译器的输入样本）、
-// samples/ 与 webtest/ 的 .nf、vscode 的 .ts 与 .mjs、site/tools-site 的 .mjs。
-// 只看注释那一部分：整行注释（行首 //）与代码行之后的那段行尾注释。字符串字面量不参与——
-// 报错原话与测试期望值是接口和断言的一部分，这一条管不着，也不该去动它们。
+// The scan scope is this batch of code files with changed comments: compiler/ .go (excluding
+// testdata, those are compiler input samples), samples/ and webtest/ .nf, vscode .ts and .mjs,
+// site/tools-site .mjs.
+// Only the comment part is looked at: whole-line comments (// at line start) and the trailing
+// comment after a code line. String literals do not participate - error messages and test
+// expectations are part of the interface and assertions, this rule does not reach them, and
+// should not touch them.
 //
-// 术语表里的词（交出、读走、带走、持有者、句柄、借用）不在拒绝之列：它们是这个项目定下的说法，
-// 注释要和其他材料用同一套词。
+// Glossary terms (hand over, read away, take away, owner, handle, borrow) are not in the
+// rejection list: they are the terms this project has settled on, and comments must use the same
+// vocabulary as other material.
 package main
 
 import (
@@ -24,7 +31,8 @@ import (
 	"testing"
 )
 
-// citationPatterns 是注释里拒绝出现的写法：中文与英文两侧都要列，注释是双语的。
+// citationPatterns are the spellings rejected in comments: both Chinese and English sides must
+// be listed, comments are bilingual.
 var citationPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`§`),
 	regexp.MustCompile(`\bSPEC\b`),
@@ -56,8 +64,9 @@ var citationPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`sample program document`),
 }
 
-// commentPart 取一行里属于注释的那一段：整行注释返回全行，代码行返回第一个不在引号里的
-// `//` 之后的内容，没有就返回空串。
+// commentPart takes the part of a line that belongs to a comment: a whole-line comment returns
+// the full line, a code line returns the content after the first `//` not inside quotes, or an
+// empty string if none.
 func commentPart(line string) string {
 	t := strings.TrimSpace(line)
 	if strings.HasPrefix(t, "//") {
@@ -130,7 +139,7 @@ func TestCommentsDoNotCiteSpecOrInternalDocs(t *testing.T) {
 	seen := map[string]bool{}
 	var uniq []string
 	for _, p := range files {
-		// 这一份文件自己写着那些被禁的写法（它就是靠这些写法做检查的），不参与扫描。
+		// This file itself contains the banned spellings (it uses them to perform the check), so it is excluded from the scan.
 		if filepath.Base(p) == "comment_citations_test.go" {
 			continue
 		}

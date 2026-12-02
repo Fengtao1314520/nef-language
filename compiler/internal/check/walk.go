@@ -1,31 +1,13 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// walk.go 只干一件事：把一份文件里写出来的每一次调用按顺序交出去一遍。
-//
-// 要它的原因是起线程那一处：`thread.start(add_up, 101)` 里被起的那一支函数，它那一个参数收下的是
-// 一份交过来的持仓，所以查它那一个函数体之前就得知道
-// 它是被起的那一支。签名在 `collect` 那一趟已经登记全了，函数体排在后面，所以这里在两段中间
-// 插一趟只看调用的走查。
-//
-// 走查覆盖 `internal/ast/clone.go` 列全的那两种节点：语句十二种、表达式十六种。认不出的节点
-// 静悄悄跳过——这一趟只用来登记，漏一处的后果是那一块内存没人归还，不是生成错的机器码，
-// 所以不照泛型复制那样当场炸。
-//
-// en: walk.go does one thing: hand out every call written in a file, in order. It exists for the
-// thread boundary: in `thread.start(add_up, 101)` the function being started receives its argument
-// as a holding position handed over (item 127-3.5 keeps item 123's transfer), so its body must be
-// checked knowing it is a thread entry. Signatures are all registered by the collect pass and the
-// bodies come after, so this scan sits between the two. It covers the twelve statement kinds and
-// sixteen expression kinds that internal/ast/clone.go lists. An unrecognised node is skipped in
-// silence: this pass only registers, and missing one leaves a block nobody returns rather than
-// wrong machine code, so it does not stop on the spot the way the generic copy does.
+// Pre-check AST call visitor used to discover thread entry functions (`thread.start(fn, arg)`)
+// before checking function bodies, so the entry parameter is marked as taking ownership rather
+// than treated as a read-only borrow.
 package check
 
 import "neflang.org/nf/internal/ast"
 
-// walkFileCalls 走一份文件的声明与顶层语句，每碰到一次调用交出去一次。
-//
-// en: walkFileCalls walks a file's declarations and top-level statements, handing out each call.
+// walkFileCalls visits every call expression in a file's declarations and top-level statements.
 func walkFileCalls(f *ast.File, visit func(*ast.Call)) {
 	for _, d := range f.Defs {
 		switch x := d.(type) {
@@ -40,9 +22,7 @@ func walkFileCalls(f *ast.File, visit func(*ast.Call)) {
 	walkStmtCalls(f.Stmts, visit)
 }
 
-// walkFuncCalls 走一支函数的参数默认值与整条语句流。
-//
-// en: walkFuncCalls walks one function's parameter defaults and its whole statement list.
+// walkFuncCalls visits call expressions in parameter defaults and the function body.
 func walkFuncCalls(fn *ast.Func, visit func(*ast.Call)) {
 	for _, p := range fn.Params {
 		walkExprCalls(p.Default, visit)

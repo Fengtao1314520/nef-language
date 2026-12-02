@@ -1,11 +1,11 @@
-// 两种起不来的情形，各钉一句：那个程序根本不存在（语言侧是 10111），
-// 程序存在、但它不是浏览器、永远不写那个端口文件（库侧是 200）。
-// 后一种还会一并验证"失败那一趟不留下还在跑的进程"：
-// 收进程那一步在 start 里面，测完可以用任务管理器或 Get-Process 数一眼进程数。
+// Two startup failures, one check each: the program does not exist (language error 10111),
+// or it exists but is not a browser and never writes the port file (library error 200).
+// The latter also verifies that a failed run leaves no process behind:
+// cleanup happens inside start; after the test, Task Manager or Get-Process can count processes.
 //
-// 跑法（一个参数：当作个人资料目录的路径，用完这一份程序自己删）：
+// Run with one argument: a profile directory that this program deletes when done:
 //
-//	./nf.exe webtest/selftest/error_check.nf /临时/目录
+//	./nf.exe webtest/selftest/error_check.nf /tmp/profile
 
 import wt from "libs/web_test"
 
@@ -21,7 +21,7 @@ method check_int(title:string, got:int, want:int):boolean {
 let bad:int = 0
 let profile:string = args[0]
 
-// 一、那个程序不在
+// 1. the program is missing
 let code_one:int = -1
 try {
     let nowhere:wt.Browser = wt.start("C:/Windows/没有这个程序.exe", profile + "/one", 800, 800)
@@ -35,7 +35,7 @@ if (!ok1) {
     bad = bad + 1
 }
 
-// 二、程序在，但不是浏览器：它不会写那个端口文件，等到 limit 就报 200
+// 2. the program exists but is not a browser: it never writes the port file, so 200 is reported at the limit
 let code_two:int = -1
 try {
     let notabrowser:wt.Browser = wt.start("C:/Windows/System32/cmd.exe", profile + "/two", 800, 800)
@@ -56,4 +56,4 @@ console.print("—— 自测跑完，失败", bad, "处")
 if (bad > 0) {
     exit (1, "起不来那两种情形有 " + number.to_string(bad) + " 处不对")
 }
-console.print("全部通过")
+console.print("all passed")

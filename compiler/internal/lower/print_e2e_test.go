@@ -7,15 +7,15 @@ import (
 	"testing"
 )
 
-// 整只容器与盒子的打印法（`console.print` 与 `number.to_string` 两个出口）。
+// Printing for whole containers and boxes (the two exits `console.print` and `number.to_string`).
 //
-// 三条规则：形状照字面量的写法；命中回环的那个位置打印 `...`；
-// 回环之外另有 32 层的深度上限，两者给出同一个记号。
-// 期望串全部来自实际运行结果，语义改动会先在这里变红。
+// Three rules: shapes follow the literal spelling; a slot hit by a cycle prints `...`;
+// beyond cycles there is also a 32-level depth cap, which gives the same token.
+// Every expectation comes from an actual run, so a semantic change fails here first.
 
-// TestPrintContainers 验证 list、dict、set 的外壳与里面的每一个槽位。
+// TestPrintContainers checks the shell and every slot inside for list, dict, and set.
 //
-// dict 与 set 只放一个键：哈希表的遍历不保证先后顺序，多键的表在这里会漂移。
+// Dicts and sets hold one key each: hash-table iteration has no guaranteed order, so a table with several keys would drift here.
 func TestPrintContainers(t *testing.T) {
 	got, code := run(t, `
 let ps:list<string> = ["甲", "乙"]
@@ -51,8 +51,8 @@ console.print("甲", ps, "乙")
 	}
 }
 
-// TestPrintEscapesTextInsideContainers 验证容器与字段里的文本会转义：
-// 引号与反斜杠各加一个反斜杠，换行写成 \u000a，非 ASCII 原样留在引号里。
+// TestPrintEscapesTextInsideContainers checks escaping of text in containers and fields:
+// quotes and backslashes gain one backslash, newline becomes \u000a, and non-ASCII text stays as-is in quotes.
 func TestPrintEscapesTextInsideContainers(t *testing.T) {
 	got, code := run(t, `
 let q:string = "a\"b"
@@ -67,8 +67,8 @@ console.print([q, sl, nl, "甲"])
 	}
 }
 
-// TestPrintShapes 验证 struct 与 class：`Name { a: 1, b: "甲" }`，没有字段的是 `E { }`，
-// 空句柄打印 `null`，窄字段（boolean／byte／unicode）按自身宽度读取、不把相邻字段的值读进来。
+// TestPrintShapes checks struct and class: `Name { a: 1, b: "a" }`, a type with no fields prints `E { }`,
+// a null handle prints `null`, and narrow fields (boolean/byte/unicode) are read at their own width without pulling in the neighboring field's value.
 func TestPrintShapes(t *testing.T) {
 	got, code := run(t, `
 struct Point {
@@ -111,10 +111,10 @@ Point { x: 1, y: 2 }
 	}
 }
 
-// TestPrintBoxes 验证盒子：拆开打印里面那一个值自身的形状。
+// TestPrintBoxes checks boxes: unboxing and printing the value inside shows that value's own shape.
 //
-// 值类型装箱另起一块（正文在类型字后面），class 与 struct 的句柄本身就是那块——两条路取值的
-// 层次不一样，所以每种都要覆盖一条用例，不然只有一条在实际运行。空句柄装进盒子再打印仍是 `null`。
+// Boxing a value type allocates a separate block (with the payload after the runtime type tag), while a
+// paths, so each needs a case or only one path would actually run. Boxing a null handle still prints `null`.
 func TestPrintBoxes(t *testing.T) {
 	got, code := run(t, `
 struct Point {
@@ -149,13 +149,13 @@ null
 	}
 }
 
-// TestPrintBoxedEnum 验证装在盒子里的 `enum`：打印结果必须与不装箱时完全相同。
+// TestPrintBoxedEnum checks a boxed `enum`: the printed result must be exactly the same as when it is not boxed.
 //
-// 这一条源于一个真实缺陷：`enum` 是值类型、`x as object` 通过检查，但"类型字→形状"那张表
-// 里没有 `enum` 这一行（`fillTagTable` 当时只按 `objKind` 识别 `struct`／`class`），打印机在表里
-// 找不到就落到"识别不出"那个分支——打印出深度上限用的 `...`，程序仍返回退出码 0。
-// 比崩溃更难排查：屏幕上给出的是错误内容。因此这条测试覆盖四个方面：与不装箱对照、单独一个盒子、
-// 装进 list、当 dict 的值，另加一条走 `number.to_string` 的出口（它与 `console.print` 共用同一台打印机）。
+// This came from a real bug: `enum` is a value type and `x as object` passed checking, but the
+// runtime-type-tag → runtime type descriptor table had no row for `enum` (`fillTagTable` then recognized only `struct` and
+// `class` by `objKind`), so the printer fell into the "unrecognized" branch and printed the depth-cap
+// `...` while the program still exited 0. That is harder to diagnose than a crash because the screen
+// a box as a dict value, plus one case through `number.to_string` (which shares the printer with `console.print`).
 func TestPrintBoxedEnum(t *testing.T) {
 	got, code := run(t, `
 enum Color { red, green }
@@ -177,8 +177,8 @@ console.print(number.to_string(Color.green as object))
 	}
 }
 
-// TestPrintSideBySide 验证"并列出现的重复不是环"：同一只容器出现在两个并列位置，两处都应打印完整——
-// 打印机只在嵌套引用这条路上记录对象身份，不根据内容是否重复来判断。
+// TestPrintSideBySide checks that "a duplicate appearing side by side is not a cycle": the same container
+// the nested-reference path, not by repeated content.
 func TestPrintSideBySide(t *testing.T) {
 	got, code := run(t, `
 class Bag {
@@ -198,13 +198,13 @@ console.print(two, two)
 	}
 }
 
-// TestCycleNoLongerBuildable 记录归属规则带来的一个结果：
-// 回环在语言里**已经无法构造**。构造它要的是"同一个块被两个位置各自持有"，
-// 而读一个可变字段交出的是那一个位置里的值：
-// `let r = w.keep` 把 `w.keep` 那一个位置抹空了，绕回来的那条路当场断掉。
-// 这一读一度改成只读借用，那样一来字段里那一块与 `r` 两个位置各持一份，
-// 打印机"回到同一处印 `...`"那一条与 `nef.destroy` 的 dest 标记就有了语言层面的路径可走；
-// 收窄之后这条路仍旧走不到，两处保护继续只作护栏（多层保护的同一种做法）。
+// TestCycleNoLongerBuildable records a consequence of the ownership rule:
+// cycles **can no longer be constructed** in the language. Building one would need "the same block held
+// by two slots", but reading a mutable field hands over the value in that slot:
+// `let r = w.keep` empties the `w.keep` slot, cutting the loop back on the spot.
+// That read once became a read-only borrow, which would have let the field block and `r` each hold a
+// copy, giving the printer's "print `...` on return to the same spot" rule and `nef.destroy`'s dest mark a
+// language-level path to follow. After narrowing, that path is still unreachable, so both protections remain guardrails (another layer of defense).
 func TestCycleNoLongerBuildable(t *testing.T) {
 	const src = `class Bag {
     name:string
@@ -225,7 +225,7 @@ console.print(r.name, w.keep == null)
 	if want := "丙 true\n"; got != want {
 		t.Fatalf("接走那一份之后字段里那个位置该空着：\n got %q\nwant %q", got, want)
 	}
-	// 同一份数据顺着读几次都在：拦住的是"接走"那一次，不是"看一眼"
+	// Reading the same data several times still finds it: what is blocked is the "take it" read, not a look at it.
 	got, code = run(t, `class Bag {
     name:string
     leaves:list<int>
@@ -238,14 +238,14 @@ w.keep.leaves.add(1)
 console.print(w.keep.name, w.keep.leaves, w.keep.name)
 `)
 	if code != 0 || got != "丙 [1] 丙\n" {
-		t.Fatalf("顺着字段读与就地改都该照常：got %q 码 %d", got, code)
+		t.Fatalf("顺着字段读与就地改都该照常: got %q 码 %d", got, code)
 	}
 }
 
-// TestPrintDepthCap 验证深度上限：回环之外再限 32 层，防止合法但极深的数据把输出撑爆。
-//
-// 一层是一个 class 加它的 list，计作两层，所以 41 个节点的链在第 17 个节点触及上限。
-// 两者给出同一个记号 `...`——读的人不需要区分是回环还是超出深度。
+// TestPrintDepthCap checks the depth cap: beyond cycles, 32 more levels are limited so deeply nested
+// but valid data cannot blow up the output.
+// One level is a class plus its list, counted as two, so a chain of 41 nodes hits the cap at node 17.
+// Both give the same token `...` - the reader need not distinguish a cycle from excessive depth.
 func TestPrintDepthCap(t *testing.T) {
 	got, code := run(t, `
 class Node {
@@ -278,8 +278,8 @@ console.print(grow(6))
 	}
 }
 
-// TestToStringMatchesPrint 验证两个出口走同一段代码：打印到屏幕的与转成文本的逐字相同，
-// 容器套容器、容器里装盒子也一样。
+// TestToStringMatchesPrint checks that both exits use the same code: output printed to the screen and
+// text conversion agree byte for byte, including nested containers and boxes inside containers.
 func TestToStringMatchesPrint(t *testing.T) {
 	got, code := run(t, `
 struct Point {
@@ -312,9 +312,9 @@ Point { x: 1, y: 2 }
 	}
 }
 
-// TestPrintNullInside 验证"空句柄嵌在容器里"那个位置：打印 `null`，不让程序崩溃。
+// TestPrintNullInside checks the "null handle nested in a container" slot: it prints `null` without crashing.
 //
-// 一行打印三个值、其中一个是空句柄：那个位置给出 `null` 已足够明确，另外两个照常打印。
+// One line prints three values, one of them a null handle: `null` in that slot is clear enough, and the other two print normally.
 func TestPrintNullInside(t *testing.T) {
 	got, code := run(t, `
 class Bag {
@@ -324,15 +324,15 @@ let some:Bag = new Bag(name: "甲")
 let none:Bag = null
 let box:list<Bag> = [some, none]
 console.print(box)
-// list 字面量算交出：some、none 装进那个位置就交出去了，
-// 所以要试"拿着空句柄访问字段"，得另外声明一个还是空的。
+// A list literal counts as handing over: putting some or none into that slot hands its value over,
+// so to test accessing a field on a null handle we need a separate name initialized to empty.
 let other:Bag = null
 console.print(other.name)
 `)
-	if code == 0 || !strings.Contains(got, "出错了（10092）") {
-		t.Fatalf("空句柄点字段该报 10092 号：got %q 码 %d", got, code)
+	if code == 0 || !strings.Contains(got, "error (10092)") {
+		t.Fatalf("空句柄点字段该报 10092 号: got %q 码 %d", got, code)
 	}
 	if !strings.Contains(got, `[Bag { name: "甲" }, null]`) {
-		t.Fatalf("list里那个位置空句柄该印 null：got %q", got)
+		t.Fatalf("list里那个位置空句柄该印 null: got %q", got)
 	}
 }

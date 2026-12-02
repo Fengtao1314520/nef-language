@@ -1,4 +1,4 @@
-// 同一支函数只走 5 千层：那道检查必须不碰它。把栈底算错一格的症状正是"普通递归也报栈用完"。
+// The same function only recurses 5,000 levels: the guard must not touch it. Off-by-one in the stack base shows up as "ordinary recursion reports stack exhaustion".
 method walk(n:int, seen:int, depth:int):int {
     if (n == 0) {
         return seen + depth;

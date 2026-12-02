@@ -9,13 +9,16 @@ import (
 	"neflang.org/nf/internal/exetest"
 )
 
-// stdlib_more_e2e_test.go 覆盖标准库中除目录相关之外的成员：
-// text.to_float、文本两头补位、dict.get、list 的头尾与清空、hashset 的三条集合运算、
-// 五条数学成员、以及 console.print_error。每条都是实际运行：编译、启动子进程、比对打印出的文本。范围一侧（哪些类型能 union、返回什么）
-// 由 internal/check 的 member_range_test.go 验证，这一份不覆盖。
+// stdlib_more_e2e_test.go covers standard library members other than directory-related ones:
+// text.to_float, text padding on both ends, dict.get, list head/tail and clear, hashset's three set
+// operations, five math members, and console.print_error. Each one is an actual run: compile, start
+// a subprocess, compare the printed text. The range side (which types can union, what they return)
+// is verified by internal/check's member_range_test.go; this file does not cover it.
 
-// TestStrToFloat 覆盖可接受的形式：小数点两侧、指数两侧、符号、前导零，以及有效数字超过 17 位的那种。
-// 大数打印就是二十几位，所以那两个极端值直接打印出来固定（布尔比对结果说明不了位数）。
+// TestStrToFloat: covers acceptable forms: both sides of the decimal point, both sides of the
+// exponent, signs, leading zeros, and the kind with more than 17 significant digits.
+// Large numbers print as twenty-plus digits, so those two extreme values are printed directly to
+// pin them (boolean comparison results cannot indicate digit count).
 func TestStrToFloat(t *testing.T) {
 	got, code := run(t, `
 console.print(text.to_float("1.5"), text.to_float("-0.25"), text.to_float(".5"), text.to_float("5."))
@@ -34,23 +37,26 @@ console.print(text.to_float("0.000000000000000000001"))
 		"1234567890123456800000.0\n" +
 		"0.000000000000000000001\n"
 	if got != want || code != 0 {
-		t.Fatalf("小数读进来不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("decimal reading is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestStrToFloatRefused 覆盖不可识别的形式，一律抛 10012 号，与 text.to_int 同一条规则：
-// 前后含空白、"1e" 这种不完整的指数、多个小数点、空文本、只有符号都被拒绝。
+// TestStrToFloatRefused: covers unrecognizable forms, all throw error 10012, same rule as
+// text.to_int: leading/trailing whitespace, incomplete exponents like "1e", multiple decimal
+// points, empty text, and sign-only are all refused.
 func TestStrToFloatRefused(t *testing.T) {
 	for _, s := range []string{"abc", "1e", " 1.5", "1.5 ", "1..2", "", "-", "1.5x", "1.5e"} {
 		got, code := run(t, `console.print(text.to_float("`+s+`"))`)
-		if code != 1 || !strings.Contains(got, "10012）：文本读不成数字") {
-			t.Fatalf("%q 得到 %q 码 %d，要 10012 那一句", s, got, code)
+		if code != 1 || !strings.Contains(got, "10012): text does not parse as a number") {
+			t.Fatalf("%q got %q code %d, want the 10012 message", s, got, code)
 		}
 	}
 }
 
-// TestStringPad 覆盖两头补位：宽度按码点数计（与 length 同一单位）；已经够长时原样返回一份新文本；
-// 填充比剩余宽度长时只补到齐数；填充是空文本时也返回一份新文本。
+// TestStringPad: covers padding on both ends: width is counted in code points (same unit as
+// length); when already long enough, returns a new copy of the text as-is; when the fill is longer
+// than the remaining width, only pads to the exact count; when the fill is empty text, also returns
+// a new copy.
 func TestStringPad(t *testing.T) {
 	got, code := run(t, `
 console.print("ab".pad_start(5, "-"), "|", "ab".pad_end(4, "0"), "|")
@@ -66,32 +72,34 @@ console.print("".pad_start(3, "z"), "|")
 		"甲乙○○○ | 5\n" +
 		"zzz |\n"
 	if got != want || code != 0 {
-		t.Fatalf("两头补位不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("padding on both ends is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestStringPadKeepsHeap 验证补位结果是当场新建的（扩容过程的中间产物也是）；两万圈不增长，说明无人引用的都已释放。
+// TestStringPadKeepsHeap: verifies that the padding result is newly created on the spot (intermediate
+// products of the expansion process too); 20,000 rounds without growth means everything unreferenced
+// has been released.
 func TestStringPadKeepsHeap(t *testing.T) {
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
     let s:string = ("甲乙" + "丙丁").pad_start(40, "○")
 }
 `); used > 2000 {
-		t.Fatalf("两万圈各补出一段，峰值 %d 字节：那几份翻倍用的文本大概没拆", used)
+		t.Fatalf("20,000 rounds each padding out a segment, peak %d bytes: those doubling texts probably have not been dismantled", used)
 	}
 }
 
-// TestStringPadAboveTopBandThenThrow 走一遍补位那一段翻倍凑长度的路，结果比堆上最大那一档
-// 还大，然后来一句没人接住的抛出。
-//
-// 2026-11-07 之前这一处是把进程让操作系统终止：还回去的那一块比最大那一档大时，档号排到了
-// freeHeads 那一张之外，而紧挨在它后面的静态格子就是处理器链的头，于是抛出照着改过的头去跳。
-// 现在要的是那一句正常打出来、退出码 1。600000 个码点这一种宽度挑的是"刚跨过 512 KiB 那一档"
-// 的最小形状，跑一遍不到一百毫秒，不靠本机内存多大。
-// 块头那个位置记不下的宽度（4 GiB 以上）不放在这一条里：走到那一步要真拿出约 2 GiB，
-// 它在 internal/runtime 那一侧按一次分配钉住（TestAllocAboveHeaderSizeReportsOutOfMemory）。
-//
-// en: TestStringPadAboveTopBandThenThrow walks the doubling that builds the padding run, asks
+// TestStringPadAboveTopBandThenThrow walks the doubling that builds the padding run, asks
+// for a result larger than the heap's biggest band, then throws with nobody catching it. Before
+// 2026-11-07 the operating system ended the process: returning a block above the biggest band
+// advanced the band number past the freeHeads table, whose neighbouring static cell is the head
+// of the handler chain, so the throw jumped to the rewritten head. What is wanted now is that
+// one line printed and exit code 1. A width of 600000 code points is the smallest shape that
+// crosses the 512 KiB band, it runs in well under a second, and it does not depend on how much
+// memory the machine has. Widths above what the block header can record (over 4 GiB) are not
+// here: reaching them means really putting up about 2 GiB, so that one is pinned by a single
+// allocation on the internal/runtime side (TestAllocAboveHeaderSizeReportsOutOfMemory).
+// TestStringPadAboveTopBandThenThrow walks the doubling that builds the padding run, asks
 // for a result larger than the heap's biggest band, then throws with nobody catching it. Before
 // 2026-11-07 the operating system ended the process: returning a block above the biggest band
 // advanced the band number past the freeHeads table, whose neighbouring static cell is the head
@@ -108,13 +116,13 @@ let t:string = s.pad_start(600000, "0")
 console.print(length(t))
 throw (7, "补位之后抛出")
 `)
-	if code != 1 || !strings.Contains(got, "600000\n") || !strings.Contains(got, "出错了（7）：补位之后抛出") {
-		t.Fatalf("比最大那一档还大的补位之后抛出该正常打那一句：got %q 码 %d", got, code)
+	if code != 1 || !strings.Contains(got, "600000\n") || !strings.Contains(got, "error (7): 补位之后抛出") {
+		t.Fatalf("比最大那一档还大的补位之后抛出该正常打那一句: got %q 码 %d", got, code)
 	}
 }
 
-// TestDictGet 键存在时与 d[键] 是同一种读法（读走）；键不存在时返回传入的默认值。
-// 默认值是交出去的：没命中键的那一份归调用方，命中键时没用上的那一份当场析构。
+// TestDictGet reads the same way as `d[key]` when the key exists (a read-away); when the key is absent it returns the supplied default.
+// The default is handed in: on a miss it belongs to the caller, and on a hit the unused default is destroyed on the spot.
 func TestDictGet(t *testing.T) {
 	got, code := run(t, `
 let d:dict<string, int> = {}
@@ -135,8 +143,8 @@ console.print(length(w))
 	}
 }
 
-// TestDictGetWithListValue 值类型是容器时同样适用：命中读回来的是表里那一只，没命中是默认那一只，
-// 两种都是借来看一眼，字典与默认值都不动。
+// TestDictGetWithListValue confirms the same rule for container values: a hit reads back the value in the
+// table and a miss reads back the default; both are borrowed for a look, leaving the dict and default unchanged.
 func TestDictGetWithListValue(t *testing.T) {
 	got, code := run(t, `
 let d:dict<string, list<int>> = {}
@@ -149,8 +157,8 @@ console.print(length(d.get("无", [4])), d.get("无", [4])[0])
 	if got != want || code != 0 {
 		t.Fatalf("dict.get 取值那一头不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
-	// 一个 list 由容器对象 40 字节加数据块 40 字节构成：每轮漏掉无人接住的默认值，峰值就是 1.6 MB。
-	// 度量的是峰值；析构之后可以复用，所以这一条核对"没有涨上去"。
+	// A list is a 40-byte container object plus a 40-byte data block; leaking the uncaught default each round grows the peak by 1.6 MB.
+	// The measurement is of peak usage: blocks can be reused after destruction, so this checks that the peak does not rise.
 	if used := heapAt(t, `
 let d:dict<string, list<int>> = {}
 d.set("有", [1, 2])
@@ -162,7 +170,7 @@ for (i:int from 0 until 20000) {
 	}
 }
 
-// TestListFirstLastClear 覆盖 first／last 与 clear。空容器取 first／last 走下标边界检查（10031）。
+// TestListFirstLastClear covers first/last and clear. first/last on an empty container goes through the index bounds check (10031).
 func TestListFirstLastClear(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [3, 5, 9]
@@ -184,13 +192,13 @@ console.print(length(ys))
 let xs:list<int> = []
 console.print(xs.`+which+`())
 `)
-		if code != 1 || !strings.Contains(got, "10031）：下标越界") {
+		if code != 1 || !strings.Contains(got, "10031): index out of bounds") {
 			t.Fatalf("空表取 %s 得到 %q 码 %d，要 10031 那一句", which, got, code)
 		}
 	}
 }
 
-// TestListClearBumpsVersion 清空是就地修改：正在遍历这个容器的循环，下一轮抛 10033 号。
+// TestListClearBumpsVersion makes clearing an in-place change: a loop walking the container raises 10033 on its next round.
 func TestListClearBumpsVersion(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [1, 2, 3]
@@ -198,13 +206,13 @@ for (v:int in xs) {
     xs.clear()
 }
 `)
-	if code != 1 || !strings.Contains(got, "10033）：遍历途中改了容器") {
+	if code != 1 || !strings.Contains(got, "10033): collection modified during iteration") {
 		t.Fatalf("遍历途中清空得到 %q 码 %d，要 10033 那一句", got, code)
 	}
 }
 
-// TestListClearFreesStrings 验证 clear 析构每个位置里的文本、没有残留：两万圈各放入一份当场创建的文本再清空，
-// 峰值与"一个容器＋一份文本"同一档；每轮漏析构一个位置就会涨到几兆。
+// TestListClearFreesStrings checks that clear destroys the text in every slot with no residue: 20,000 rounds each add freshly
+// created text and clear it; the peak stays in the same band as "one container plus one text". Missing one destruction per round grows it by megabytes.
 func TestListClearFreesStrings(t *testing.T) {
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
@@ -217,7 +225,8 @@ for (i:int from 0 until 20000) {
 	}
 }
 
-// TestHashSetOps 三条集合运算各返回一个新的 set，两侧都不改动；顺序不保证，所以只核对长度与成员是否存在。
+// TestHashSetOps checks that each of the three set operations returns a new set without changing either input; order is
+// not guaranteed, so only lengths and membership are compared.
 func TestHashSetOps(t *testing.T) {
 	got, code := run(t, `
 let a:hashset<int> = {1, 2, 3}
@@ -248,8 +257,8 @@ console.print(length(a.union(a)))
 	}
 }
 
-// TestHashSetTextElements 覆盖文本元素：新 set 里每个位置都是独立拷贝，两侧析构后那个元素仍可查。
-// 两万圈自己并自己峰值不增长，才能说明"拷进新 set 的那一份"与"旧 set 里那个位置"都没有漏。
+// TestHashSetTextElements covers text elements: every slot in the new set is an independent copy, and the element is still
+// present after both sides are destroyed. 20,000 rounds of uniting a set with itself must not grow the peak, proving neither the copied element nor the old slot leaks.
 func TestHashSetTextElements(t *testing.T) {
 	got, code := run(t, `
 let s:hashset<string> = {}
@@ -272,9 +281,9 @@ for (i:int from 0 until 20000) {
 	}
 }
 
-// TestMathExtras 覆盖五条数学成员：特殊值不抛出、π 是固定值、正弦余弦落在已知点位、平方和为 1。
-// ln 的末位与最高精度值相差几个 ulp（x87 用 log₂ 再乘 ln(2) 计算，两步各有一次舍入），
-// 所以这里按区间核对，不断言最后两位。
+// TestMathExtras covers five math members: special values do not raise, pi is fixed, sine and cosine hit known points, and the squares sum to 1.
+// The last digit of ln is a few ulps off the most precise value (x87 computes log2 then multiplies by ln(2), rounding twice),
+// so this check uses a range and does not assert the final two digits.
 func TestMathExtras(t *testing.T) {
 	got, code := run(t, `
 console.print(math.sine(0.0), math.cosine(0.0), math.natural_log(1.0))
@@ -302,8 +311,8 @@ console.print(s * s + cc * cc > 0.9999999, s * s + cc * cc < 1.0000001)
 	}
 }
 
-// TestMathRandomFloat 验证返回的数落在 [0,1) 内，且两万圈里至少出现过两个不同的数。
-// out 统计越界次数；same 在遇到第二个不同的数时清成 0（初始按"全都相同"记）。
+// TestMathRandomFloat checks that returned values lie in [0,1) and that at least two distinct values appear across 20,000 rounds.
+// out counts out-of-range values; same is reset to 0 on the second distinct value (starting from the "all equal" assumption).
 func TestMathRandomFloat(t *testing.T) {
 	got, code := run(t, `
 let out:int = 0
@@ -324,12 +333,12 @@ for (i:int from 0 until 2000) {
 console.print(out, same)
 `)
 	if got != "0 0\n" || code != 0 {
-		t.Fatalf("随机小数不对：got %q 码 %d，要 \"0 0\\n\"（没有越界、且见过不同的数）", got, code)
+		t.Fatalf("随机小数不对: got %q 码 %d，要 \"0 0\\n\"（没有越界、且见过不同的数）", got, code)
 	}
 }
 
-// TestPrintError 验证 console.print_error 写入标准错误流、console.print 仍写标准输出流：重定向标准输出时，
-// 错误输出不会混进文件。两个流分别核对，小数、容器等值也走这同一条打印路径。
+// TestPrintError checks that console.print_error writes to standard error and console.print still writes to standard output: when
+// stdout is redirected, error output does not mix into the file. Both streams are checked separately, and fractions and containers use the same printing path.
 func TestPrintError(t *testing.T) {
 	r := exetest.Run(t, build(t, `
 console.print_error("这句走标准错误")

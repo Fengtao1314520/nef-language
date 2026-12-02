@@ -1,4 +1,4 @@
-// 跨文件共用一份可变的清单（§11.6）
+// A mutable list shared across files
 export shared bag:list<string> = []
 
 export method size():int {

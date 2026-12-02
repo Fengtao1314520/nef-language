@@ -9,14 +9,17 @@ import (
 	"neflang.org/nf/internal/exetest"
 )
 
-// 规则：打印空句柄时，五种引用类型给出同一个输出。
+// Rule: when printing an empty handle, the five reference types give the same output.
 //
-// 语言行为早已定为"打印空句柄不导致程序崩溃：该位置输出 `null`"，实现曾漏了两处：
-// `console.print` 在交给 `@put_str` 前先拒绝空值（抛 10092），而 `list`／`dict`／`hashset`
-// 三种在打印机里直接进"数位置、读长度"那段——产物按 0 加偏移后被操作系统终止（退出码 139）。
-// 下面每一段都实际运行过，输出按实测结果填写。
+// The language behavior was long established as "printing an empty handle does not crash the
+// program: that position outputs `null`"; the implementation once missed two places:
+// `console.print` refused empty values before handing to `@put_str` (throwing 10092), while the
+// three kinds `list`/`dict`/`hashset` went directly into the "count positions, read length" segment
+// in the printer - the product was terminated by the OS after adding offset to 0 (exit code 139).
+// Each segment below has been actually run; output is filled in according to measured results.
 
-// TestPrintEmptyHandleEveryKind 五种类型各一处，都印 `null`，程序正常走完。
+// TestPrintEmptyHandleEveryKind: one place for each of the five types, all print `null`, the
+// program completes normally.
 func TestPrintEmptyHandleEveryKind(t *testing.T) {
 	got, code := run(t, `class Bag {
     v:int
@@ -38,12 +41,14 @@ console.print(h, length(hs[0]))
 `)
 	want := "null [1, 2]\nnull 1 true\nnull Bag { v: 3 }\nnull {\"甲\": 4}\nnull 2\n"
 	if got != want || code != 0 {
-		t.Fatalf("印空句柄的形状：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("the shape of printing an empty handle:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestPrintEmptyHandleInsideContainer 空句柄存在容器里也打印 `null`：整个容器仍完整输出。
-// 那个位置是明写成空的（`xs[0] = null`）——读一个位置不把它清空。
+// TestPrintEmptyHandleInsideContainer: an empty handle stored in a container also prints `null`:
+// the whole container is still output completely.
+// That position is explicitly written as empty (`xs[0] = null`) - reading a position does not
+// empty it.
 func TestPrintEmptyHandleInsideContainer(t *testing.T) {
 	got, code := run(t, `let xs:list<list<int>> = [[1], [2]]
 xs[0] = null
@@ -54,36 +59,38 @@ console.print(m)
 `)
 	want := "[null, [2]]\n{\"甲\": [1], \"乙\": null}\n"
 	if got != want || code != 0 {
-		t.Fatalf("容器里那一格空了：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("that cell in the container is empty:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestPrintIsNotAPoint 验证打印不等于访问成员：空句柄能打印出 `null`，访问它的成员照旧抛 10092。
-// 这一条确认该规则没有取消判空检查——`length`、成员方法、拼接一侧都仍有各自的检查。
+// TestPrintIsNotAPoint: verifies that printing is not the same as accessing a member: an empty
+// handle can print `null`, but accessing its members still throws 10092 as before.
+// This confirms that the rule did not cancel the null check - `length`, member methods, and the
+// concatenation side all still have their own checks.
 func TestPrintIsNotAPoint(t *testing.T) {
 	for _, one := range []struct {
 		name string
 		src  string
 		want string
 	}{
-		{"数长度", "let s:string = null\nconsole.print(length(s))\n",
-			"出错了（10092）：对着空句柄取成员或调用方法（在 t.nf 2:15）\n"},
-		{"点成员", "let s:string = null\nconsole.print(s.trim())\n",
-			"出错了（10092）：对着空句柄取成员或调用方法（在 t.nf 2:17）\n"},
-		{"拼进去", "let s:string = null\nconsole.print(\"甲\" + s)\n",
-			"出错了（10092）：对着空句柄取成员或调用方法（在 t.nf 2:21）\n"},
-		{"当路径", "let s:string = null\nconsole.print(path.file_name(s))\n",
-			"出错了（10092）：对着空句柄取成员或调用方法（在 t.nf 2:20）\n"},
+		{"count length", "let s:string = null\nconsole.print(length(s))\n",
+			"error (10092): null reference dereference (at t.nf:2:15)\n"},
+		{"dot member", "let s:string = null\nconsole.print(s.trim())\n",
+			"error (10092): null reference dereference (at t.nf:2:17)\n"},
+		{"concatenate in", "let s:string = null\nconsole.print(\"甲\" + s)\n",
+			"error (10092): null reference dereference (at t.nf:2:21)\n"},
+		{"as a path", "let s:string = null\nconsole.print(path.file_name(s))\n",
+			"error (10092): null reference dereference (at t.nf:2:20)\n"},
 	} {
 		got, code := run(t, one.src)
 		if got != one.want || code != 1 {
-			t.Fatalf("%s：这一处仍该挡在 10092，got %q 码 %d", one.name, got, code)
+			t.Fatalf("%s: this place should still be blocked at 10092, got %q code %d", one.name, got, code)
 		}
 	}
 }
 
-// TestPrintEmptyHandleSameOnBothPaths 直跑与产物两条路径结果一致。
-// 被修复的正是产物路径：容器那三种在 v0.2.0 上是退出码 139，直跑同样 139。
+// TestPrintEmptyHandleSameOnBothPaths checks that direct execution and the built executable agree.
+// The fix was on the executable path: the three container kinds exited with code 139 in v0.2.0, and direct execution did the same.
 func TestPrintEmptyHandleSameOnBothPaths(t *testing.T) {
 	const src = `let xs:list<string> = ["甲"]
 xs[0] = null
@@ -91,16 +98,16 @@ console.print(xs[0], "甲")
 `
 	got, code := run(t, src)
 	if got != "null 甲\n" || code != 0 {
-		t.Fatalf("直跑那一条的形状不对：got %q 码 %d", got, code)
+		t.Fatalf("直跑那一条的形状不对: got %q 码 %d", got, code)
 	}
 	r := exetest.Run(t, build(t, src), "t.exe")
 	if r.Stdout != "null 甲\n" || r.Code != 0 {
-		t.Fatalf("产物与直跑不一样：got %q 码 %d", r.Stdout, r.Code)
+		t.Fatalf("产物与直跑不一样: got %q 码 %d", r.Stdout, r.Code)
 	}
 }
 
-// TestPrintEmptyHandleKeepsHeap 验证每轮打印一次空句柄不多要内存：换出的那段文本每句都释放。
-// 圈数取 200 与 5000 之差；`console.print` 现造的那一整段由释放窗口那一层归还。
+// TestPrintEmptyHandleKeepsHeap checks that printing an empty handle once per round needs no extra
+// memory: the replaced text is released in every statement. Rounds are 200 versus 5,000; the freshly created text of `console.print` is returned by the release window layer.
 func TestPrintEmptyHandleKeepsHeap(t *testing.T) {
 	const tmpl = `let total:int = 0
 for (i:int from 0 until @N@) {
@@ -113,7 +120,7 @@ console.print(total)
 `
 	got, code := run(t, strings.ReplaceAll(tmpl, "@N@", "3"))
 	if got != "null\nnull\nnull\n3\n" || code != 0 {
-		t.Fatalf("先核对输出：got %q 码 %d", got, code)
+		t.Fatalf("先核对输出: got %q 码 %d", got, code)
 	}
 	if per := heapSlope(t, tmpl); per > 2 {
 		t.Fatalf("每圈还留 %g 字节", per)

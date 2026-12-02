@@ -1,7 +1,7 @@
-// make-icon.mjs 把站点那一份品牌图形渲染成 VS Code 需要的 PNG 图标。
+// make-icon.mjs renders the site's brand graphic into the PNG icon VS Code needs.
 //
-// 图形的唯一出处是 `site/public/favicon.svg`：这份脚本不另画图形，也不留第二份源文件；
-// 改那份 SVG 后重跑这条命令即自动同步（npm run package 会自己带上它）。
+// The graphic has one source, `site/public/favicon.svg`: this script draws nothing new and keeps no
+// second source file; editing that SVG and rerunning the command syncs it (npm run package does this itself).
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +17,7 @@ const repoRoot = resolve(extRoot, '..')
 const source = join(repoRoot, 'site', 'public', 'favicon.svg')
 const out = join(extRoot, 'images', 'icon.png')
 
-// VS Code 的最低要求是 128×128，取 256 对应侧栏与扩展页的最大显示档位。
+// VS Code requires at least 128×128; 256 covers the largest display size in the sidebar and extension page.
 const svg = readFileSync(source, 'utf8')
 const png = new Resvg(svg, { fitTo: { mode: 'width', value: 256 } }).render().asPng()
 
@@ -28,7 +28,7 @@ if (png.length === 0) {
 mkdirSync(dirname(out), { recursive: true })
 writeFileSync(out, png)
 
-// SVG 的 viewBox 是 64 见方，渲染成 256 正好 4 倍；输出边长确为 256 才算正确。
+// The SVG viewBox is 64 square, so 256 is exactly four times that; the output must really be 256 per side.
 const width = png.readUInt32BE(16)
 const height = png.readUInt32BE(20)
 if (width !== 256 || height !== 256) {

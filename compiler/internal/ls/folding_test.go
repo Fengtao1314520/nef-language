@@ -1,9 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// folding_test.go 钉折叠那一条：代码块的折叠与大纲同一份范围、连着的行注释与跨行的块注释
-// 各成一段、开头那一串 import 合成一段，以及 initialize 有没有把这一条本事报给编辑器。
-//
-// en: folding_test.go pins folding: code ranges come from the same outline, consecutive line
+// folding_test.go pins folding: code ranges come from the same outline, consecutive line
 // comments and a multi-line block comment each become one region, the leading imports collapse
 // into one, and initialize advertises the capability.
 package ls
@@ -17,17 +14,17 @@ func TestFoldingCoversBlocksCommentsAndImports(t *testing.T) {
 	const text = `import { helper } from "./util.nf"
 import { more } from "./more.nf"
 
-// 这一行是要折的
-// 连着第二行
+// This line folds.
+// This is the second line.
 class Note {
     method shout():string {
         return this.body
     }
 }
 
-/* 块注释
-   第二行还在里面 */
-let body:string = "甲"
+/* block comment
+   still inside on line two */
+let body:string = "a"
 `
 	ranges := FoldingRanges("p.nf", text)
 	var kinds = map[string]int{}
@@ -35,10 +32,10 @@ let body:string = "甲"
 		kinds[r.Kind]++
 	}
 	if kinds[foldImports] != 1 {
-		t.Errorf("两行 import 该合成一段折叠，得到 %+v", ranges)
+		t.Errorf("two lines of import should collapse into one folding region, got %+v", ranges)
 	}
 	if kinds[foldComment] < 2 {
-		t.Errorf("连着的行注释与跨行的块注释各该有一段折叠，得到 %+v", ranges)
+		t.Errorf("consecutive line comments and a multi-line block comment should each have a folding region, got %+v", ranges)
 	}
 	var found bool
 	for _, r := range ranges {
@@ -47,13 +44,13 @@ let body:string = "甲"
 		}
 	}
 	if !found {
-		t.Errorf("class 那一身没有一段折叠：%+v", ranges)
+		t.Errorf("the class body has no folding region: %+v", ranges)
 	}
-	// 里面的方法也得有自己的折叠，比外层短一截。
+	// The method inside must also have its own folding, shorter than the outer one.
 	for _, r := range ranges {
 		if r.Kind == "" && r.StartLine == 6 {
 			if r.EndLine <= r.StartLine || r.EndLine > 8 {
-				t.Errorf("方法的折叠范围不对：%+v", r)
+				t.Errorf("the method's folding range is wrong: %+v", r)
 			}
 			break
 		}
@@ -64,7 +61,7 @@ func TestFoldingSkipsSingleLineThings(t *testing.T) {
 	const text = "method twice(n:int):int {\n    return n * 2\n}\nlet a:int = 1\n"
 	for _, r := range FoldingRanges("p.nf", text) {
 		if r.EndLine <= r.StartLine {
-			t.Fatalf("一行长的东西不该有折叠：%+v", r)
+			t.Fatalf("a single-line thing should not have a folding: %+v", r)
 		}
 	}
 }

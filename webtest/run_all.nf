@@ -1,30 +1,30 @@
-// webtest/run_all.nf —— 一批用例跑完，汇总一份总报告。这一层本身也是用这门语言写的：
-// 扫目录用 file.list_names，起进程用 process.start／wait，读每份报告用 file.read ＋ json.parse，
-// 没有为这一层新添的语言能力。
+// webtest/run_all.nf -- run a batch of case files and merge their reports. This layer is also written in Nef:
+// directory scanning uses file.list_names, process starts use process.start/wait, and each report is read with file.read + json.parse;
+// no new language capability was added for this layer.
 //
-// 跑法（在仓库根；cases 目录要给绝对路径，那份 fixtures 网址要用到它）：
+// Run it from the repository root; the cases directory must be absolute because the fixtures URL needs it:
 //
-//	./nf.exe webtest/run_all.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" <仓库目录>/webtest/cases <一处空的输出目录>
+//	./nf.exe webtest/run_all.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" <repo>/webtest/cases <empty-output-dir>
 //
-// 第四个参数是 nf.exe 自己的路径（默认就叫 `nf.exe`，也就是用当前目录下那一份），
-// 第五个是只跑哪几份的文件名（不带 .nf，逗号分隔，如 login,list_page）。
-// cases 目录尾巴上不要带分隔符：fixtures 目录是拿它的上一截拼出来的。
+// The fourth argument is nf.exe's own path (default `nf.exe` in the current directory);
+// the fifth selects case files by name without .nf, comma-separated, such as login,list_page.
+// Do not put a trailing separator on the cases directory: the fixtures directory is built from its parent.
 //
-// 产出文件：
-//   输出目录/<文件名>/report.jsonl 与 report.txt 与那几张图   每份用例自己那一套，由 test_run 写
-//   输出目录/all.jsonl                                        一条用例一行，多带一个 "file" 字段，最后一行是总结
-//   输出目录/all.txt                                          同一份内容，给人看的摆法
-// 每份用例分到独立的 profile（输出目录/profiles/<文件名>），避免两个用例进程争用同一个浏览器目录。
+// Output files:
+//   <out>/<name>/report.jsonl, report.txt and screenshots   one set per case, written by test_run
+//   <out>/all.jsonl                                      one line per case plus a final summary
+//   <out>/all.txt                                        the same content, laid out for people
+// Each case gets its own profile (<out>/profiles/<name>) so two processes do not contend for one browser directory.
 //
-// 退出码：0 全过；1 有用例失败；2 无法完成（cases 目录不在、或某一份没有成功执行）。
+// Exit code: 0 all pass; 1 a case failed; 2 the run could not complete (missing cases directory or a failed case process).
 
 let browser:string = args[0]
 let cases_dir:string = args[1]
 let out_root:string = args[2]
 let nf_path:string = "nf.exe"
 let want:string = ""
-// path.directory_name 按定义不带尾部分隔符（见 stdlib 的 path 文档），
-// 所以拼下一截时要自己补一个斜杠，否则 webtest/cases 会拼成 webtestfixtures。
+// path.directory_name has no trailing separator by definition, so a slash is added explicitly below;
+// otherwise webtest/cases + fixtures would become webtestfixtures.
 let fixdir:string = path.directory_name(cases_dir) + "/fixtures"
 
 let total:int = 0
@@ -68,9 +68,9 @@ method text_of(slot:Json):string {
     return got
 }
 
-// 一份用例跑完，把它那个位置 report.jsonl 读回来：数进总的账，行拼上文件名写进 all.jsonl。
-// 拼那一行的时候不重新生成 JSON——只在开头插一个 "file" 字段，后面原样带着，
-// 避免二次转义改动原文里的路径与中文。
+// After a case finishes, read its report.jsonl back: add to the totals and append each line with the file name to all.jsonl.
+// The appended line is not regenerated as JSON: a `file` field is inserted at the front and the rest is copied verbatim,
+// avoiding a second escaping pass that would change paths and text in the original.
 method collect(target_dir:string, stem_name:string) {
     let report:string = target_dir + "/report.jsonl"
     if (!file.exists(report)) {
@@ -115,9 +115,9 @@ method collect(target_dir:string, stem_name:string) {
 if (!file.exists(cases_dir)) {
     exit (2, "那个目录不在：" + cases_dir)
 }
-// fixtures 目录是拿 cases 目录的上一截拼出来的，而用例脚本要把它写成 file:/// 那种网址，
-// 那一种网址不接受相对路径（实测：给 webtest/cases 这种写法，页面标题读回来是
-// `file:///webtest/fixtures/list.html`，浏览器打开的不是那一页）。所以在这里要求绝对路径。
+// The fixtures directory is built from the cases directory's parent, and case scripts need it as a file:/// URL;
+// that URL form does not accept relative paths (verified: with webtest/cases the title came from
+// `file:///webtest/fixtures/list.html`, not the intended page), so an absolute path is required here.
 if (!path.is_absolute(cases_dir)) {
     exit (2, "cases 目录要给绝对路径（浏览器那头的 file:/// 网址要用到它）：" + cases_dir)
 }

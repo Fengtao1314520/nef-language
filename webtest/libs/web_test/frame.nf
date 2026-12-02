@@ -1,18 +1,17 @@
-// WebSocket 帧的编码与解码（RFC 6455 第 5 节）。
+// Encoding and decoding of WebSocket frames(RFC 6455 section 5).
 //
-// 这一份只负责一帧的形状，不负责 CDP 消息的内容，也不负责它属于哪一条命令。
-// 分成两个文件的原因是出错表现不同：帧拼错了，在真浏览器上表现为
-// "这一条连接不能用了"（10105），离协议文本越远越难定位。
+// This file only handles the shape of one frame, not the content of a CDP message or which command it belongs to.
+// The file is split because failure modes differ:a frame is malformed, it appears in a real browser as
+// "this connection is no longer usable"(10105), The farther from the protocol text, the harder it is to locate a fault.
 //
-// 两条写法约束（实测）：
-// ① 写在开括号里面的内容可以换行，`[` 与 `,` 后面换行都收。
-// ② take_wire 收进来的那块缓冲走的是只读借用：只读不交出，调用方那块缓冲仍在它自己
-//    手上。所以没凑成一帧时返回的也是抄的一份（不是原块）：代价是一次拷贝，
-//    换来的是这块缓冲只有一个持有者，不会同一块在两处析构。
+// Two writing constraints, verified in practice:
+// 1. Content inside opening brackets may span lines; a newline after `[` or `,` is accepted.
+// 2. the buffer passed to take_wire is a read-only borrow:read but not taken, the caller's buffer stays in its own
+//    hands.so an incomplete frame also returns a copy(not the original block):the cost is one copy,
+//    in exchange the buffer has one owner and is never destroyed in two places.
 
-// 一次拆帧的结果。ready 为假表示这一块还凑不成一帧，此时 payload 为空，
-// rest 返回已收到部分的拷贝。
-// en: The result of splitting one frame off the front of a block: a false ready means the block is not a whole frame yet, and then payload is empty while rest is a copy of what was received.
+// The result of decoding one frame.a false ready means this block is not yet a full frame, payload is then empty,
+// The result of splitting one frame off the front of a block: a false ready means the block is not a whole frame yet, and then payload is empty while rest is a copy of what was received.
 export class Wire {
     ready:boolean
     fin:boolean
@@ -21,18 +20,16 @@ export class Wire {
     rest:Bytes
 }
 
-// 把一段文本编码成一帧送出去：FIN 加上 text 操作码（1），长度按三档编码（小于 126 占一个
-// 字节、小于 65536 跟两个字节、更大跟八个字节，都是大端序），再跟上四个字节长的掩码密钥
-// 与掩码后的正文。客户端发出的帧一律要带掩码。
-// key 必须正好四个字节：比对结果要写成固定值，就得自带一串固定的密钥。
-// en: Packs one text frame: FIN plus opcode 1, the length in its three widths (one byte below 126, two below 65536, eight beyond that, all big-endian), then the four-byte masking key and the masked body. Everything a client sends is masked, and the key has to be exactly four bytes because the comparison values are written out as fixed text.
+// Encode one text as a frame to send:FIN plus the text opcode(1), length is encoded in three bands(under 126 uses one
+// byte, under 65536 uses two, larger uses eight, all big-endian), followed by a four-byte masking key
+// and the masked payload.frames sent by a client must always be masked.
+// Packs one text frame: FIN plus opcode 1, the length in its three widths (one byte below 126, two below 65536, eight beyond that, all big-endian), then the four-byte masking key and the masked body. Everything a client sends is masked, and the key has to be exactly four bytes because the comparison values are written out as fixed text.
 export method encode_text(payload:Bytes, key:Bytes):Bytes {
     return encode_frame(1, payload, key)
 }
 
-// 同上，只是操作码由参数给出：pong 需要 10。
-// 这一条只编码 FIN 置位的一帧——我们发出的命令都装得下整条消息，不分段。
-// en: The same packing with the opcode given from outside, which is what pong needs (10). Only frames with FIN set are packed here: every command we send fits one message, so nothing is continued.
+// Same as above, with the opcode supplied by a parameter:pong needs 10.
+// The same packing with the opcode given from outside, which is what pong needs (10). Only frames with FIN set are packed here: every command we send fits one message, so nothing is continued.
 export method encode_frame(opcode:int, payload:Bytes, key:Bytes):Bytes {
     if (length(key) != 4) {
         throw (203, "掩码密钥要四个字节")
@@ -72,11 +69,10 @@ export method encode_frame(opcode:int, payload:Bytes, key:Bytes):Bytes {
     return out
 }
 
-// 从整块字节的头部拆出第一帧。进来的这块由这一条函数处置（调用者交出的那个名字作废），
-// 返回的 Wire.rest 是剩下未用的部分：拆成一帧时是切掉头与正文后的那一段，
-// 没拆成时是整块抄的一份。
-// 浏览器发来的帧不带掩码；带掩码也识别，把四个掩码字节读掉即可。
-// en: Splits the first frame off a block. The block handed in is this function's to dispose of (the caller's name is spent on the way in), and Wire.rest is what is left over: a fresh copy when a frame came off, a copy of what was received when it did not.
+// Take the first frame from the head of a byte block.the function consumes the input block(the caller's name is then void),
+// Wire.rest is the unused remainder:after a successful decode, what is left after the header and payload,
+// when incomplete, it is a copy of the whole block.
+// Splits the first frame off a block. The block handed in is this function's to dispose of (the caller's name is spent on the way in), and Wire.rest is what is left over: a fresh copy when a frame came off, a copy of what was received when it did not.
 export method take_wire(buf:Bytes):Wire {
     let out:Wire = new Wire()
     out.ready = false

@@ -2,17 +2,22 @@
 
 package check
 
-// params_site_test.go 校验站上 `site/stdlib/` 那十四页表格里"写法"那一列与 params.go 这张表一致：
-// 参数名一律照 `params.go` 的 stdParamNames，站上不另写一套中文占位。
+// params_site_test.go verifies that the "spelling" column in the fourteen pages under
+// `site/stdlib/` matches the table in params.go: parameter names always follow stdParamNames in
+// `params.go`, and the site does not write a separate set of Chinese placeholders.
 //
-// 这条测试覆盖的是：`params.go` 是签名的唯一出处，屏幕上（补全与悬停）那一行由它拼出来，
-// 网页上那一行如果各写各的，照着网页写的人就会与编辑器对不上。
-// 站上原先有 149 处中文占位（`json.parse(文本)`、`bytes.allocate(容量)`、
-// `console.print(值, 值, …)`），全部照这张表替换过，这条测试固定替换后的结果。
+// This test covers: `params.go` is the single source of signatures; the line on screen (completion
+// and hover) is assembled from it, and if the web page line is written differently, someone
+// following the web page will not match the editor.
+// The site originally had 149 Chinese placeholders (`json.parse(text)`, `bytes.allocate(capacity)`,
+// `console.print(value, value, …)`), all replaced according to this table; this test pins the
+// post-replacement result.
 //
-// 站上把成员写成 `s.trim()`、`Socket.send(data)`、`xs.add(value)` 这一种形状：接收者叫什么不算，
-// 落在哪一张表上才算。所以每一页带着它管的那些前缀（下面 siteParamShapes），按"前缀 + 动作名"查这张表。
-// 括号里写成实参的那些单元格（`math.floor(-3.9)`、`text.to_int("三十")`）是举例，不参与比对。
+// The site writes members in the shape `s.trim()`, `Socket.send(data)`, `xs.add(value)`: what the
+// receiver is called does not count, which table it lands on does. So each page carries the
+// prefixes it manages (siteParamShapes below), and looks up this table by "prefix + action name".
+// examples and do not participate in comparison.
+// examples and do not participate in comparison.
 
 import (
 	"os"
@@ -22,9 +27,10 @@ import (
 	"testing"
 )
 
-// siteParamShapes 是每一页管着的前缀。`044_index.md` 与 `049_containers.md` 不在这里：
-// 前者是总览，后者那张表是"作用 | list | dict | hashset"四列横着排的，
-// 由 docs_site_test.go 按列拼出落点名去比那一句说明。
+// siteParamShapes are the prefixes each page manages. `044_index.md` and `049_containers.md` are
+// not here: the former is an overview, and the latter's table is laid out in four columns
+// "action | list | dict | hashset", with docs_site_test.go assembling landing point names by
+// column to compare that description sentence.
 var siteParamShapes = map[string][]string{
 	"045_console.md":            {"console"},
 	"046_text.md":               {"text", "string", "number", "length"},
@@ -42,8 +48,9 @@ var siteParamShapes = map[string][]string{
 	"067_thread.md":             {"thread"},
 }
 
-// siteArgNames 认括号里那一段是不是"参数名"的样子：小写字母、数字与下划线，
-// 可以带一个默认值（`timeout_ms = 3000`），变长写成 `...values`。
+// siteArgNames recognizes whether the segment in parentheses looks like "parameter names":
+// lowercase letters, digits, and underscores, optionally with a default value
+// (`timeout_ms = 3000`), variadic written as `...values`.
 func siteArgNames(s string) ([]string, bool) {
 	if strings.TrimSpace(s) == "" {
 		return nil, false
@@ -68,10 +75,10 @@ func siteArgNames(s string) ([]string, bool) {
 	return out, true
 }
 
-// siteParamKey 把站上一个调用形状换成这张表里的落点名。
+// siteParamKey converts a call shape on the site into a landing point name in this table.
 func siteParamKey(prefixes []string, shape string) (string, bool) {
 	if _, ok := stdParamNames[shape]; ok && strings.IndexByte(shape, '.') < 0 {
-		return shape, true // `length` 这种只有一个名字的
+		return shape, true // `length` - a single-name kind
 	}
 	_, tail, hasDot := strings.Cut(shape, ".")
 	if !hasDot {
@@ -102,13 +109,14 @@ func TestSiteSignaturesUseTheParamNames(t *testing.T) {
 		}
 		raw, err := os.ReadFile(f)
 		if err != nil {
-			t.Fatalf("读 %s 失败：%v", base, err)
+			t.Fatalf("reading %s failed: %v", base, err)
 		}
 		for i, line := range strings.Split(string(raw), "\n") {
 			if !strings.HasPrefix(line, "|") {
 				continue
 			}
-			// 只比第一个单元格：那一个单元格写的是"要这样写"，说明单元格举例用的写法不算签名
+			// Only compare the first cell: that cell says "write it this way"; the example spellings
+			// in the description cell do not count as signatures
 			cells := splitRow(line)
 			if len(cells) == 0 {
 				continue
@@ -128,12 +136,12 @@ func TestSiteSignaturesUseTheParamNames(t *testing.T) {
 					total++
 					got, ident := siteArgNames(args)
 					if !ident {
-						continue // 举例用的实参，不是签名
+						continue // example arguments, not a signature
 					}
 					want := stdParamNames[key]
 					written++
 					if strings.Join(got, ",") != strings.Join(want, ",") {
-						t.Errorf("%s 第 %d 行 %s(%s)：params.go 上这一条的参数名是 (%s)",
+						t.Errorf("%s line %d %s(%s): the parameter names in params.go are (%s)",
 							base, i+1, key, args, strings.Join(want, ", "))
 					}
 				}
@@ -141,10 +149,11 @@ func TestSiteSignaturesUseTheParamNames(t *testing.T) {
 		}
 	}
 	if written < 80 {
-		t.Fatalf("只比对了 %d 处签名，站上那十三页大概没读进去（认出 %d 处形状）", written, total)
+		t.Fatalf("only compared %d signatures, the thirteen site pages were probably not read in (recognized %d shapes)", written, total)
 	}
 
-	// 反过来：这张表里的每一条动作，站上那十四页里至少写到一次
+	// Conversely: every action in this table must be written at least once in the fourteen site
+	// pages
 	all, err := filepath.Glob(filepath.Join(dir, "*.md"))
 	if err != nil {
 		t.Fatalf("列出站上标准库那十四页失败：%v", err)
@@ -153,7 +162,7 @@ func TestSiteSignaturesUseTheParamNames(t *testing.T) {
 	for _, f := range all {
 		raw, err := os.ReadFile(f)
 		if err != nil {
-			t.Fatalf("读 %s 失败：%v", f, err)
+			t.Fatalf("reading %s failed: %v", f, err)
 		}
 		text.Write(raw)
 	}

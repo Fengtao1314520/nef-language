@@ -1,8 +1,9 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// fill_imports_windows_test.go 钉的是"在内存里直接跑"这一侧的回填：没有加载器替我们填导入表，
-// 宿主得按每一个位置自带的模块名去问地址，问错了模块填进去的就是别家的函数。
-// 网络那一层一次多出两个模块（winsock 与 winhttp），所以这一条先固定。
+// fill_imports_windows_test.go pins the back-fill on the "run directly in memory" side: with no
+// loader to fill the import table, the host must ask for each address by the module name each
+// slot carries, and asking the wrong module fills in somebody else's function. The network layer
+// adds two modules at once (winsock and winhttp), so this is fixed first.
 package main
 
 import (
@@ -15,12 +16,12 @@ import (
 
 func allocPage(t *testing.T) uintptr {
 	t.Helper()
-	// 要与宿主摆那份映像用的是同一条路：VirtualAlloc 不在 Go 的 syscall 包里，
-	// 得直接向 kernel32 要。
+	// Must use the same path the host uses to place the image: VirtualAlloc is not in Go's
+	// syscall package, so ask kernel32 directly.
 	p, _, errno := syscall.SyscallN(procVirtualAlloc.Addr(), 0, uintptr(0x1000),
 		uintptr(memCommitReserve), uintptr(pageExecuteReadWrite))
 	if p == 0 {
-		t.Fatalf("要不到一页内存：%v", errno)
+		t.Fatalf("cannot allocate a page of memory: %v", errno)
 	}
 	free := kernel32.NewProc("VirtualFree")
 	t.Cleanup(func() { syscall.SyscallN(free.Addr(), p, 0, 0x8000 /* MEM_RELEASE */) })
@@ -31,7 +32,7 @@ func readSlots(t *testing.T, base uintptr, n int) []uint64 {
 	t.Helper()
 	bs, ok := procReader{}.Read(base, 8*n)
 	if !ok {
-		t.Fatalf("读不回那 %d 格导入地址", n)
+		t.Fatalf("cannot read back the %d import addresses", n)
 	}
 	out := make([]uint64, n)
 	for i := range out {
@@ -40,9 +41,10 @@ func readSlots(t *testing.T, base uintptr, n int) []uint64 {
 	return out
 }
 
-// TestFillImportsAsksEachModuleOnce 用三个真模块各问一个函数：kernel32 与 ntdll 是每个进程里
-// 已经加载好的，ws2_32 是这一趟里还没加载好的那一个——第三种才真正问出"用 LoadLibraryW 而不是
-// GetModuleHandleW"这一处：后者对着没加载的模块返回 0，填进去就是一个位置空地址。
+// TestFillImportsAsksEachModuleOnce asks one function from each of three real modules: kernel32
+// and ntdll are already loaded in every process, ws2_32 is the one not yet loaded in this run -
+// the third is what truly exercises "use LoadLibraryW rather than GetModuleHandleW": the latter
+// returns 0 for an unloaded module, and filling in a zero address is a null pointer.
 func TestFillImportsAsksEachModuleOnce(t *testing.T) {
 	base := allocPage(t)
 	slots := []pe.IatSlot{
@@ -51,7 +53,7 @@ func TestFillImportsAsksEachModuleOnce(t *testing.T) {
 		{At: 16, DLL: "ws2_32.dll", Name: "WSAStartup"},
 	}
 	if code := fillImports(base, slots); code != 0 {
-		t.Fatalf("导入表没填满，退出码 %d", code)
+		t.Fatalf("import table not filled, exit code %d", code)
 	}
 	got := readSlots(t, base, len(slots))
 	want := []uintptr{
@@ -61,24 +63,24 @@ func TestFillImportsAsksEachModuleOnce(t *testing.T) {
 	}
 	for i, w := range want {
 		if got[i] == 0 {
-			t.Fatalf("%s 那一格没填上地址", slots[i].DLL)
+			t.Fatalf("%s slot has no address", slots[i].DLL)
 		}
 		if got[i] != uint64(w) {
-			t.Fatalf("%s 那一格填的是 %x，要的是 %x（问错了模块就会是这个数不对）",
+			t.Fatalf("%s slot is %x, want %x (asking the wrong module gives this mismatch)",
 				slots[i].DLL, got[i], w)
 		}
 	}
 }
 
-// TestFillImportsRefusesAnUnknownModule 钉的是失败那一侧：模块问不到要说清是哪一个，
-// 不能让控制流跳进空地址。
+// TestFillImportsRefusesAnUnknownModule pins the failure side: an unresolvable module must be
+// named, and control flow must not jump into a null address.
 func TestFillImportsRefusesAnUnknownModule(t *testing.T) {
 	base := allocPage(t)
-	slots := []pe.IatSlot{{At: 0, DLL: "nef_没有这一个模块.dll", Name: "WriteFile"}}
+	slots := []pe.IatSlot{{At: 0, DLL: "nef_no_such_module.dll", Name: "WriteFile"}}
 	if code := fillImports(base, slots); code != 1 {
-		t.Fatalf("问一个不存在的模块本该回 1，实际回 %d", code)
+		t.Fatalf("asking for a nonexistent module should return 1, got %d", code)
 	}
 	if got := readSlots(t, base, 1); got[0] != 0 {
-		t.Fatalf("没填成功就不该往那格里写东西，实际是 %x", got[0])
+		t.Fatalf("if filling did not succeed, nothing should be written to that slot, actually %x", got[0])
 	}
 }

@@ -1,12 +1,12 @@
-// check-grammar.mjs 核对三张表对齐：编译器词法层、这份 TextMate 语法、站上 `site/reference/034_syntax.md` 的保留名字一节。
-//
-// 做法与 site/tools-site/check-site.mjs 比对高亮器那一项同一思路：以真的 `nf tokens` 输出为判定依据。
-//   1. 语法文件里的名字表（关键字与保留名）与站上那一节的名单逐字对齐，两个方向都比；
-//      那句里的三个数（关键字、内建名称、合计）跟着核对。
-//   2. 语法文件里的运算符表逐个送进 `nf tokens`，不识别的、写法不一致的当场报失败。
-//   3. 运算符表必须长的排前面：TextMate 取先出现的分支，短的排前面会把 `<=` 切成 `<` 再加 `=`。
-//
-// 跑法：node tools/check-grammar.mjs（或 npm run check）
+// check-grammar.mjs checks that three lists agree: the compiler lexer, this TextMate grammar, and the
+// reserved-name section of `site/reference/034_syntax.md`.
+// The approach matches the highlighter check in site/tools-site/check-site.mjs: real `nf tokens`
+// output is the reference. First, the grammar's name list (keywords and reserved names) must match
+// the site list verbatim in both directions, and the three numbers in that sentence (keywords,
+// built-in names, total) are checked too. Second, every operator in the grammar is sent through
+// `nf tokens`; unrecognized or differently spelled ones fail on the spot. Third, longer operators
+// come first: TextMate takes the first matching branch, so putting short ones first splits `<=` into `<` plus `=`.
+// Run: node tools/check-grammar.mjs (or npm run check)
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,7 +21,7 @@ const nfExe = join(repoRoot, process.platform === 'win32' ? 'nf.exe' : 'nf')
 const fail = []
 const bad = (msg) => fail.push(msg)
 
-// 语法文件里那些 (?<![\w$])(a|b|c)(?![\w$]) 的形状，把每个纯标识符的分支收集起来。
+// Collect the branches of every (?<![\w$])(a|b|c)(?![\w$]) shape in the grammar that are plain identifiers.
 function namesFromGrammar(grammar) {
   const out = new Set()
   const walk = (node) => {
@@ -45,11 +45,11 @@ function namesFromGrammar(grammar) {
   return out
 }
 
-// 运算符与标点两张表都要拆出来：nf 的词法层把括号、冒号、逗号这些也归到 op 记号，
-// 语法文件把它们单独着成 punctuation.*，这里仍要逐个送进 nf tokens 验一遍写法。
-// 运算符字段的分支逐个拆出来：`\|` 是运算符本身的竖线，只有没转义的竖线才是分隔符。
+// Both the operator and punctuation lists are extracted: the Nef lexer classifies parentheses,
+// colons, commas, and similar as op tokens, while the grammar scopes them as punctuation.*, so each
+// Each operator field branch is split: `\|` is the operator's own vertical bar, and only an unescaped bar is a separator.
 function opsFromGrammar(grammar) {
-  // 一张 alternation 拆成一条条写法：`\|` 是运算符自己的竖线，没转义的竖线才是分隔符。
+  // Split one alternation into spellings: `\|` is the operator's own bar, and an unescaped bar is a separator.
   const splitAlternation = (raw) => {
     const body = raw.replace(/^\(/, '').replace(/\)$/, '')
     const parts = []
@@ -71,13 +71,13 @@ function opsFromGrammar(grammar) {
     return parts.map((p) => p.replace(/\\(.)/g, '$1'))
   }
   const out = []
-  // 运算符那一条是一整张 alternation；标点那十条每条只有一个记号。
+  // The operator entry is a whole alternation; the ten punctuation entries each have one token.
   for (const rule of grammar.repository.operators.patterns) out.push(...splitAlternation(rule.match))
   for (const rule of grammar.repository.punctuation.patterns) out.push(rule.match.replace(/\\(.)/g, '$1'))
   return out
 }
 
-// 站上 `site/reference/034_syntax.md` 的"保留名字"一节是这张表面向用户的出处。
+// The "reserved names" section of `site/reference/034_syntax.md` is the user-facing source of this list.
 function namesFromSite() {
   const page = readFileSync(join(repoRoot, 'site', 'reference', '034_syntax.md'), 'utf8')
   const section = page.split(/^## /m).find((s) => s.startsWith('保留名字'))
@@ -104,7 +104,7 @@ function namesFromSite() {
   return { keywords, reserved, listed: Number(counts[1]), reservedCount: Number(counts[2]), total: Number(counts[3]) }
 }
 
-// 拿 nf tokens 把一份探针文件切成记号，只收 name 与 op 两类。
+// Run nf tokens on a probe file to split it into tokens, keeping only name and op kinds.
 function lexedAs(file) {
   const raw = execFileSync(nfExe, ['tokens', file], { encoding: 'utf8' }).replace(/\r/g, '')
   const names = new Set()

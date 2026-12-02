@@ -13,14 +13,14 @@ import (
 	"neflang.org/nf/internal/exetest"
 )
 
-// thread_e2e_test.go 覆盖第二条线程真的跑起来之后那几件事：值两头走得通、没接住的抛出只结束
-// 那一条、`wait()` 读到错误结束时抛的那一句能被人接住、等过两次是 10092 号、名字走到作用域尽头
-// 时自动等那一次不抛，以及段 4 攒下的那三条并发（同一只容器、同一块堆、同一行屏幕）。
-//
-// 这一份文件里的每一条都是真起线程的：段 2 到段 5 那一批测试钉的是"只有一条线程时不许变"，
-// 这一段钉的是"有了第二条线程之后要变的那一些"。
+// thread_e2e_test.go covers what happens once a second thread really runs: values travel both ways,
+// an uncaught throw ends only that thread, the message from an erroneous wait can be caught, waiting
+// twice is 10092, the automatic wait at end of scope does not raise, and the three concurrency cases
+// accumulated in section 4 (one container, one heap block, one screen line).
+// Every case in this file really starts a thread: the batch in sections 2 to 5 pins what must stay
+// unchanged with a single thread, while this group pins what must change once a second thread exists.
 
-// TestThreadHandbackInt 是最短的一条路：起一条线程算一个数，等它跑完把那个数取回来。
+// TestThreadHandbackInt is the shortest path: start a thread to compute a number, wait for it, and get that number back.
 func TestThreadHandbackInt(t *testing.T) {
 	got, code := run(t, `
 method double(n:int):int {
@@ -34,9 +34,9 @@ console.print(t.wait())
 	}
 }
 
-// TestThreadHandbackString 钉返回类型跟着句柄身上那一个尖括号参数走：返回的是一段文本，
-// 不是整数。中间码与运行期那一条路上那个值都只是 8 个字节的一个数，类型只在检查那一层成立，
-// 所以这一条钉的是"接住的那一个名字能用成文本"。
+// TestThreadHandbackString pins the return type following the angle-bracket parameter on the handle:
+// the result is text, not an integer. On the IR and runtime path that value is just an 8-byte number,
+// with the type existing only at check time, so this pins "the catching name can be used as text".
 func TestThreadHandbackString(t *testing.T) {
 	got, code := run(t, `
 method shout(s:string):string {
@@ -51,8 +51,8 @@ console.print(answer + answer)
 	}
 }
 
-// TestThreadNested 钉一条线程里再起一条：被起的那个函数自己也是一条普通函数，它的帧挂在
-// 那一条线程自己的栈上；两条线程各自等各自的那一个，各自归还自己那一份状态块。
+// TestThreadNested pins starting a thread from inside a thread: the started function is an ordinary
+// function whose frame lives on that thread's own stack; each thread waits for its own result and hands back its own state block.
 func TestThreadNested(t *testing.T) {
 	got, code := run(t, `
 method inner(n:int):int {
@@ -70,9 +70,9 @@ console.print(a.wait())
 	}
 }
 
-// TestThreadClassHandedOver 钉交进去的是一个 `class` 句柄：那一个对象归那一条线程，
-// 它在自己那一条线程的作用域尽头归还，主线程不再碰它。堆只有一份且加锁，所以两条线程
-// 各自拿与放不会互相踩；这里数的是总申请量，跑歪了那一条会多要或少要一块。
+// TestThreadClassHandedOver pins handing in a `class` handle: that object belongs to the thread,
+// which hands it back at end of its scope, and the main thread never touches it again. There is one
+// where a wrong path asks for one block too many or too few.
 func TestThreadClassHandedOver(t *testing.T) {
 	out, code, total := runHeapAny(t, `
 class Count {
@@ -89,15 +89,15 @@ console.print(t.wait())
 	if code != 0 || !strings.HasPrefix(out, "42\n") {
 		t.Fatalf("得到 %q 码 %d，要开头 \"42\\n\" 码 0", out, code)
 	}
-	// 那个对象只申请一次：两条线程都从同一张空闲链表上拿，重复归还才会让读数变。
+	// return changes the count.
 	if total < 42 || total > 500 {
 		t.Fatalf("堆用量 %d 不在单份归还的形状里", total)
 	}
 }
 
-// TestThreadUncaughtEndsOnlyThatThread 钉第 1.7.4 节第六句：那一条线程里没人接住的抛出只结束
-// 那一条。屏幕上要有那一条线程自己那一句"出错了…"，主线程在那之后照旧跑完，退出码仍然是 0——
-// 换成整个进程结束就看不到后面那一行。
+// TestThreadUncaughtEndsOnlyThatThread pins the settled rule that an uncaught throw in one thread
+// ends only that thread. The screen must show that thread's own error message, after which the main
+// thread finishes normally and the exit code remains 0 - ending the whole process would hide the later line.
 func TestThreadUncaughtEndsOnlyThatThread(t *testing.T) {
 	got, code := run(t, `
 method crash(n:int):int {
@@ -122,8 +122,8 @@ try {
 	}
 }
 
-// TestThreadWaitTwiceThrows 钉等过一次之后那个名字就是空句柄：再等一次是 10092 号那一句，
-// 与对着空句柄取成员那一族同一答复。
+// TestThreadWaitTwiceThrows pins that a name is a null handle after one wait: waiting again is the
+// 10092 message, the same answer as taking a member of a null handle.
 func TestThreadWaitTwiceThrows(t *testing.T) {
 	got, code := run(t, `
 method work(n:int):int {
@@ -142,13 +142,13 @@ try {
 	}
 }
 
-// TestThreadScopeEndAutoWait 钉名字走到作用域尽头那一次自动等。这里不能写成顶层：顶层那些名字
-// 走到的是 `nef.release_top` 那一段，它归还的是程序级的那批槽，一条线程的句柄不在里面；
-// 写在一个函数里，那一条 `let` 走到的是这一帧的归还记录，`nef.destroy` 的 `ir.KindThread` 那一案
-// 才是发射出来的那一次自动等。
+// TestThreadScopeEndAutoWait pins the automatic wait at end of scope. It cannot be top-level: top-level
+// names go through `nef.release_top`, which hands back program-level slots and does not include a
+// thread handle. Inside a function, the `let` goes through this frame's release record, where the
+// `ir.KindThread` case of `nef.destroy` emits the automatic wait.
 //
-// 让它出错结束：屏幕上要有那一条线程自己那一句，主线程在那之后照旧跑完，退出码仍然是 0，
-// 而且屏幕上不出现 10094 那一句——那一次自动等不抛，抛在归还代码中间会把后面的归还打断。
+// Make it end with an error: the screen must show that thread's own message, the main thread still
+// throw in the middle of release code would interrupt the remaining releases.
 func TestThreadScopeEndAutoWait(t *testing.T) {
 	got, code := run(t, `
 method crash(n:int):int {
@@ -172,9 +172,9 @@ console.print("尽头之后")
 	}
 }
 
-// TestThreadConcurrentSameListPush 是段 4 攒下的第一条：两条线程各拿一只清单，同时往同一块堆上
-// 申请与归还。堆锁与 `lock xadd` 那一次落的正是这里——去掉堆锁，空闲链表会在两条线程交错时断掉，
-// 后果要么是进程直接停住（退出码 3221225477），要么是多算或少算一块。
+// TestThreadConcurrentSameListPush is the first case accumulated in section 4: two threads each take
+// a list and allocate and release blocks on the same heap. The heap lock and the `lock xadd` land
+// process (exit code 3221225477) or losing or gaining a block in the count.
 func TestThreadConcurrentSameListPush(t *testing.T) {
 	got, code := run(t, `
 method fill(n:int):int {
@@ -193,9 +193,9 @@ console.print(a.wait() + b.wait())
 	}
 }
 
-// TestThreadConcurrentVersionCounter 钉那只"改过几次"的计数：两条线程各自改各自的清单时，
-// 那一次原子加一不能合成一次。这一段能观察到的形状是"两边各数到自己的那一份"，
-// 与普通加一在两条线程同时命中同一格时才会丢的那一次，这里用两只清单各改一百次把它跑出来。
+// TestThreadConcurrentVersionCounter pins the "changed how many times" counter: when two threads
+// change separate lists, their atomic increments must not be merged into one. The observable shape
+// both threads hit the same slot at once; two lists changed a hundred times each expose this.
 func TestThreadConcurrentVersionCounter(t *testing.T) {
 	got, code := run(t, `
 method churn(n:int):int {
@@ -215,8 +215,8 @@ console.print(a.wait() + b.wait())
 	}
 }
 
-// TestThreadPrintLinesNotSplit 钉第 1.7.2 节第十一处那一句的落地：两条线程同时打印时，一行不会被
-// 拆成两截。屏幕上是四条"甲…乙"这样的成对文本，交错只会发生在行与行之间，不会在一行中间。
+// TestThreadPrintLinesNotSplit pins the settled rule that two threads printing at once cannot split
+// lines, never in the middle of one.
 func TestThreadPrintLinesNotSplit(t *testing.T) {
 	got, code := run(t, `
 method say(n:int):int {
@@ -234,7 +234,7 @@ console.print(a.wait(), b.wait())
 	}
 	for _, line := range strings.Split(strings.TrimRight(got, "\r\n"), "\n") {
 		if !strings.HasPrefix(line, "线程") {
-			continue // 最后那一行是两条线程各自的结果，形状是 "1 2"
+			continue // the final line holds the two threads' results, shaped like 1 2
 		}
 		if strings.Count(line, "线程") != 1 {
 			t.Fatalf("有一行被拆开了：%q", line)
@@ -245,11 +245,11 @@ console.print(a.wait(), b.wait())
 	}
 }
 
-// TestThreadTableFullThrows 钉那张表的一百二十八格用完时那一句 10095 号能被人接住。
-// 格子被占住到等它的人才来收为止，所以一百二十八条还没等过的句柄就把表填满，第一百二十九条
-// 当场报——那一条线程根本没起，接住之后照旧能往下走。
+// TestThreadTableFullThrows pins that the 10095 message is catchable when the table's 128 slots are used up.
+// A slot stays occupied until someone waits for it, so 128 handles never waited for fill the table and
+// the 129th is refused on the spot - that thread is never started, and the catch block can carry on.
 //
-// 一百二十八条句柄写成一百二十八行 `let`：`Thread<int>` 进不了容器，这是语言里唯一写得出的形状。
+// the only shape the language can write.
 func TestThreadTableFullThrows(t *testing.T) {
 	var src strings.Builder
 	src.WriteString(`
@@ -287,12 +287,12 @@ console.print("都等完了")
 	}
 }
 
-// TestTwoThreadsHeapAlone 是段 4 攒下的第二条：两条线程同时在那一份堆上拿与放。
-// 各拿五十项的清单，一份在起线程之前用、一份在之后用——三次的读数必须一样，
-// 因为堆只有一张空闲链表，两条线程交错时没有锁就会把它断开。断开之后的形状是进程停住
-// （退出码 3221225477）或多算一块，所以这一条同时钉读码与钉总数。
-//
-// en: TestTwoThreadsHeapAlone is the second of the three deferred from segment 4: two threads
+// TestTwoThreadsHeapAlone is the second of the three deferred from segment 4: two threads
+// allocating and releasing on the one heap at the same time. Three lists of fifty items each -
+// one before the threads, two inside them - must report the same numbers, because there is one
+// free list and interleaving without a lock breaks it. A break looks like a stalled process
+// (exit code 3221225477) or one block counted twice, so this pins both the code and the totals.
+// TestTwoThreadsHeapAlone is the second of the three deferred from segment 4: two threads
 // allocating and releasing on the one heap at the same time. Three lists of fifty items each -
 // one before the threads, two inside them - must report the same numbers, because there is one
 // free list and interleaving without a lock breaks it. A break looks like a stalled process
@@ -323,13 +323,10 @@ console.print(before, a.wait(), b.wait())
 	}
 }
 
-// TestTwoThreadsContainerTouch 钉那一只"改过几次"的计数在两条线程各自跑时不互相顶掉。
-// 两只清单各推五十项、各自读回第一项：两条线程各自的清单各数各的，跑完两边的读数都是 49。
-//
-// 这一条钉不到原子加一本身——两条线程碰的是两个对象，同一格从来没被两边同时命中过。钉得住的是
-// 另一件事：那一次推进不因为另一条线程也在推进而丢掉自己那一份。
-//
-// en: TestTwoThreadsContainerTouch pins that one thread's bump does not cost the other its own.
+// TestTwoThreadsContainerTouch pins that one thread's bump does not cost the other its own.
+// It cannot pin the atomic add itself: the two lists are two objects, so no cell is ever hit by
+// both at once. What it does pin is that a bump is not lost while another thread bumps too.
+// TestTwoThreadsContainerTouch pins that one thread's bump does not cost the other its own.
 // It cannot pin the atomic add itself: the two lists are two objects, so no cell is ever hit by
 // both at once. What it does pin is that a bump is not lost while another thread bumps too.
 func TestTwoThreadsContainerTouch(t *testing.T) {
@@ -355,8 +352,8 @@ console.print(a.wait(), b.wait())
 	}
 }
 
-// TestSampleThread 把整份 `samples/thread.nf` 编成真实产物跑一遍。这一份示例的输出每回相同：
-// 屏幕上那三行只由一条线程写，而主线程等到它跑完才往下走，所以那三行一定排在前面。
+// TestSampleThread compiles the whole `samples/thread.nf` into a real executable and runs it. This
+// main thread waits for it before continuing, so those three lines always come first.
 func TestSampleThread(t *testing.T) {
 	const path = "../../../samples/thread.nf"
 	raw, err := os.ReadFile(path)
@@ -364,19 +361,19 @@ func TestSampleThread(t *testing.T) {
 		t.Fatalf("读样例失败：%v", err)
 	}
 	r := exetest.Run(t, buildAt(t, path, string(raw)), "thread.exe")
-	want := "线程写的第 1 行\n线程写的第 2 行\n线程写的第 3 行\n" +
+	want := "thread line  1\nthread line  2\nthread line  3\n" +
 		"5050 甲号 42\n3 11\n"
 	if r.Stdout != want || r.Code != 0 {
 		t.Fatalf("thread.nf 跑出来是 %q 码 %d，要 %q 码 0", r.Stdout, r.Code, want)
 	}
 }
 
-// TestThreadReleaseRoutesThroughDestroy 钉那一次自动等走的是形状表那一路。结构上看得出来的两件事：
-// 用户函数自己的收尾里叫的是 `nef.destroy`，`@thread_join` 只出现在 `nef.destroy` 那一段里。
-//
-// 另一条写法是把 `@thread_join` 直接发在块尾（`closerOf` 那一张表就是干这件事的）。那样发出来的
-// 是一次丢弃返回值的单入参调用，而等一条线程跑完还要按它返回的那一个值的形状归还它手里那块内存，
-// 那一张形状表只在 `nef.destroy` 里查得到——所以那一档故意不进 `closerOf`。
+// TestThreadReleaseRoutesThroughDestroy pins that the automatic wait goes through the runtime type
+// descriptor table. Two structurally visible facts: a user function's cleanup calls `nef.destroy`,
+// and `@thread_join` appears only inside `nef.destroy`.
+// The alternative is emitting `@thread_join` directly at the end of a block (that is what the
+// `closerOf` table does). That would be a one-argument call whose result is discarded, while waiting
+// that shape is only looked up in `nef.destroy` - so this band deliberately avoids `closerOf`.
 func TestThreadReleaseRoutesThroughDestroy(t *testing.T) {
 	const src = `
 method w(n:int):string {
@@ -408,12 +405,12 @@ console.print(leave())
 	}
 }
 
-// TestThreadIdsAreTableSlots 钉句柄身上那一个数就是线程表的表项：两条同时挂着的是 1 与 2，
-// 等过之后那两个位置抹干净，第三条扫到的是同一格，于是又是 1。
-// `thread.number` 不发任何例程、也不改动那个位置，所以这一处钉的是"交出的就是那一个数"，
-// 换成人看的另一种编号（序号、系统号码），这一条就失败。
-//
-// en: TestThreadIdsAreTableSlots pins that the number inside a thread handle is the slot in the
+// TestThreadIdsAreTableSlots pins that the number inside a thread handle is the slot in the
+// thread table: two live threads are 1 and 2, both waitings wipe their entries, and the third start
+// scans the same first free slot, so it reads 1 again. thread.number emits no routine and leaves the
+// entry alone, which is why this pins "the number handed back is that slot" - swap it for any other
+// human-facing id (an ordinal, the system's number) and this turns red.
+// TestThreadIdsAreTableSlots pins that the number inside a thread handle is the slot in the
 // thread table: two live threads are 1 and 2, both waitings wipe their entries, and the third start
 // scans the same first free slot, so it reads 1 again. thread.number emits no routine and leaves the
 // entry alone, which is why this pins "the number handed back is that slot" - swap it for any other
@@ -437,13 +434,13 @@ console.print(c.wait())
 	}
 }
 
-// TestWorkerStackGuardPrintsOneLine 钉那一段每帧开场的栈检查在第二条线程上同样生效：
-// 二十万层递归在这一条线程里撞出 10093 那一句，只结束这一条，主线程等到的是 10094。
-// 这一段之前只在主线程上测过（`stack_e2e_test.go` 那两条），而算栈底那一步每一条线程各算一次
-// （`@thread_begin` 里从 `tebStackBase` 减出来的），漏了那一步的话这一条线程会一路走到操作系统
-// 终止进程，屏幕上那一句和退出码 0 都没有。
-//
-// en: TestWorkerStackGuardPrintsOneLine pins that the per-frame stack check works on a second
+// TestWorkerStackGuardPrintsOneLine pins that the per-frame stack check works on a second
+// thread too: two hundred thousand recursive levels trip code 10093 inside that thread, only that
+// thread ends, and the main thread's wait reads 10094. Before this, the guard was only tested on the
+// main thread (the two cases in stack_e2e_test.go), while the stack floor is computed per thread (the
+// subtraction from tebStackBase inside @thread_begin). Skip that step and this thread walks straight
+// into the operating system terminating the process: neither the printed line nor exit code 0 appears.
+// TestWorkerStackGuardPrintsOneLine pins that the per-frame stack check works on a second
 // thread too: two hundred thousand recursive levels trip code 10093 inside that thread, only that
 // thread ends, and the main thread's wait reads 10094. Before this, the guard was only tested on the
 // main thread (the two cases in stack_e2e_test.go), while the stack floor is computed per thread (the
@@ -479,12 +476,13 @@ console.print("主线程还在")
 	}
 }
 
-// TestThreadGenericInstanceArg 钉泛型的实例交进另一条线程：白名单那一判问的是归还点定没定，
-// `class` 句柄那一档按改写后的那句理由是开着的，实例走的正是同一档，不是另开的一条口子。
-// 两头都要看得见的证据：交进去的那一只在另一条线程里读得出字段，等回来的那一只在自己这一头
-// 按实例自己的形状释放（少了形状表那个位置就是 3221225477）。
-//
-// en: TestThreadGenericInstanceArg pins handing a generic instance to another thread. The whitelist
+// TestThreadGenericInstanceArg pins handing a generic instance to another thread. The whitelist
+// asks whether a type's release point is per thread yet; the class-handle row is open under ruling
+// 123's new reason, and an instance falls in exactly that row rather than through a separate door.
+// Both ends need visible evidence: the handed-over box reads its field on the other thread, and the
+// one that comes back is released along its own instance's shape entry (without that slot the run
+// dies with 3221225477).
+// TestThreadGenericInstanceArg pins handing a generic instance to another thread. The whitelist
 // asks whether a type's release point is per thread yet; the class-handle row is open under ruling
 // 123's new reason, and an instance falls in exactly that row rather than through a separate door.
 // Both ends need visible evidence: the handed-over box reads its field on the other thread, and the
@@ -509,10 +507,10 @@ console.print(t.wait())
 	}
 }
 
-// TestThreadGenericStructArg 钉泛型 `struct` 当实参：值类型那一档交出去的是拷的一份，
-// 所以原来那一个名字在这之后照旧读得出来。这一处与上一条合起来才是白名单那两句的两种形状。
-//
-// en: TestThreadGenericStructArg pins a generic struct as the argument: the value-type row hands over
+// TestThreadGenericStructArg pins a generic struct as the argument: the value-type row hands over
+// a copy, so the original name still reads afterwards. Together with the case above this is what the
+// two whitelist rows actually look like.
+// TestThreadGenericStructArg pins a generic struct as the argument: the value-type row hands over
 // a copy, so the original name still reads afterwards. Together with the case above this is what the
 // two whitelist rows actually look like.
 func TestThreadGenericStructArg(t *testing.T) {
@@ -534,11 +532,11 @@ console.print(t.wait(), a.x)
 	}
 }
 
-// TestThreadReturnIsGenericInstance 钉 `Thread<T>` 的尖括号里写的就是一只实例：被起的那个函数
-// 返回 `Box<int>`，句柄身上要写的还是那一条规则（跟着返回类型走），等回来的那一只按实例的形状
-// 打印与释放。这一处不新裁规则，钉的是返回那一路与实参那一路不是两条分开的代码。
-//
-// en: TestThreadReturnIsGenericInstance pins an instance in Thread<T>: the started function returns
+// TestThreadReturnIsGenericInstance pins an instance in Thread<T>: the started function returns
+// Box<int>, so the handle still follows the return type, and what comes back prints and releases along
+// that instance's shape. Nothing new is ruled here; what is pinned is that the return path and the
+// argument path are not two separate implementations.
+// TestThreadReturnIsGenericInstance pins an instance in Thread<T>: the started function returns
 // Box<int>, so the handle still follows the return type, and what comes back prints and releases along
 // that instance's shape. Nothing new is ruled here; what is pinned is that the return path and the
 // argument path are not two separate implementations.

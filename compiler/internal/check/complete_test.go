@@ -1,7 +1,8 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// complete_test.go 覆盖编辑器要问的几件事：成员名清单与检查器那一条 switch 不许漂移，
-// 每一种形状上实际点得出什么，自己写的类、枚举、包各自返回什么。
+// complete_test.go covers a few things the editor asks: the member name list must not drift
+// from the checker's switch, what is actually clickable on each shape, and what self-written
+// classes, enums, and packages each return.
 package check
 
 import (
@@ -15,16 +16,18 @@ import (
 	nfast "neflang.org/nf/internal/ast"
 )
 
-// TestMemberNameListMatchesTheChecker 比两份东西：complete.go 那份候选名清单，
-// 与 expr.go 里 stdMember 那一条函数体上每一个 case 写出来的名字。
+// TestMemberNameListMatchesTheChecker compares two things: the candidate name list in
+// complete.go, and the names written in every case of the stdMember function body in expr.go.
 //
-// 加一条成员而忘了登进清单，补全就少一条，而编译照旧认——这种漏在屏幕上看不出来，
-// 所以拿源码比，不靠人记。读法与报错文字那张表同一个路子：收源码里的字面量。
+// Adding a member but forgetting to register it in the list means completion is missing one,
+// while compilation still accepts it - this kind of gap is invisible on screen, so compare
+// source code, not human memory. The reading method is the same as the error message table:
+// collect literals from the source.
 func TestMemberNameListMatchesTheChecker(t *testing.T) {
 	set := token.NewFileSet()
 	f, err := parser.ParseFile(set, "expr.go", nil, 0)
 	if err != nil {
-		t.Fatalf("读 expr.go：%v", err)
+		t.Fatalf("reading expr.go: %v", err)
 	}
 	have := map[string]bool{}
 	for _, d := range f.Decls {
@@ -47,28 +50,29 @@ func TestMemberNameListMatchesTheChecker(t *testing.T) {
 		})
 	}
 	if len(have) == 0 {
-		t.Fatal("stdMember 里一条 case 都没读到，这条测试成了空转")
+		t.Fatal("no case read from stdMember, this test is spinning idle")
 	}
 	listed := map[string]bool{}
 	for _, n := range stdMemberNames {
 		if listed[n] {
-			t.Errorf("候选名清单里 %s 写了两回", n)
+			t.Errorf("%s written twice in the candidate name list", n)
 		}
 		listed[n] = true
 	}
 	for n := range have {
 		if !listed[n] {
-			t.Errorf("stdMember 认 %q，候选名清单里没有它：补全会少这一条", n)
+			t.Errorf("stdMember recognizes %q but it is not in the candidate name list: completion will miss this one", n)
 		}
 	}
 	for n := range listed {
 		if !have[n] {
-			t.Errorf("候选名清单里有 %q，stdMember 却不认：补出来的是编译不过的名字", n)
+			t.Errorf("candidate name list has %q but stdMember does not recognize it: completion would produce a name that does not compile", n)
 		}
 	}
 }
 
-// TestContainerAndTextMembers 覆盖"哪一种形状有哪些成员"：这一侧由 stdMember 判定，清单只管候选名。
+// TestContainerAndTextMembers covers "which shape has which members": this side is decided by
+// stdMember, the list only manages candidate names.
 func TestContainerAndTextMembers(t *testing.T) {
 	str := Type{Kind: Str, Name: "string"}
 	iv := Type{Kind: Int, Name: "int"}
@@ -94,34 +98,36 @@ func TestContainerAndTextMembers(t *testing.T) {
 		got := nameList(MembersOn("x", c.base, nil))
 		for _, w := range c.want {
 			if !has(got, w) {
-				t.Errorf("%s 身上该点得出 %s，得到 %v", c.name, w, got)
+				t.Errorf("%s should be able to dot out %s, got %v", c.name, w, got)
 			}
 		}
 		for _, w := range c.notWt {
 			if has(got, w) {
-				t.Errorf("%s 身上点不出 %s，却补了出来：%v", c.name, w, got)
+				t.Errorf("%s cannot dot out %s, but it was completed: %v", c.name, w, got)
 			}
 		}
 	}
 
-	// 签名里带上写出来的类型：这一行是补全右侧与悬停看到的，不能只给一个名字。
+	// The signature carries the written-out type: this line is what the completion right side and
+	// hover see; a name alone is not enough.
 	got := MembersOn("xs", list, nil)
 	if s := detailOf(got, "add"); s != "add(value: int)" {
-		t.Errorf("list<int>.add 的签名写成 %q，要 add(value: int)", s)
+		t.Errorf("the signature of list<int>.add is written as %q, want add(value: int)", s)
 	}
 	if s := detailOf(got, "first"); s != "first(): int" {
-		t.Errorf("list<int>.first 的签名写成 %q，要 first(): int", s)
+		t.Errorf("the signature of list<int>.first is written as %q, want first(): int", s)
 	}
 	if s := detailOf(MembersOn("xs", set, nil), "union"); s != "union(other: hashset<int>): hashset<int>" {
-		t.Errorf("hashset.union 的签名写成 %q，要 union(other: hashset<int>): hashset<int>", s)
+		t.Errorf("the signature of hashset.union is written as %q, want union(other: hashset<int>): hashset<int>", s)
 	}
-	// 没有返回值的那几条不写冒号：`print(): ` 后面跟一个空与实际不符。
+	// The ones without a return value do not write a colon: `print(): ` followed by an empty does
+	// not match reality.
 	if s := detailOf(MembersOn("s", str, nil), "trim"); s != "trim(): string" {
-		t.Errorf("string.trim 的签名写成 %q", s)
+		t.Errorf("the signature of string.trim is written as %q", s)
 	}
 }
 
-// TestGroupMembers 覆盖标准库那一侧：组名后面点出的是 stdFuncs 里的键，一条不多一条不少。
+// TestGroupMembers covers the standard-library side: what follows a group name with a dot is a key in stdFuncs, no more and no fewer.
 func TestGroupMembers(t *testing.T) {
 	got := nameList(MembersOn("console", Type{}, nil))
 	for _, w := range []string{"print", "print_error", "read"} {
@@ -149,8 +155,8 @@ func TestGroupMembers(t *testing.T) {
 	}
 }
 
-// TestMembersOnWrittenTypes 用自己写的类与枚举走一遍真检查：字段、方法、枚举值都从
-// 检查器那几张表里来，不是另写一份名单。
+// TestMembersOnWrittenTypes runs a real check with user-written classes and enums: fields, methods and enum values all come from
+// the checker's tables, not from a separately maintained list.
 func TestMembersOnWrittenTypes(t *testing.T) {
 	const src = "class Page {\n    url: string\n    width: int\n\n    method open(to: string): boolean {\n        url = to\n        return true\n    }\n\n    method close(): int {\n        return 0\n    }\n}\n\nenum Kind {\n    add,\n    sub,\n    mul\n}\n\nlet p: Page = new Page(url: \"甲\", width: 2)\nconsole.print(p.open(\"乙\"))\nconsole.print(p.width)\nconsole.print(Kind.mul)\n"
 	prog := &Program{Files: []*nfast.File{mustFile(t, "t.nf", src)}, Entry: "t.nf"}
@@ -180,7 +186,7 @@ func TestMembersOnWrittenTypes(t *testing.T) {
 		t.Errorf("枚举值那一行写成 %q，要带它那个数", s)
 	}
 
-	// 类型名本身也识别得出来（悬停在 Page 上要知道那是一个 class）。
+	// A type name is also recognised (hovering over Page must know it is a class).
 	d, ok := facts.Declared["Page"]
 	if !ok || d.Kind != "class" {
 		t.Errorf("类型表里 Page 不对：%+v（%v）", d, ok)
@@ -193,7 +199,7 @@ func TestMembersOnWrittenTypes(t *testing.T) {
 	}
 }
 
-// TestPackageMembers 交出去的那一半：包里 export 的函数与类型名补得出来，没 export 的补不出来。
+// TestPackageMembers covers the exported half: exported functions and type names in a package are offered, unexported ones are not.
 func TestPackageMembers(t *testing.T) {
 	root := "libs/test_run"
 	facts := newFacts()
@@ -207,7 +213,7 @@ func TestPackageMembers(t *testing.T) {
 		Ret: Type{Kind: Bool, Name: "boolean"}, Method: true, Owner: root + "/Run"}
 	facts.Declared[root+"/Run"] = Declared{Kind: "class", Export: true}
 	facts.Declared[root+"/Inside"] = Declared{Kind: "class"}
-	// 包导出的数：写 export 的 const 列出来，没挂的与 shared 都不列。
+	// Exported package numbers: constants marked `export` are listed; unmarked ones and shared ones are not.
 	facts.TopValues[root+"/LIMIT"] = TopValue{Typ: Type{Kind: Int, Name: "int"}, Export: true,
 		Decl: &nfast.Decl{NameText: "LIMIT", IsConst: true, Export: true}}
 	facts.TopValues[root+"/priv"] = TopValue{Typ: Type{Kind: Int, Name: "int"},
@@ -239,7 +245,7 @@ func TestPackageMembers(t *testing.T) {
 		}
 	}
 
-	// 挂名 → 包根那一张表按文件分开：两份文件各挂一个包时不能互相顶掉。
+	// Qualifier -> package-root table is stored per file: when two files each import a package, one must not overwrite the other.
 	facts.Packages[NameKey("a.nf", "tr")] = root
 	if r, ok := ReceiverIsPackage("a.nf", "tr", facts); !ok || r != root {
 		t.Errorf("a.nf 里挂的 tr 找不到包根：%q %v", r, ok)

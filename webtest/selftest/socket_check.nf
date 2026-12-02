@@ -1,14 +1,14 @@
-// 不启动浏览器，自己 listen、自己 connect 一对套接字，验这三件：
-// 一大块字节送出去、对面收回来一模一样；一条消息被切成两段送过来时能拼接回来；
-// 对面发 ping（操作码 9）时回一条 pong（操作码 10）。
+// Without starting a browser, listen and connect a socket pair locally and check three things:
+// a large byte block is echoed unchanged; a message split into two fragments is reassembled;
+// a ping from the peer (opcode 9) gets a pong (opcode 10) back.
 //
-// 掩码的四个字节由 math.set_seed 固定，所以同一份程序跑两次，送出去的字节完全一致。
+// math.set_seed fixes the four mask bytes, so two runs of this program send identical bytes.
 //
-// 跑法（在仓库根）：./nf.exe webtest/selftest/socket_check.nf
+// Run from the repository root: ./nf.exe webtest/selftest/socket_check.nf
 
 import wt from "libs/web_test"
 
-// 对面那一只套接字：读到的字节先攒起来，需要多少取多少，取完把已用掉的前段切掉。
+// The peer socket: bytes read are accumulated, taken as needed, and the consumed prefix is then removed.
 class Peer {
     sock:Socket
     kept:Bytes
@@ -23,7 +23,7 @@ class Peer {
         this.kept = bytes.join([old, block.slice(0, n)])
     }
 
-    // 收到够 size 个字节为止，返回整 size 个字节（多收的部分留在缓冲区里）
+    // Read until size bytes have arrived, return exactly size bytes (extra stays in the buffer)
     method read_up_to(size:int):Bytes {
         while (length(this.kept) < size) {
             this.pull()
@@ -46,8 +46,8 @@ class Door {
     port:int
 }
 
-// 端口从 45000 起，被占用（10104）就加一再试，最多一百个。
-// 语言里没有"绑任意端口再问得到几号"那条，所以端口号由调用方记着。
+// Ports start at 45000; on 10104 (occupied) add one and retry, up to one hundred times.
+// The language has no 'bind any port then ask its number' operation, so the caller remembers the port.
 method open_door():Door {
     let out:Door = new Door()
     let p:int = 45000
@@ -106,7 +106,7 @@ let peer:Peer = new Peer(sock: peer_sock, kept: bytes.allocate(0))
 let b:wt.Browser = wt.wrap_socket(client)
 console.print("自己连自己，端口", door.port)
 
-// 一、两万个字节压成一帧送出去，对面收回来再拆开，正文还是那一段
+// 1. A 20,000-byte payload is compressed into one frame, sent, decoded by the peer, and compared.
 let body_text:string = "x".repeat(20000)
 let frame:Bytes = wt.build_frame(body_text, from_numbers([1, 2, 3, 4]))
 let frame_size:int = length(frame)
@@ -128,7 +128,7 @@ if (!ok3) {
 }
 peer.drop(frame_size)
 
-// 二、对面把一条消息切成两段送过来：头一段 fin 没置（0x01），第二段是接续且 fin 置着（0x80）
+// 2. The peer sends one message in two fragments: the first has FIN clear (0x01), the second is a continuation with FIN set (0x80).
 let frag_head:Bytes = from_numbers([0x01, 0x02, 65, 66])
 let frag_tail:Bytes = from_numbers([0x80, 0x02, 67, 68])
 peer.send_raw(bytes.join([frag_head, frag_tail]))
@@ -138,8 +138,8 @@ if (!ok4) {
     bad = bad + 1
 }
 
-// 三、对面发一条空正文的 ping（0x89 0x00），这一侧要回 pong；后面紧跟一条完整消息，
-// 让读的那一句不必阻塞等待
+// 3. The peer sends an empty ping (0x89 0x00); this side must pong, followed by a complete message so the
+//    read does not block waiting.
 let ping:Bytes = from_numbers([0x89, 0x00, 0x81, 0x02, 65, 66])
 peer.send_raw(ping)
 let msg_b:string = b.next_message()
@@ -157,8 +157,8 @@ if (!ok7) {
     bad = bad + 1
 }
 
-// 四、答复前面先来一条不带 id 的通知：认答复那一步要跳过它，不能因为取不到 id 就抛 10092
-// （真浏览器上确实会发生：Target.attachToTarget 之后立刻来一条通知）。
+// 4. A notification without an id arrives before the reply; matching the reply must skip it and must not throw 10092.
+//    (This really happens in a browser: a notification arrives immediately after Target.attachToTarget.)
 let key_a:Bytes = from_numbers([9, 8, 7, 6])
 let key_b:Bytes = from_numbers([9, 8, 7, 6])
 let notice:Bytes = wt.build_frame("{\"method\":\"Target.targetCreated\",\"params\":{}}", key_a)
@@ -175,4 +175,4 @@ console.print("—— 自测跑完，失败", bad, "处")
 if (bad > 0) {
     exit (1, "收发那一段有 " + number.to_string(bad) + " 处不对")
 }
-console.print("全部通过")
+console.print("all passed")

@@ -1,14 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// generic_test.go 钉泛型跨包那一条：包里定义带类型参数的声明，工程里用另一种类型实例化。
-// 起真子进程走的是装载包的完整路径（`nf.json` 的依赖、包根进名字表的键），
-// 与 `pack_test.go` 那几条同一套做法。
-//
-// 写法上有一条现成的限制要避开：`new` 后面只准写一个名字，`new 包.类型(...)` 这台编译器
-// 从来不接受（`greet.Pair` 那一种类型要拿值，得走包导出的函数）。
-// 所以这里的实例都是从包导出的函数那一步生成的，工程这边用类型标注把它们接住。
-//
-// en: generic_test.go pins cross-package generics: a package defines declarations with type
+// generic_test.go pins cross-package generics: a package defines declarations with type
 // parameters and the project instantiates them with other types. These run real subprocesses
 // through the whole package-loading path (the nf.json dependency, the package root inside name
 // keys), the same way pack_test.go does.
@@ -25,11 +17,7 @@ import (
 	"testing"
 )
 
-// TestGenericPackageInstantiatesOnUsingSide 钉住"实例在用的那一侧现生成"这一句：
-// 包里那份容器存的还是源文件，它自己只把 `Counter<int>` 用了一次；
-// 工程里要的是 `Counter<string>` 与 `Counter<float>`，那两只是在工程的这一次编译里生成的。
-//
-// en: TestGenericPackageInstantiatesOnUsingSide pins "instances are built on the using side":
+// TestGenericPackageInstantiatesOnUsingSide pins "instances are built on the using side":
 // the container keeps source files, and the package itself uses Counter<int> once; the project
 // wants Counter<string> and Counter<float>, and those two come
 // into being during the project's own compile.
@@ -69,19 +57,15 @@ console.print(counters.build(7), counters.build("乙"))
 `)
 	out, code := nfRun(t, exe, filepath.Join(root, "main.nf"))
 	if code != 0 {
-		t.Fatalf("工程里实例化包里的泛型该跑通（%d）：%s", code, out)
+		t.Fatalf("instantiating a package generic in the project should work (%d): %s", code, out)
 	}
 	want := "1 甲 2.5 2.5\nCounter<int> { v: 7 } Counter<string> { v: \"乙\" }\n"
 	if out != want {
-		t.Errorf("得到 %q，要 %q", out, want)
+		t.Errorf("got %q, want %q", out, want)
 	}
 }
 
-// TestTwoPackagesWithSameGenericName 钉住包根进实例的键：两个包各有一只 `class Cell<T>`，
-// 字段不一样，工程里两只各用一次。键合在一起时打印与析构会按对方的形状走——
-// 这与工程里那只 `Pair` 与包里那只同名 `Pair` 必须分开是同一条道理，带上实参那一段也一样。
-//
-// en: TestTwoPackagesWithSameGenericName pins the package root inside an instance's key: two
+// TestTwoPackagesWithSameGenericName pins the package root inside an instance's key: two
 // packages each define a class Cell<T> with different fields, and the project uses both. Merge
 // the keys and printing and destruction follow the other one's shape - the same rule that keeps
 // a project's `Pair` apart from a package's same-named Pair, brackets and all.
@@ -124,11 +108,7 @@ console.print(x, y)
 	}
 }
 
-// TestGenericPackageRefusesProjectNames 钉住"包看不见工程"这一条不被实例化绕过：
-// 包里的泛型字段写一个只在工程里存在的类型名，报错报在包那份文件里，
-// 由工程这边写出那一只实例把它逼出来。
-//
-// en: TestGenericPackageRefusesProjectNames pins that a package still cannot see the project
+// TestGenericPackageRefusesProjectNames pins that a package still cannot see the project
 // once instantiation is involved: a generic field in the package naming a type only the project
 // defines reports inside the package's file, drawn out by the project building that instance.
 func TestGenericPackageRefusesProjectNames(t *testing.T) {
@@ -158,7 +138,7 @@ method probe(h:inner.Holder<int>) {
 probe(inner.makeHolder(1))
 `)
 	out, code := nfRun(t, exe, "check", filepath.Join(root, "main.nf"))
-	if code == 0 || !strings.Contains(out, "没有 ProjectOnly 这个类型") {
+	if code == 0 || !strings.Contains(out, "undefined type 'ProjectOnly'") {
 		t.Errorf("包里的字段写工程里的类型名该被拦住（%d）：%s", code, out)
 	}
 	if !strings.Contains(out, "inner.nf") {
@@ -166,18 +146,8 @@ probe(inner.makeHolder(1))
 	}
 }
 
-// TestTwoPackagesSameInstanceName 钉的是 `TestTwoPackagesWithSameGenericName` 没走过的那种用法：
-// 两只包各有一只 `class Cell<T>`，字段不一样，工程里两边填的是同一个实参。
-// 那一条测试填的是 `Cell<int>` 与 `Cell<string>`，两只实例的键天然不同；这里两只都叫 `Cell<int>`，
-// 给人看的那一串一模一样，只有带包根的内部键分得开。合成一格的话打印与析构会按对方的形状走，
-// 屏幕上少的是 `b: 7`，重的那一只释放时会按三只字段的形状去拆两只字段的块。
-//
-// 这一条也回答了开工前那句没裁完的问题：那里写着"实例名必须唯一，名字重复要在检查期拒掉，
-// 并且新增一句报错原话"。实测下来不需要那一句——内部键带包根，两只同名的实例本来就不是
-// 同一个位置，所以没有任何一处会重复；这一条钉的就是"本来就不是同一个位置"这一件事。
-// 报错清单因此一句没多。
-//
-// en: TestTwoPackagesSameInstanceName covers the one case TestTwoPackagesWithSameGenericName does
+// TestTwoPackagesSameInstanceName covers the case `TestTwoPackagesWithSameGenericName` does not:
+// TestTwoPackagesSameInstanceName covers the one case TestTwoPackagesWithSameGenericName does
 // not: two packages each declare class Cell<T> with different fields and the project instantiates
 // both with the same argument. There the keys differ by themselves; here both read Cell<int>, so only
 // the package root inside the internal key tells them apart. Merge them and printing loses "b: 7"

@@ -65,7 +65,7 @@ try {
 ```
 
 ```text
-10012 文本读不成数字
+10012 text does not parse as a number
 这一句两条路都跑到
 ```
 
@@ -109,7 +109,7 @@ method one() {
 try {
     one()
 } catch (code, msg, at) {
-    console.print(msg)            // 下标越界
+    console.print(msg)            // index out of bounds
 }
 ```
 

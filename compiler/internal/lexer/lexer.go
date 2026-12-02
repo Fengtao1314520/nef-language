@@ -14,12 +14,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package lexer 把 .nf 源码切成记号。
+// Package lexer tokenizes .nf source files.
 //
-// 记号种类：nl（行尾）、name（标识符与关键字）、num、str、char、op、eof。
-// 语句到行尾结束，所以 nl 是一种真记号，交给语法层当分隔符用。
-//
-// en: Package lexer splits .nf source code into tokens.
+// Token kinds are nl (newline), name (identifiers and keywords), num, str,
+// char, op, and eof. Because statements terminate at line endings, nl is
+// emitted as a distinct token for the parser to treat as a statement terminator.
 package lexer
 
 import (
@@ -61,33 +60,25 @@ func (k Kind) String() string {
 	return "?"
 }
 
-// Tok 是一个记号。Text 对 name 是标识符、对 op 是运算符本身、对 str/char 是解码后的内容。
-//
-// en: Tok is one token. For name it holds the identifier, for op the operator itself, for
-// str/char the decoded contents.
+// Tok represents a lexical token. Text holds the identifier for Name, the
+// operator lexeme for Op, and the unescaped value for Str and Char.
 type Tok struct {
 	Kind Kind
 	Text string
 	Line int
 	Col  int
 
-	// IsFloat 只对 Num 有意义：带小数点的字面量；本语言不支持科学计数法。
+	// IsFloat is set on Num tokens that contain a decimal point; scientific notation is not supported.
 	IsFloat bool
-	// Digits 只对 Num 有意义：原始写法，数字里可能含 `_`，进制可能是 0x。
+	// Digits holds the raw numeric literal for Num tokens, preserving '_' separators and any '0x' prefix.
 	Digits string
 }
 
-// Keywords 是关键字表：这些词不能作为名字使用。
-//
-// en: Keywords is the keyword table: none of these words may be used as a name.
+// Keywords lists language keywords that cannot be used as identifiers.
 var Keywords = map[string]bool{}
 
-// Reserved 收录内建类型名、容器名、内建函数名、组名、顶层预定义名。
-// 它们不是关键字，但同样不能作为名字使用。
-//
-// en: Reserved holds built-in type names, container names, built-in function names, group
-// names and top-level predefined names. They are not keywords, but they
-// too may not be used as names.
+// Reserved lists built-in type names, collection names, built-in functions,
+// standard library module names, and predefined globals that cannot be used as identifiers.
 var Reserved = map[string]bool{}
 
 func init() {
@@ -107,23 +98,15 @@ func init() {
 	}
 }
 
-// operators 按长度从长到短排列，保证最长匹配。
-//
-// en: operators is sorted longest first so that matching takes the longest operator first.
+// operators is ordered longest-first to guarantee maximal-munch matching.
 var operators = []string{
 	"++", "--", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
 	"+", "-", "*", "/", "%", "!", "=", "<", ">", "&", "|", "^", "~",
 	"(", ")", "{", "}", "[", "]", ":", ",", ";", ".",
 }
 
-// opBytes 与 operators 一一对应，预先转成字节。识别每个标点都要拿源码剩余部分
-// 比较一轮，剩余部分是 []byte，比较前先拷贝会把整趟扫描的代价抬成
-// 记号数 × 文件长度（3000 行的程序，仅词法扫描 2.9 秒；不拷贝是 7.7 毫秒）。
-//
-// en: opBytes matches operators one for one, converted to bytes up front. Recognising each
-// punctuation mark compares it against the remaining source, which is a []byte; copying that
-// remainder before comparing turns the whole pass into tokens × file length (a 3000-line
-// program took 2.9 s in the lexer alone; without the copy, 7.7 ms).
+// opBytes pre-converts operators to byte slices so prefix matching against the
+// remaining []byte input avoids per-token string allocations and quadratic copying.
 var opBytes = func() [][]byte {
 	v := make([][]byte, len(operators))
 	for i, op := range operators {
@@ -132,23 +115,38 @@ var opBytes = func() [][]byte {
 	return v
 }()
 
+// Error is a lexer diagnostic with a source location. File may be empty when
+// the caller has no path; the rendered form still uses a placeholder file name
+// so it stays in the standard file:line:col format.
 type Error struct {
+	File string
 	Line int
 	Col  int
 	Msg  string
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("第 %d 行第 %d 列：%s", e.Line, e.Col, e.Msg) }
+func (e *Error) Error() string {
+	file := e.File
+	if file == "" {
+		file = "<input>"
+	}
+	return fmt.Sprintf("%s:%d:%d: error: %s", file, e.Line, e.Col, e.Msg)
+}
 
 type Lexer struct {
+	file string
 	src  []byte
 	pos  int
 	line int
 	col  int
 }
 
-func Lex(src string) ([]Tok, error) {
-	l := &Lexer{src: []byte(src), line: 1, col: 1}
+// Lex tokenizes src without attaching a file name to diagnostics.
+func Lex(src string) ([]Tok, error) { return LexFile("", src) }
+
+// LexFile tokenizes src and records path in every diagnostic.
+func LexFile(path, src string) ([]Tok, error) {
+	l := &Lexer{file: path, src: []byte(src), line: 1, col: 1}
 	var out []Tok
 	for {
 		t, err := l.next()
@@ -182,11 +180,11 @@ func (l *Lexer) advance() byte {
 }
 
 func (l *Lexer) err(format string, args ...any) error {
-	return &Error{Line: l.line, Col: l.col, Msg: fmt.Sprintf(format, args...)}
+	return &Error{File: l.file, Line: l.line, Col: l.col, Msg: fmt.Sprintf(format, args...)}
 }
 
 func (l *Lexer) next() (Tok, error) {
-	// 跳过行内空格与制表符；\r 按空白处理（CRLF 文件常见）
+	// Skip horizontal whitespace and '\r' (for CRLF line endings).
 	for l.pos < len(l.src) {
 		c := l.src[l.pos]
 		if c == ' ' || c == '\t' || c == '\r' {
@@ -207,7 +205,7 @@ func (l *Lexer) next() (Tok, error) {
 		return Tok{Kind: NL, Text: "\n", Line: line, Col: col}, nil
 	}
 
-	// 注释：// 到行尾；/* */ 成一段，块注释不支持嵌套
+	// Comments: '//' runs to end of line; '/* ... */' is non-nesting.
 	if c == '/' && l.at(1) == '/' {
 		for l.pos < len(l.src) && l.src[l.pos] != '\n' {
 			l.advance()
@@ -219,7 +217,7 @@ func (l *Lexer) next() (Tok, error) {
 		l.advance()
 		for {
 			if l.pos >= len(l.src) {
-				return Tok{}, l.err("块注释没有完成")
+				return Tok{}, l.err("unterminated block comment")
 			}
 			if l.src[l.pos] == '*' && l.at(1) == '/' {
 				l.advance()
@@ -239,7 +237,7 @@ func (l *Lexer) next() (Tok, error) {
 		if l.pos < len(l.src) && l.src[l.pos] >= 0x80 {
 			r, _ := utf8.DecodeRune(l.src[l.pos:])
 			if isLetterRune(r) {
-				return Tok{}, l.err("标识符不许含非 ASCII 字符：%s", word+string(r))
+				return Tok{}, l.err("non-ASCII character in identifier: %s", word+string(r))
 			}
 		}
 		return Tok{Kind: Name, Text: word, Line: line, Col: col}, nil
@@ -263,11 +261,11 @@ func (l *Lexer) next() (Tok, error) {
 		}
 		rs := []rune(s)
 		if len(rs) != 1 {
-			return Tok{}, &Error{Line: line, Col: col, Msg: fmt.Sprintf("单引号里必须恰好一个字符，这里是 %q", s)}
+			return Tok{}, &Error{File: l.file, Line: line, Col: col, Msg: fmt.Sprintf("character literal must contain exactly one character, got %q", s)}
 		}
 		r := rs[0]
 		if r >= 0xD800 && r <= 0xDFFF {
-			return Tok{}, &Error{Line: line, Col: col, Msg: "代理区码点不能单独成一个字符"}
+			return Tok{}, &Error{File: l.file, Line: line, Col: col, Msg: "surrogate code point is not a valid character literal"}
 		}
 		return Tok{Kind: Char, Text: s, Line: line, Col: col}, nil
 	}
@@ -284,25 +282,22 @@ func (l *Lexer) next() (Tok, error) {
 	if c >= 0x80 {
 		r, _ := utf8.DecodeRune(l.src[l.pos:])
 		if isLetterRune(r) {
-			return Tok{}, l.err("标识符不许含非 ASCII 字符：看到 %q", string(r))
+			return Tok{}, l.err("non-ASCII character in identifier: %q", string(r))
 		}
-		return Tok{}, l.err("认不出的字符 %q", string(r))
+		return Tok{}, l.err("unexpected character %q", string(r))
 	}
-	return Tok{}, l.err("认不出的字符 %q", string(c))
+	return Tok{}, l.err("unexpected character %q", string(c))
 }
 
-// number 扫一个数字字面量：十进制、`_` 分组、`0x` 十六进制、一个小数点。
-// 不支持二进制、八进制、科学计数法。
-//
-// en: number scans a numeric literal: decimal, `_` digit groups, `0x` hexadecimal, one decimal
-// point. There is no binary, no octal, no scientific notation.
+// number scans a numeric literal: decimal digits, '_' separators, '0x' hexadecimal,
+// and an optional fractional part. Binary, octal, and scientific notation are not supported.
 func (l *Lexer) number(line, col int) (Tok, error) {
 	start := l.pos
 	if l.at(0) == '0' && (l.at(1) == 'x' || l.at(1) == 'X') {
 		l.advance()
 		l.advance()
 		if !isHexDigit(l.src[l.pos]) {
-			return Tok{}, l.err("0x 后面要跟十六进制数字")
+			return Tok{}, l.err("expected hexadecimal digits after '0x'")
 		}
 		for l.pos < len(l.src) && (isHexDigit(l.src[l.pos]) || l.src[l.pos] == '_') {
 			l.advance()
@@ -312,15 +307,15 @@ func (l *Lexer) number(line, col int) (Tok, error) {
 		for l.pos < len(l.src) && (isDigit(l.src[l.pos]) || l.src[l.pos] == '_') {
 			l.advance()
 		}
-		// 不支持八进制；0 开头后还跟着多位数字的写法（如 0644）不能静默按十进制接受
+		// Reject multi-digit integer literals with a leading '0' (such as 0644) rather than silently treating them as decimal.
 		raw := strings.ReplaceAll(string(l.src[intStart:l.pos]), "_", "")
 		if len(raw) > 1 && raw[0] == '0' {
-			return Tok{}, l.err("%s 这种 0 开头的写法不认：没有八进制，要写十进制就照实写", string(l.src[intStart:l.pos]))
+			return Tok{}, l.err("leading zero in integer literal %s is not allowed (octal literals are not supported)", string(l.src[intStart:l.pos]))
 		}
 	}
 	isFloat := false
 	if l.pos < len(l.src) && l.src[l.pos] == '.' {
-		// `1.` 后面不接数字时不算小数点：该点属于成员访问
+		// A trailing '.' not followed by a digit belongs to a member access rather than a float literal.
 		if l.pos+1 < len(l.src) && isDigit(l.src[l.pos+1]) {
 			isFloat = true
 			l.advance()
@@ -332,21 +327,18 @@ func (l *Lexer) number(line, col int) (Tok, error) {
 	digits := string(l.src[start:l.pos])
 	if l.pos < len(l.src) && (isNameStart(l.src[l.pos])) {
 		r := l.src[l.pos]
-		return Tok{}, l.err("数字后面直接跟了名字（%s 认不出）", digits+string(r))
+		return Tok{}, l.err("invalid identifier suffix on numeric literal %s", digits+string(r))
 	}
 	return Tok{Kind: Num, Text: digits, Digits: digits, IsFloat: isFloat, Line: line, Col: col}, nil
 }
 
-// quoted 扫一段带引号的内容，接受五个转义序列，其余报错。
-//
-// en: quoted scans a quoted literal, accepting the five escape sequences and reporting an
-// error for anything else.
+// quoted scans a string or character literal and decodes the supported escape sequences.
 func (l *Lexer) quoted(quote byte) (string, error) {
-	l.advance() // 起始引号
+	l.advance() // opening quote
 	var b strings.Builder
 	for {
 		if l.pos >= len(l.src) || l.src[l.pos] == '\n' {
-			return "", l.err("字符串没有完成就换行了")
+			return "", l.err("unterminated string literal")
 		}
 		c := l.advance()
 		if c == quote {
@@ -357,7 +349,7 @@ func (l *Lexer) quoted(quote byte) (string, error) {
 			continue
 		}
 		if l.pos >= len(l.src) {
-			return "", l.err("反斜杠后面没有东西")
+			return "", l.err("unterminated escape sequence")
 		}
 		switch n := l.advance(); n {
 		case 'n':
@@ -370,13 +362,13 @@ func (l *Lexer) quoted(quote byte) (string, error) {
 			b.WriteByte('\\')
 		case 'u':
 			if l.pos+4 > len(l.src) {
-				return "", l.err("\\u 后面要跟四个十六进制数字")
+				return "", l.err("expected four hexadecimal digits after '\\u'")
 			}
 			var v int
 			for i := 0; i < 4; i++ {
 				h := l.src[l.pos+i]
 				if !isHexDigit(h) {
-					return "", l.err("\\u 后面要跟四个十六进制数字")
+					return "", l.err("expected four hexadecimal digits after '\\u'")
 				}
 				v = v*16 + hexVal(h)
 			}
@@ -384,7 +376,7 @@ func (l *Lexer) quoted(quote byte) (string, error) {
 			l.col += 4
 			b.WriteRune(rune(v))
 		default:
-			return "", l.err("不认识的转义 \\%s", string(n))
+			return "", l.err("unknown escape sequence '\\%s'", string(n))
 		}
 	}
 }
@@ -396,23 +388,20 @@ func isNameStart(c byte) bool {
 }
 func isNamePart(c byte) bool { return isNameStart(c) || isDigit(c) }
 
-// isLetterRune 判断一个非 ASCII 字符是否形似字母，只用于在标识符之后报告"含非 ASCII 字符"。
-// 取值覆盖 Unicode 的字母与汉字区段，满足该用途且不必引入 unicode 表。
-//
-// en: isLetterRune decides whether a non-ASCII character looks like a letter. It is only used
-// to report "identifier contains non-ASCII characters" after an identifier, so the Unicode
-// letter and ideograph ranges are enough and no unicode table needs to be imported.
+// isLetterRune reports whether a non-ASCII rune falls in common Unicode letter
+// or ideograph blocks so the lexer can diagnose non-ASCII identifiers without
+// importing the full unicode tables.
 func isLetterRune(r rune) bool {
 	switch {
-	case r >= 0x00C0 && r <= 0x024F: // 拉丁扩展
+	case r >= 0x00C0 && r <= 0x024F: // Latin Extended
 		return true
-	case r >= 0x0400 && r <= 0x04FF: // 西里尔
+	case r >= 0x0400 && r <= 0x04FF: // Cyrillic
 		return true
-	case r >= 0x3040 && r <= 0x30FF: // 日文假名
+	case r >= 0x3040 && r <= 0x30FF: // Hiragana and Katakana
 		return true
-	case r >= 0x4E00 && r <= 0x9FFF: // 汉字
+	case r >= 0x4E00 && r <= 0x9FFF: // CJK Unified Ideographs
 		return true
-	case r >= 0xAC00 && r <= 0xD7AF: // 韩文
+	case r >= 0xAC00 && r <= 0xD7AF: // Hangul Syllables
 		return true
 	}
 	return false

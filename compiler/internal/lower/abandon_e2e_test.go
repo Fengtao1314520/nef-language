@@ -1,14 +1,20 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// abandon_e2e_test.go 覆盖抛出跨过的中间帧的释放逻辑。
+// abandon_e2e_test.go covers the release logic for intermediate frames crossed by a throw.
 //
-// 抛出要从写 throw 的那一帧往外走到接住块为止：本帧登记的句柄在 @throw 之前释放；
-// 若缺少跨帧处理，中间那几帧登记的句柄无人释放，接住块自身 try 体里登记的同样无人释放。
-// 泄漏以整块为单位，表现为 heap_e2e_test.go 里"跨两帧抛"那一条的每轮堆用量持续增长。
+// A throw walks outward from the frame that wrote throw until the catch block: handles registered
+// in the current frame are released before @throw; without cross-frame handling, handles
+// registered in intermediate frames are never released, and those registered in the catch block's
+// own try body are likewise never released.
+// Leaks are in whole-block units, manifesting as steadily growing per-round heap usage in the
+// "throw across two frames" case in heap_e2e_test.go.
 //
-// 机制是把帧内清理记录附加到处理器链：登记过句柄的帧在开场附加一条（@push_abandon），
-// @throw_walk 走到时跳进那一帧尾部的清理代码，释放完成后调用 @throw_walk 继续向外走。
-// 两侧都要固定：不漏释放，也**不多释放**——接住块还要读的那些名字必须保持有效。
+// The mechanism attaches in-frame cleanup records to the handler chain: a frame that registered
+// handles appends one at the start (@push_abandon); when @throw_walk reaches it, it jumps into
+// that frame's tail cleanup code, and after release completes calls @throw_walk to continue
+// outward.
+// Both sides must be pinned: no missed releases, and **no extra releases** - the names the catch
+// block still reads must remain valid.
 
 package lower_test
 
@@ -19,8 +25,10 @@ import (
 	"neflang.org/nf/internal/ir"
 )
 
-// crossSrc 是三帧：top 接住、middle 是中间帧（登记了一个句柄）、deep 写 throw。
-// 三帧都持有对象；接住块读的 held 声明在 try 之外——它一个都不许被释放。
+// crossSrc is three frames: top catches, middle is the intermediate frame (registered one
+// handle), deep writes throw.
+// All three frames hold objects; the held that the catch block reads is declared outside the try
+// - none of it may be released.
 const crossSrc = `
 method deep(n:int) {
     throw (130, "从最里头抛")
@@ -47,17 +55,21 @@ method top(n:int):int {
 console.print(top(7))
 `
 
-// TestCrossFrameThrowReleasesMiddleFrames 是端到端用例：中间帧与接住块所在层的登记都已释放，
-// 而 try 之外声明的句柄在接住块里仍可读——释放它会销毁仍在使用的对象。
+// TestCrossFrameThrowReleasesMiddleFrames is the end-to-end case: registrations in the
+// intermediate frame and the catch block's level are all released, while handles declared outside
+// the try are still readable in the catch block - releasing them would destroy objects still in
+// use.
 func TestCrossFrameThrowReleasesMiddleFrames(t *testing.T) {
 	got, code := run(t, crossSrc)
 	if want := "130 从最里头抛 3\n-130\n"; got != want || code != 0 {
-		t.Fatalf("跨帧抛出这一趟不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("cross-frame throw trip is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestCrossFrameThrowPadsChainBalance 检查处理器链的释放配对：接住块里再向外抛，两层各释放各的；
-// 接住块读得到外层 try 体里登记的句柄（它已被内层抛出走过一次，槽位抹成 0 才是正确状态）。
+// TestCrossFrameThrowPadsChainBalance checks the handler chain's release pairing: throwing
+// outward again from a catch block, each layer releases its own; the catch block can read handles
+// registered in the outer try body (it has been walked once by the inner throw, and the slot
+// being zeroed is the correct state).
 func TestCrossFrameThrowPadsChainBalance(t *testing.T) {
 	got, code := run(t, `
 method boom(n:int) {
@@ -88,9 +100,9 @@ console.print(outer(9))
 	}
 }
 
-// TestCaughtThrowKeepsChainForLaterOne 固定这一点：接住块走完、帧从 Ret 退出后，处理器链必须干净。
-// 标记未摘除时，后来一次无人接住的抛出会先撞上指向死帧的旧标记——跳进去既不报错、
-// 也不打印，以退出码 0 结束。接住块那条路径曾出现过同一问题，本用例覆盖帧内清理记录这条路径。
+// TestCaughtThrowKeepsChainForLaterOne pins this: after the catch block finishes and the frame exits
+// through Ret, the handler chain must be clean. If the mark is not removed, a later uncaught throw
+// process exits 0. The catch-block path once had the same problem; this case covers the frame cleanup record path.
 func TestCaughtThrowKeepsChainForLaterOne(t *testing.T) {
 	got, code := run(t, `
 method deep(n:int) {
@@ -112,14 +124,14 @@ let x:int = caught()
 console.print(x)
 throw (132, "这一趟没人接")
 `)
-	if want := "-131\n出错了（132）：这一趟没人接（在 t.nf 19:1）\n"; got != want || code != 1 {
+	if want := "-131\nerror (132): 这一趟没人接 (at t.nf:19:1)\n"; got != want || code != 1 {
 		t.Fatalf("接住之后再抛不对：\n got %q 码 %d\nwant %q 码 1", got, code, want)
 	}
 }
 
-// TestUncaughtThrowStillReleasesFrames 覆盖该机制带来的附加效果：无人接住的路径同样从链头逐帧
-// 走过，中间各帧的释放在打印"出错了"之前全部完成。程序随即退出、内存由操作系统回收，
-// 但语义规则"每一层被摆掉的容器都析构"不取决于是否存在接住块。
+// TestUncaughtThrowStillReleasesFrames covers an extra effect of that mechanism: the uncaught path
+// also walks the chain head frame by frame, with all intermediate frames released before the "error"
+// container installed in a layer is destroyed" does not depend on whether a catch block exists.
 func TestUncaughtThrowStillReleasesFrames(t *testing.T) {
 	got, code := run(t, `
 class Row {
@@ -134,14 +146,14 @@ method middle(n:int) {
 }
 middle(2)
 `)
-	if want := "出错了（135）：没人接（在 t.nf 6:5）\n" +
-		"    t.nf 6:5 deep\n    t.nf 10:5 middle\n    t.nf 12:1 t.nf\n"; got != want || code != 1 {
+	if want := "error (135): 没人接 (at t.nf:6:5)\n" +
+		"    t.nf:6:5 deep\n    t.nf:10:5 middle\n    t.nf:12:1 t.nf\n"; got != want || code != 1 {
 		t.Fatalf("没人接那一条不对：\n got %q 码 %d\nwant %q 码 1", got, code, want)
 	}
 }
 
-// TestThrowIntoUntakenBranch 固定开场清零的登记槽位：未走到的分支里也可能登记了句柄，
-// 帧内清理记录释放"本帧登记过的全部"——该槽位若残留上次调用的旧值，释放会拿无效值当句柄。
+// TestThrowIntoUntakenBranch pins the slot zeroed at entry: a branch never taken may still have
+// if a stale value from an earlier call remained in that slot, the release would treat an invalid value as a handle.
 func TestThrowIntoUntakenBranch(t *testing.T) {
 	got, code := run(t, `
 method risky(n:int):int {
@@ -165,7 +177,7 @@ console.print(total)
 	if want := "680\n"; got != want || code != 0 {
 		t.Fatalf("没走到的那一支：\n got %q 码 %d\nwant %q", got, code, want)
 	}
-	// 中间码那一侧：开场先把登记槽位抹成 0，挂帧内清理记录紧随其后
+	// On the IR side: entry first zeroes the registration slot, and the frame cleanup record is installed right after
 	fn := findFn(progOf(t, `
 method risky(n:int):int {
     let far:list<int> = [n]
@@ -175,7 +187,7 @@ method risky(n:int):int {
 console.print(risky(1))
 `), "risky")
 	if len(fn.Body) < 2 {
-		t.Fatal("risky 的帧是空的")
+		t.Fatal("risky 的frame is empty")
 	}
 	mv, ok := fn.Body[0].(*ir.Mov)
 	if !ok || mv.S != ir.K(0) {
@@ -186,7 +198,7 @@ console.print(risky(1))
 	}
 }
 
-// findPad 返回帧尾那段帧内清理记录在 f.Body 中的起始下标（按标记记录的 Pad 标签查找对应 Lbl）。
+// findPad returns the start index in f.Body of the frame-tail cleanup section (it finds the Lbl matching the Pad label of the mark record).
 func findPad(f *ir.Func) (int, ir.Label) {
 	var pad ir.Label
 	found := false
@@ -207,8 +219,8 @@ func findPad(f *ir.Func) (int, ir.Label) {
 	return -1, pad
 }
 
-// TestAbandonPadShape 固定中间码那一段的形状：帧尾一段清理代码（按反序释放完毕后再调用 @throw_walk），
-// 每一处 Ret 之前都摘一次标记。接住块路径的 PopHandler 由 tryStmt 自己发射，不在本用例范围内。
+// TestAbandonPadShape pins the shape of that IR section: frame-tail cleanup code (release in reverse
+// PopHandler is emitted by tryStmt itself and is outside this case.
 func TestAbandonPadShape(t *testing.T) {
 	p := progOf(t, crossSrc)
 	for _, name := range []string{"middle", "top"} {
@@ -235,13 +247,13 @@ func TestAbandonPadShape(t *testing.T) {
 			t.Fatalf("%s 清理段里一笔都没还", name)
 		}
 	}
-	// 未登记过句柄的帧不发射标记：deep 只有一个 throw，帧内没有登记任何块
+	// A frame that never registered a handle emits no mark: deep has one throw and no registered block
 	if f := findFn(p, "deep"); f != nil {
 		if at, _ := findPad(f); at >= 0 {
 			t.Fatalf("deep 没登记过任何东西，不该挂帧内清理记录")
 		}
 	}
-	// 每一处 Ret 之前那条标记：middle 与 top 各有一处 return
+	// The mark before each Ret: middle and top each have one return
 	for _, name := range []string{"middle", "top"} {
 		f := findFn(p, name)
 		for i, in := range f.Body {
@@ -251,7 +263,7 @@ func TestAbandonPadShape(t *testing.T) {
 			if i == 0 {
 				t.Fatalf("%s 第一帧就是 Ret？", name)
 			}
-			// 清理段排在帧的最后，Ret 之前那一条必须是摘标记（PopHandler）
+			// The cleanup section goes last in the frame, and the instruction before Ret must pop the mark (PopHandler)
 			if _, ok := f.Body[i-1].(*ir.PopHandler); !ok {
 				t.Fatalf("%s 第 %d 条是 Ret，前一条不是摘标记：%s", name, i, f.Body[i-1])
 			}
@@ -259,10 +271,10 @@ func TestAbandonPadShape(t *testing.T) {
 	}
 }
 
-// TestAbandonRecordLivesInFrame 固定那条记录**分配在帧槽上**（而不是堆上）：
-// 挂标记的指令之前不发生任何堆分配，且交给标记的 Rec 是五个连续槽位中编号最大的一个——
-// 运行期从它向上遍历五格（+0…+32），若交出第一个槽位，+32 会越出这段帧槽，
-// 帧内清理记录读到的就是其他用途的槽位。
+// TestAbandonRecordLivesInFrame pins that the record is **allocated in a frame slot**, not on the
+// heap: no heap allocation happens before the mark instruction, and the Rec handed to the mark is
+// the highest-numbered of five consecutive slots. At run time the walker goes up five slots from
+// the frame cleanup record would read slots used for something else.
 func TestAbandonRecordLivesInFrame(t *testing.T) {
 	p := progOf(t, crossSrc)
 	f := findFn(p, "middle")
@@ -270,7 +282,7 @@ func TestAbandonRecordLivesInFrame(t *testing.T) {
 		t.Fatal("middle 没排出来")
 	}
 	if len(f.Body) < 2 {
-		t.Fatal("middle 的帧是空的")
+		t.Fatal("middle 的frame is empty")
 	}
 	pa, ok := f.Body[1].(*ir.PushAbandon)
 	if !ok {
@@ -286,8 +298,8 @@ func TestAbandonRecordLivesInFrame(t *testing.T) {
 	}
 }
 
-// TestAbandonPadReleasesEveryFrameOnce 用堆内存占用量验证同一件事：三帧各登记一个句柄，抛出跨过
-// 中间那一帧——释放干净后，两万圈跑完堆用量应停留在最初水平。
+// TestAbandonPadReleasesEveryFrameOnce verifies the same thing with heap usage: three frames each
+// heap usage at its starting level.
 func TestAbandonPadReleasesEveryFrameOnce(t *testing.T) {
 	const src = `
 method deep(n:int) {
@@ -316,7 +328,7 @@ for (i:int from 0 until 20000) {
 console.print(total)
 `
 	out, used := runHeap(t, src)
-	// 每一圈：0 - 130 + length(held) = -127，两万圈
+	// Each round: 0 - 130 + length(held) = -127, over 20,000 rounds
 	if strings.TrimSpace(strings.Split(out, "\n")[0]) != "-2540000" {
 		t.Fatalf("数不对：%q", out)
 	}

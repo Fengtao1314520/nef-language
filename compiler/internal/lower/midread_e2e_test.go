@@ -7,25 +7,30 @@ import (
 	"testing"
 )
 
-// 规则：一个式子中间那几步当场产生的值，语句走到尽头按产生的反序释放。
+// Rule: the values produced on the spot by the intermediate steps of an expression are released
+// in reverse order of production when the statement reaches its end.
 //
-// 这一族的错误形态不是"泄漏"而是"释放过早"：中间那一步的值若被下一句、桶里那个位置、
-// 或接住它的一侧还要使用，当场释放就是继续使用一个已释放的句柄。所以每一段都先把值
-// 读出来核对，再量堆。读一个位置不交出那个值，中间那几步里
-// 拼接、切出、拷出的那几块仍按这一条归还；下面每一段都只把同一个位置读一次或读两次，
-// 读两遍的段落用来证明那个位置没被读空。
+// The error form of this family is not "leak" but "release too early": if the value of an
+// intermediate step is still to be used by the next statement, the position in the bucket, or the
+// side that catches it, releasing it on the spot is continuing to use an already-released handle.
+// So each segment first reads out the values to verify, then measures the heap. Reading a position
+// does not hand out that value; the blocks concatenated, sliced out, and copied out in the
+// intermediate steps are still returned according to this rule; each segment below only reads the
+// same position once or twice, and the segments that read twice are used to prove that position
+// was not read empty.
 //
-// 顺序有要求：run() 的断言都放在 heapSlope 之前——heapSlope 会设 NEF_HEAP，
-// 之后的 run() 输出会多一行 `heap …`。
+// Order matters: all run() assertions are placed before heapSlope - heapSlope sets NEF_HEAP,
+// subsequent run() output will have an extra `heap ...` line.
 
-// TestMidReadValuesStillRight 九种写法各跑一遍，值一个都不能变。
+// TestMidReadValuesStillRight: runs each of the nine spellings once; not a single value may
+// change.
 func TestMidReadValuesStillRight(t *testing.T) {
 	got, code := run(t, `let xs:list<list<int>> = [[1, 2], [3, 4]]
 xs[0][0];
 console.print(length(xs), xs[1][0])
 `)
 	if got != "2 3\n" || code != 0 {
-		t.Fatalf("这一句没人接住、中间那一步读走的那一条：\n got %q 码 %d\nwant \"2 3\\n\"", got, code)
+		t.Fatalf("this statement is not caught, the one read out by the intermediate step:\n got %q code %d\nwant \"2 3\\n\"", got, code)
 	}
 
 	got, code = run(t, `let d:dict<string, list<int>> = {"甲": [1, 2], "乙": [3]}
@@ -33,7 +38,7 @@ d["甲"][0];
 console.print(length(d), d["乙"][0])
 `)
 	if got != "2 3\n" || code != 0 {
-		t.Fatalf("字典那一格再点一下：\n got %q 码 %d\nwant \"2 3\\n\"", got, code)
+		t.Fatalf("the dict cell poked again:\n got %q code %d\nwant \"2 3\\n\"", got, code)
 	}
 
 	got, code = run(t, `struct Rec {
@@ -45,7 +50,7 @@ cs[1].n;
 console.print(cs[0].n, cs[1].n)
 `)
 	if got != "7 8\n" || code != 0 {
-		t.Fatalf("值类型那一格读出来的拷贝拆掉之后，那一格照旧读得到：\n got %q 码 %d\nwant \"7 8\\n\"", got, code)
+		t.Fatalf("after the copy read out of the value-type cell is dismantled, that cell is still readable:\n got %q code %d\nwant \"7 8\\n\"", got, code)
 	}
 
 	got, code = run(t, `let xs:list<list<int>> = [[1, 2], [3, 4]]
@@ -53,7 +58,7 @@ console.print(xs[0][0], xs[0][1])
 console.print(length(xs))
 `)
 	if got != "1 2\n2\n" || code != 0 {
-		t.Fatalf("读两遍都读得到，容器那一格不空：\n got %q 码 %d\nwant \"1 2\\n2\\n\"", got, code)
+		t.Fatalf("reading twice both succeed, the container cell is not empty:\n got %q code %d\nwant \"1 2\\n2\\n\"", got, code)
 	}
 
 	got, code = run(t, `let xs:list<list<int>> = [[1, 2]]
@@ -61,7 +66,7 @@ let t:int = xs[0][0];
 console.print(t)
 `)
 	if got != "1\n" || code != 0 {
-		t.Fatalf("声明的初值里中间那一步：\n got %q 码 %d\nwant \"1\\n\"", got, code)
+		t.Fatalf("the intermediate step in a declaration's initial value:\n got %q code %d\nwant \"1\\n\"", got, code)
 	}
 
 	got, code = run(t, `method tail(rows:list<list<int>>):list<int> {
@@ -71,7 +76,7 @@ let back:list<int> = tail([[5, 6]])
 console.print(back[0], back[1])
 `)
 	if got != "5 6\n" || code != 0 {
-		t.Fatalf("return 交回的是摘出来的那一格：\n got %q 码 %d\nwant \"5 6\\n\"", got, code)
+		t.Fatalf("what return hands back is the cell that was taken out:\n got %q code %d\nwant \"5 6\\n\"", got, code)
 	}
 
 	got, code = run(t, `class Node {
@@ -110,9 +115,9 @@ console.print(sum, length(xs))
 	}
 }
 
-// TestMidReadIntoCell 交进容器那个位置的值不算"没人接住"：`add`、`insert_at`、`d[键]=值`、
-// `d.set(key, value)` 四个落点都把句柄留在位置里，持有者就是那个位置。窗口逻辑要把它们挑出去，
-// 其余的中间步骤照常释放。
+// TestMidReadIntoCell treats a value handed into a container slot as "not uncaught": `add`, `insert_at`, `d[key]=value`,
+// and `d.set(key, value)` all leave the handle in the slot, and the slot is the holder. The window logic must exclude these,
+// while releasing the other intermediate steps as usual.
 func TestMidReadIntoCell(t *testing.T) {
 	got, code := run(t, `let ys:list<list<int>> = [[1, 2], [3, 4]]
 let xs:list<list<int>> = [[9]]
@@ -156,8 +161,8 @@ console.print(xs[1][0], xs[1][1])
 	}
 }
 
-// TestMidReadRemoveAndContains remove／contains 的键只被比较一次，不留在表里：例程结束即释放。
-// 释放时机必须排在 `@map_remove`／`@map_contains` 发出之后，早一步比较的对象就是一段已释放的文本。
+// TestMidReadRemoveAndContains: keys for remove/contains are only compared once and are not left in the table, so the routine releases them on exit.
+// The release must be placed after `@map_remove`/`@map_contains` is emitted; any earlier and the compared object is already-freed text.
 func TestMidReadRemoveAndContains(t *testing.T) {
 	got, code := run(t, `let ks:list<string> = ["甲", "乙"]
 let d:dict<string, int> = {"甲": 1, "乙": 2, "丙": 3}
@@ -188,8 +193,8 @@ console.print(a.index_of(4), a.index_of(9), length(a))
 	}
 }
 
-// TestDictGetStillKeepsBothPaths `d.get(键, 默认)` 两条路读回来的都是借来的那一份：命中就是字典那个位置，
-// 没命中就是调用方自己带进来的那一个默认值。两条都不许接给名字，读了字典也不变。
+// TestDictGetStillKeepsBothPaths checks that both outcomes of `d.get(key, default)` return a borrowed value: a hit returns the dict's
+// slot, a miss returns the caller's default. Neither may be captured by a name, and reading the dict leaves it unchanged.
 func TestDictGetStillKeepsBothPaths(t *testing.T) {
 	got, code := run(t, `let d:dict<string, list<int>> = {"甲": [1, 2]}
 console.print(d.get("甲", [9])[0], d.get("甲", [9])[1])
@@ -200,8 +205,8 @@ console.print(d.get("乙", [7, 8])[0], d.get("乙", [7, 8])[1], length(d))
 	}
 }
 
-// TestMidReadSweep 每轮各读一次：两种圈数之差除以圈数就是每轮留下的字节数，应为 0。
-// 一个 list<int> 连头带那两个位置是 88 字节，一个 class 对象是 16 字节——修复之前每轮就留下这么多。
+// TestMidReadSweep reads once per round: the difference between the two round counts divided by the count is the bytes left per round, and must be 0.
+// A list<int> is 88 bytes including its header and two slots, and a class object is 16 bytes - that is what each round leaked before the fix.
 func TestMidReadSweep(t *testing.T) {
 	const stmt = `let total:int = 0
 for (i:int from 0 until @N@) {
@@ -219,9 +224,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `
-	// 等号左边那一条路径此前直接写成 `xs[0][0] = 7;`，现行规则在检查阶段就拒绝它（连续取下标的
-	// 写入不支持）。读一个位置现在也不交出来，所以要改内层那一条就把它摘下来再改：`remove_at` 交出的
-	// 那一条归这个名字，改完要么放回去，要么就让它出作用域。
+	// The left-hand path used to be written directly as `xs[0][0] = 7;`; current rules refuse it at check time (writing through
+	// consecutive subscripts is not supported). Reading a slot no longer hands over its value, so changing the inner one means taking it
+	// out first: what `remove_at` hands over belongs to this name, and after the change it is either put back or allowed to go out of scope.
 	const assign = `let total:int = 0
 for (i:int from 0 until @N@) {
     let xs:list<list<int>> = [[1, 1], [1, 1]]
@@ -246,7 +251,8 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `
-	// 印得多的那几段只跑三圈，先把输出核对完再量堆
+	// The segments that print more only run three rounds; the output is checked before measuring the heap
+	// so extra printed lines do not disturb the measurement.
 	if got, code := run(t, strings.ReplaceAll(recv, "@N@", "3")); got != "7\n7\n7\n3\n" || code != 0 {
 		t.Fatalf("接收者那一段跑坏了：码 %d got %q", code, got)
 	}
@@ -267,8 +273,8 @@ console.print(total)
 	}
 }
 
-// TestUnboxOfABorrowKeepsTheBox 覆盖这一条：顺着读的那一次装箱与拆箱得到的还是同一份借用，
-// 盒子与容器那个位置都不改动。同一个盒子里的值读两遍都得是它，走完一遍容器仍然是满的。
+// TestUnboxOfABorrowKeepsTheBox checks that boxing and unboxing along a read keeps the same borrow,
+// leaving the box and the container slot untouched. Reading the value twice from the same box must return the same value, and the container stays full afterwards.
 func TestUnboxOfABorrowKeepsTheBox(t *testing.T) {
 	got, code := run(t, `class Circle {
     r:float
@@ -301,7 +307,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `
-	// `kind()` 只是把一个读出来的数带回来，避免这一段因为不打印而把整条链优化掉
+	// `kind()` just carries a read number back so the optimizer cannot remove the whole chain because nothing prints it
 	if got, code := run(t, strings.ReplaceAll(circleMethod, "@N@", "3")); got != "3\n" || code != 0 {
 		t.Fatalf("拆出来调方法那一段跑坏了：码 %d got %q", code, got)
 	}

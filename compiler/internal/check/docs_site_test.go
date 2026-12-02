@@ -11,51 +11,30 @@ import (
 	"testing"
 )
 
-// 站上 `site/stdlib/` 那十四页里"说明"那一句与这张表的 Zh 必须是同一句话：站上那一句要原样出现在
-// 表里这一句里。表里可以多带一层细节，不可以换一种说法——换了就等于屏幕上与网页上说法不一致，
-// 而这张表现在是内建动作说明文字的出处。
-//
-// 站上两种表都要识别：一行一个动作的那种（045–048、050–058）与三种容器合在一张上对照的那种（049）。
-// 一个单元格并列写两个动作的那种（`s.to_upper()`、`s.to_lower()` 共用一句"转换大小写"）不进逐句比对：
-// 那一句同时说两件事，落到单独一个动作上不成立。这种动作只要求站上那一页写到过它。
-func TestStdDocZhCarriesTheSiteSentence(t *testing.T) {
+// The standard-library pages must mention every built-in action that has hover documentation.
+// The site prose stays in Chinese, so this test checks coverage only: it never binds the English
+// hover text to a particular Chinese sentence.
+func TestStdDocsCoverDocumentedActions(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "site", "stdlib")
-	say, present, err := siteSentences(dir)
+	_, present, err := siteSentences(dir)
 	if err != nil {
-		t.Fatalf("读站上那十四页失败：%v", err)
+		t.Fatalf("reading the standard-library pages failed: %v", err)
 	}
-	if len(say) < 90 || len(present) < 140 {
-		t.Fatalf("从站上只抽出 %d 句、只认到 %d 个动作，抽法大概错了", len(say), len(present))
+	if len(present) < 140 {
+		t.Fatalf("only recognized %d actions on the site, extraction is probably wrong", len(present))
 	}
-	merged := 0
 	for _, k := range StdDocKeys() {
-		if k == "length" {
-			// 长度这一个写法在站上按四种形状各写一句（码点个数、有多少个字节……），
-			// 表里那句是合起来说的，不参与逐句比对
-			continue
+		if !present[k] {
+			t.Errorf("%s has hover documentation but no row on the site", k)
 		}
-		s, ok := say[k]
-		if !ok {
-			if !present[k] {
-				t.Errorf("%s 在站上的表里一行都没有", k)
-			}
-			merged++
-			continue
-		}
-		if !strings.Contains(cleanCell(stdDocs[k].Zh), cleanCell(s)) {
-			t.Errorf("%s 两边不是同一句\n站上：%q\n表里：%q", k, s, stdDocs[k].Zh)
-		}
-	}
-	if merged > 0 {
-		t.Logf("可比对 %d 句，与另一个动作并列在同一行里、只登记写到过的 %d 个", len(say), merged)
 	}
 }
 
-// siteShapeColumns 是容器那一张表里各列对应的形状：作用 | list | dict | hashset。
+// siteShapeColumns are the shapes corresponding to each column in the container table: action |
+// list | dict | hashset.
 var siteShapeColumns = []string{"list", "dict", "hashset"}
 
-// siteShortNames 是"一行一个动作"那种表里短接收者对应的形状：站上写 `s.trim()`、`b.slice()`、`p.wait()`、
-// `j.kind()`（`j` 是 JSON 那一棵树，它的读取也写成成员）。
+// siteShortNames map the short receivers used on the site to the table's type names.
 var siteShortNames = map[string]string{
 	"s": "string",
 	"b": "bytes",
@@ -63,7 +42,8 @@ var siteShortNames = map[string]string{
 	"j": "json",
 }
 
-// siteSentences 抽出每个落点名对应的那一句说明，另外给一张"这个动作在站上写到过"的表。
+// siteSentences extracts action names from every markdown table row and returns both the first
+// sentence of a single-action row and a set of all mentioned actions.
 func siteSentences(dir string) (map[string]string, map[string]bool, error) {
 	say := map[string]string{}
 	present := map[string]bool{}
@@ -116,7 +96,7 @@ func siteSentences(dir string) (map[string]string, map[string]bool, error) {
 			}
 			if len(shapes) == 1 {
 				if key, ok := siteKey(shapes[0]); ok {
-					setFirst(say, key, sentence)
+					setFirst(say, key, firstSentence(sentence))
 				}
 			}
 		}
@@ -124,7 +104,7 @@ func siteSentences(dir string) (map[string]string, map[string]bool, error) {
 	return say, present, nil
 }
 
-// splitRow 把一行 markdown 表格拆成各个单元格：去掉首尾的竖线，去掉行内代码的反引号，空的单元格与分隔行丢掉。
+// splitRow splits a markdown table row into cells, stripping backticks and separator rows.
 func splitRow(line string) []string {
 	parts := strings.Split(strings.Trim(line, "|"), "|")
 	out := make([]string, 0, len(parts))
@@ -138,7 +118,7 @@ func splitRow(line string) []string {
 	return out
 }
 
-// callShapes 取一个单元格里写着的每一个调用形状，只留括号之前那一段名字。
+// callShapes takes every call shape written in a cell, keeping the name before the parentheses.
 func callShapes(cell string) []string {
 	var out []string
 	for _, piece := range strings.Split(cell, "、") {
@@ -152,7 +132,7 @@ func callShapes(cell string) []string {
 	return out
 }
 
-// memberNames 只取成员名（点号后面那一段），给容器那一张表按列拼落点名用。
+// memberNames takes the member name after the dot from each call shape.
 func memberNames(cell string) []string {
 	var out []string
 	for _, shape := range callShapes(cell) {
@@ -165,9 +145,7 @@ func memberNames(cell string) []string {
 	return out
 }
 
-// siteKey 把站上写的调用形状换成这张表的落点名：组名打全的那种直接用（`console.print`、`text.join`），
-// 类型名打全的那种换成小写形状名（`Socket.close()` 换成 `socket.close`），`length` 本来就只有一个名字，
-// 剩下的短接收者按 siteShortNames 映射。
+// siteKey maps a call shape written on the site to this table's dotted name.
 func siteKey(shape string) (string, bool) {
 	if shape == "length" {
 		return "length", true
@@ -192,36 +170,21 @@ func setFirst(out map[string]string, key, sentence string) {
 	if _, ok := out[key]; ok {
 		return
 	}
-	out[key] = firstSentence(sentence)
+	out[key] = sentence
 }
 
-// firstSentence 取到第一个句号为止；站上有些说明写得很长，这里只比那第一句。
-// 句号是三个字节的一个汉字标点，切的时候要把整个切进来，不然抽出的句子尾上是断开的半个字节。
+// firstSentence takes text up to the first sentence-ending punctuation mark.
 func firstSentence(s string) string {
 	s = strings.TrimSpace(s)
-	if i := strings.Index(s, "。"); i >= 0 {
-		return s[:i+len("。")]
+	if i := strings.IndexAny(s, "。."); i >= 0 {
+		return s[:i+1]
 	}
 	return s
 }
 
-// cleanCell 去掉比对时不该参与比对的内容：反引号、空白、粗体记号，页内链接
-// （`[字节块](/stdlib/047_bytes)` 在屏幕上只会是一串无用的路径，表里写的是"字节块"三个字），
-// 以及"（见下文某一节）"这种只有站在那一页上才成立的指路。
-func cleanCell(s string) string {
-	s = stripLinks(s)
-	s = pagePointers.ReplaceAllString(s, "")
-	r := strings.NewReplacer("`", "", " ", "", "\t", "", "　", "", "**", "")
-	return r.Replace(s)
-}
-
-// markdownLinks 匹配 [文字](地址) 这一种链接写法。
 var markdownLinks = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
 
-// pagePointers 匹配"（见下文“随机数”一节）"这一种页内指路：屏幕上的悬停没有"下文"可看。
-var pagePointers = regexp.MustCompile(`（见[^）]*）`)
-
-// stripLinks 把页内链接收成那个文字本身，反复做直到没有链接为止（一个单元格里可能有两个）。
+// stripLinks collapses in-page links to their text, repeatedly until none remain.
 func stripLinks(s string) string {
 	for {
 		m := markdownLinks.FindStringSubmatchIndex(s)

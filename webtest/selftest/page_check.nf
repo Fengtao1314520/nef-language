@@ -1,9 +1,9 @@
-// 用存下来的四份真答复验两件事：从答复里取字段取得对，截图那一段能解码成 png 并落成一个文件。
-// 这四份文本是从本机 Chrome 155 取下来的原文，一个字节未改。
+// Use four saved real replies to check two things: fields are taken from replies correctly, and the screenshot's base64 decodes to a PNG file.
+// The four texts were captured from local Chrome 155 byte for byte.
 //
-// 跑法（两个参数：那份数据在哪一层、png 写到哪一个文件）：
+// Run with two arguments: the data directory and the PNG output path:
 //
-//	./nf.exe webtest/selftest/page_check.nf webtest/selftest/data /临时/shot.png
+//	./nf.exe webtest/selftest/page_check.nf webtest/selftest/data /tmp/shot.png
 
 import wt from "libs/web_test"
 
@@ -38,7 +38,7 @@ let bad:int = 0
 let dir:string = args[0]
 let shot:string = args[1]
 
-// 一、二、三：那三条命令的答复里，要的那个位置都在 result 下面
+// 1-3: the wanted field is under result in each of the three command replies.
 let created:string = file.read(dir + "/create_target.txt")
 let target:string = wt.reply_field(created, "targetId")
 let ok1:boolean = check_text("一、targetId", target, "A98F5B5320D5EE79B04BA25EADF0A9C1")
@@ -60,15 +60,15 @@ if (!ok3) {
     bad = bad + 1
 }
 
-// 四：没有的那个位置返回空句柄，不抛新错误。
-// 那一份 navigate.txt 在这里再读一遍：nav 那个名字上一条已经交出去了，位置当场空了。
+// 4: a missing field returns a null handle and throws nothing.
+// navigate.txt is read again here: the name `nav` was handed out earlier, so its position is empty.
 let none:string = wt.reply_field(file.read(dir + "/navigate.txt"), "没有这个字段")
 let ok4:boolean = check_true("四、取不到的那个字段是空句柄", none == null)
 if (!ok4) {
     bad = bad + 1
 }
 
-// 五、六：那一串 base64 拆成 png 的字节，再落成一个文件读回来
+// 5-6: the base64 string decodes to PNG bytes, which are written to a file and read back.
 let png_answer:string = file.read(dir + "/screenshot.txt")
 let png:Bytes = wt.png_from_reply(png_answer)
 let ok5:boolean = check_int("五、png 的字节数", length(png), 1005)
@@ -94,7 +94,7 @@ if (!ok9) {
     bad = bad + 1
 }
 
-// 七：答复里没有 data 那一段，报的是 204
+// 7: a reply with no data field reports 204.
 let code:int = -1
 try {
     let junk:Bytes = wt.png_from_reply("{\"id\":9,\"result\":{}}")
@@ -112,4 +112,4 @@ console.print("—— 自测跑完，失败", bad, "处")
 if (bad > 0) {
     exit (1, "取字段与截图那一段有 " + number.to_string(bad) + " 处不对")
 }
-console.print("全部通过")
+console.print("all passed")

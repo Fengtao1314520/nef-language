@@ -15,11 +15,13 @@ import (
 	"neflang.org/nf/internal/x64"
 )
 
-const helloMsg = "nef 后端起来了\n"
+const helloMsg = "nef backend is up\n"
 
-// helloExe 手写一段机器码，走 kernel32 的 GetStdHandle／WriteFile／ExitProcess
-// 打印一行再退出。它不碰 nef 的任何一层，只验三件事：指令编码器落得对、
-// PE 头装得对、导入表读得对。这三件错了，上面所有的 lowering 都白写。
+// helloExe hand-writes a snippet of machine code, going through kernel32's GetStdHandle/
+// WriteFile/ExitProcess to print one line and then exit. It does not touch any layer of nef;
+// it only verifies three things: the instruction encoder lands correctly, the PE header is
+// assembled correctly, and the import table is read correctly. If any of these three is wrong,
+// all the lowering above is written in vain.
 func helloExe(t *testing.T) []byte {
 	t.Helper()
 
@@ -68,7 +70,7 @@ func helloExe(t *testing.T) []byte {
 		Patches: patches,
 	})
 	if err != nil {
-		t.Fatalf("PE 没装起来：%v", err)
+		t.Fatalf("the PE did not assemble: %v", err)
 	}
 	return exe
 }
@@ -80,25 +82,29 @@ func TestSmokeHello(t *testing.T) {
 	}
 	out, err := exec.Command(path).CombinedOutput()
 	if err != nil {
-		t.Fatalf("产物跑不起来：%v，输出 %q", err, out)
+		t.Fatalf("the product cannot run: %v, output %q", err, out)
 	}
 	if string(out) != helloMsg {
-		t.Fatalf("输出不对：got %q, want %q", out, helloMsg)
+		t.Fatalf("the output is wrong: got %q, want %q", out, helloMsg)
 	}
 }
 
-// twoDllImports 是一段"同时问两个模块"的导入表。ntdll 排在前面，是为了看真正的分段：
-// 从前这张表只有一个模块，切不切段都一样。ntdll 与 kernel32 都是每台 Windows 的每个进程里
-// 已经加载好的模块，所以这一条不靠 WSAStartup 那一类运行期前提。
+// twoDllImports is an import table that "asks two modules at the same time". ntdll is placed
+// first to see real segmentation: previously this table had only one module, and whether or not
+// to segment made no difference. ntdll and kernel32 are both modules already loaded in every
+// process on every Windows machine, so this one does not rely on runtime preconditions like
+// WSAStartup.
 var twoDllImports = []Import{
 	{DLL: "ntdll.dll", Name: "RtlGetVersion"},
 	{DLL: "kernel32.dll", Name: "ExitProcess"},
 }
 
-// twoDllCode 手写两处导入：第一个位置把 ntdll 那个函数的地址读进 rax（不 call——它要一个结构体
-// 指针当参数，随便给会当场崩溃，而这一条要证的不是它能不能调），第二个位置照 kernel32 的
-// ExitProcess(0) 退出。进程能起来就说明加载器把两个描述符里每一个槽位都填上了地址：
-// 按名字导入是开机就解析的，找不到入口点整个进程起不来（0xC0000139），退出码到不了 0。
+// twoDllCode hand-writes two imports: the first position reads the address of that ntdll
+// function into rax (no call - it wants a struct pointer as an argument; giving one at random
+// would crash on the spot, and what this one proves is not whether it can be called); the second
+// position exits with kernel32's ExitProcess(0). If the process starts, it proves the loader
+// filled every slot in both descriptors with an address:
+// to start (0xC0000139), so the exit code never reaches 0.
 func twoDllCode(t *testing.T) ([]byte, []Patch) {
 	t.Helper()
 
@@ -124,9 +130,9 @@ func twoDllCode(t *testing.T) ([]byte, []Patch) {
 	return code, patches
 }
 
-// TestTwoDllsMakeTwoDescriptors 这条测试覆盖的是多模块导入那一处形状：导入表从前只装得下一个
-// DLL（`dllName` 写死、描述符只发一个），winsock 要进来就得先让"每一格带着自己的模块"这条路
-// 真的走得通。判据是两条：加载器接受这份产物（实际运行一遍）、debug/pe 读出来是两个模块各一个函数。
+// TestTwoDllsMakeTwoDescriptors covers the multi-module import shape: the import table used to hold
+// only one DLL (`dllName` was hardcoded and one descriptor emitted), so for winsock to be included
+// the executable (an actual run), and debug/pe reads two modules with one function each.
 func TestTwoDllsMakeTwoDescriptors(t *testing.T) {
 	code, patches := twoDllCode(t)
 	exe, err := Build(Layout{
@@ -179,18 +185,18 @@ func TestTwoDllsMakeTwoDescriptors(t *testing.T) {
 	if !ok {
 		t.Fatal("可选头没被认成 PE32+")
 	}
-	// 一个模块一个描述符，末尾再跟一个全零的收尾：两个模块就是 3×20 字节
+	// One descriptor per module, followed by an all-zero terminator: two modules mean 3×20 bytes
 	if d := oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT]; d.Size != uint32((len(want)+1)*descSize) {
 		t.Fatalf("导入表目录的长度是 %d 字节，两个模块该是 %d", d.Size, (len(want)+1)*descSize)
 	}
 }
 
-// walkImports 照着加载器走的那条路读一遍导入表：数据目录 1 号指的是描述符数组，
-// 一个模块一个，末尾跟一个全零的收尾；描述符里 +12 指的是模块名，+0 指的是
-// "一格一个函数名"的那串 RVA（每格前面两字节是 hint）。
+// walkImports reads the import table the way the loader does: data directory 1 points to the
+// descriptor array, one per module with a zero terminator; +12 in a descriptor is the module name
+// and +0 is the RVA of the "one function name per slot" string list (each slot has a two-byte hint first).
 //
-// 这一层的对错只能在字节上判定，而 Go 自带的 debug/pe 不导出导入表（它没有这个字段），
-// 所以这里自己走一遍。
+// Correctness at this layer can only be judged on bytes, and Go's debug/pe does not export the
+// import table (it has no such field), so this walks it directly.
 func walkImports(t *testing.T, exe []byte) []struct {
 	dll   string
 	names []string
@@ -236,7 +242,7 @@ func walkImports(t *testing.T, exe []byte) []struct {
 		ipt := binary.LittleEndian.Uint32(exe[base:])
 		nameAt := binary.LittleEndian.Uint32(exe[base+12:])
 		if ipt == 0 && nameAt == 0 {
-			break // 全零的收尾
+			break // the all-zero terminator
 		}
 		e := entry{dll: z(rva(nameAt))}
 		for k := 0; ; k++ {
@@ -244,15 +250,15 @@ func walkImports(t *testing.T, exe []byte) []struct {
 			if thunk == 0 {
 				break
 			}
-			e.names = append(e.names, z(rva(thunk)+2)) // 两字节 hint 之后才是名字
+			e.names = append(e.names, z(rva(thunk)+2)) // the name comes after the two-byte hint
 		}
 		out = append(out, e)
 	}
 	return out
 }
 
-// TestJitSlotsCarryTheirModule 这条测试覆盖的是"在内存里直接跑"那一条路：没有加载器替我们回填，
-// 宿主（cmd/nf 的 fillImports）要靠每一个位置自带的模块名去问该问的那个 DLL。
+// TestJitSlotsCarryTheirModule covers the "run directly in memory" path: no loader patches imports
+// for us, so the host (fillImports in cmd/nf) must ask the right DLL using each slot's own module name.
 func TestJitSlotsCarryTheirModule(t *testing.T) {
 	code, patches := twoDllCode(t)
 	img, err := Jit(Layout{Code: code, Data: []byte("两个模块\n"), Entry: 0, Imports: twoDllImports, Patches: patches})
@@ -269,16 +275,16 @@ func TestJitSlotsCarryTheirModule(t *testing.T) {
 	}
 }
 
-// layoutWith 拼一份最小的能装出来的布局：代码就一个 ret，导入表照给的写。
+// table is written as given.
 func layoutWith(imports ...Import) Layout {
 	return Layout{Code: []byte{0xC3}, Entry: 0, Imports: imports}
 }
 
-// TestSameDllSplitIntoTwoRunsIsRefused 这条测试覆盖的是"同一个 DLL 的名字要连着排"那一条。
-// 中间夹进另一个模块的名字会切出两个指向同一个模块的描述符，加载器不会替我们合并，
-// 于是第二段的函数一个也进不了产物——这种错要在生成导入表时就报出来，不能等运行期。
+// TestSameDllSplitIntoTwoRunsIsRefused covers "names from the same DLL must stay consecutive".
+// Inserting another module's name in between would produce two descriptors pointing at the same
+// executable - this must be reported when generating the import table, not left for run time.
 func TestSameDllSplitIntoTwoRunsIsRefused(t *testing.T) {
-	const want = "导入表里 kernel32.dll 的名字分成两段排了：同一个 DLL 的要连着排"
+	const want = "import names for kernel32.dll are split into two runs: names from the same DLL must be adjacent"
 	split := layoutWith(
 		Import{DLL: "kernel32.dll", Name: "WriteFile"},
 		Import{DLL: "ntdll.dll", Name: "NtCurrentTeb"},
@@ -287,25 +293,25 @@ func TestSameDllSplitIntoTwoRunsIsRefused(t *testing.T) {
 	if _, err := Build(split); err == nil || err.Error() != want {
 		t.Fatalf("Build 交回的是 %v，要的是整句 %q", err, want)
 	}
-	// 直跑那一路同样检查这条约束：同一份代码不该能运行却产不出文件
+	// The direct-execution path checks the same constraint: the same code should not run but fail to produce a file
 	if _, err := Jit(split); err == nil || err.Error() != want {
 		t.Fatalf("Jit 交回的是 %v，要的是整句 %q", err, want)
 	}
 }
 
-// TestImportWithoutModuleIsRefused 这条测试覆盖的是另一头：漏写模块名不能被默认成 kernel32。
+// TestImportWithoutModuleIsRefused covers the other end: an omitted module name must not default to kernel32.
 func TestImportWithoutModuleIsRefused(t *testing.T) {
-	const want = "导入表里 WriteFile 没写它属于哪一个 DLL"
+	const want = "import WriteFile has no DLL name"
 	_, err := Build(layoutWith(Import{Name: "WriteFile"}))
 	if err == nil || err.Error() != want {
 		t.Fatalf("Build 交回的是 %v，要的是整句 %q", err, want)
 	}
 }
 
-// TestPatchOutsideTheImportTableIsRefused 这条测试覆盖的是导入表下标的越界校验：
-// 名字没登记时 importSlot 返回 -1，从前 -1 会被当成"导入表前面一格"继续算下去，回填出来的地址无效。
+// TestPatchOutsideTheImportTableIsRefused covers bounds checking of import-table indices:
+// table" and carried on, producing an invalid patched address.
 func TestPatchOutsideTheImportTableIsRefused(t *testing.T) {
-	const want = "代码要引导入表第 3 格，这张表一共只有 2 格"
+	const want = "code references IAT slot 3 but the table has only 2 slots"
 	lay := layoutWith(Import{DLL: "kernel32.dll", Name: "WriteFile"}, Import{DLL: "kernel32.dll", Name: "ExitProcess"})
 	lay.Code = []byte{0xC3, 0, 0, 0, 0}
 	lay.Patches = []Patch{{At: 1, Sec: SecIAT, Off: 3}}

@@ -3,6 +3,7 @@
 package check
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -11,69 +12,91 @@ import (
 	"neflang.org/nf/internal/parser"
 )
 
-// 每条示例都得编译通过（只要求通过检查，不实际运行：网络、进程、文件那几条运行要搭沙盒）。
-// 语法报错在这里也算失败，所以不复用 mustFile——那一条是 t.Fatalf，一份示例坏了会让整轮测试中断。
+var cjkRE = regexp.MustCompile(`[\p{Han}]`)
+
+// quotedRE matches sample text inside double quotes. A prose sentence may quote a
+// non-ASCII example (for example a CJK character in a JSON string), which is data rather than prose.
+var quotedRE = regexp.MustCompile(`"[^"]*"`)
+
+func proseWithoutSamples(s string) string {
+	return quotedRE.ReplaceAllString(s, "")
+}
+
+// Every example must compile (only required to pass the checker, not actually run: network,
+// process, and file entries need a sandbox to run).
+// Syntax errors also count as failure here, so mustFile is not reused - that one is t.Fatalf,
+// and one broken example would abort the whole test round.
 func TestEveryStdExampleCompiles(t *testing.T) {
 	for _, k := range StdDocKeys() {
 		src := StdExample(k)
 		toks, err := lexer.Lex(src)
 		if err != nil {
-			t.Errorf("%s 的例子词法不过：%v", k, err)
+			t.Errorf("%s example does not lex: %v", k, err)
 			continue
 		}
 		f, err := parser.Parse("e.nf", toks)
 		if err != nil {
-			t.Errorf("%s 的例子语法不过：%v", k, err)
+			t.Errorf("%s example does not parse: %v", k, err)
 			continue
 		}
 		if errs := Run(&Program{Files: []*ast.File{f}, Entry: "e.nf"}); len(errs) > 0 {
-			t.Errorf("%s 的例子编译不过：%s\n原文：%s", k, strings.Join(msgs(errs), "；"), src)
+			t.Errorf("%s example does not compile: %s\nsource: %s", k, strings.Join(msgs(errs), "; "), src)
 		}
 	}
 }
 
-// 每一条内建动作都要有中文一句、英文一句、用法示例一段；表里也不许留着实际已经不存在的条目。
-// 这张表与 params.go 那张参数名表用同一批落点名，所以两边的键必须一字不差地一样。
-func TestEveryBuiltinHasBilingualDocAndExample(t *testing.T) {
+// Every built-in action must have a non-empty English description and a usage example. The
+// table must not keep entries that no longer exist, and the prose shown on the hover card must
+// be English-only. Examples are nf source: Chinese text inside a string literal is sample data,
+// not prose, and is checked separately by TestEveryStdExampleCompiles.
+func TestEveryBuiltinHasEnglishDocAndExample(t *testing.T) {
 	for k, d := range stdDocs {
-		if d.Zh == "" || d.En == "" || d.Eg == "" {
-			t.Errorf("%s 三样不齐：中文 %q、英文 %q、示例 %q", k, d.Zh, d.En, d.Eg)
+		if d.En == "" || d.Eg == "" {
+			t.Errorf("%s is missing a description or an example: %q, %q", k, d.En, d.Eg)
+		}
+		if cjkRE.MatchString(proseWithoutSamples(d.En)) {
+			t.Errorf("%s still contains Chinese prose: %q", k, d.En)
 		}
 		if _, ok := stdParamNames[k]; !ok {
-			t.Errorf("%s 在 stdDocs 里有，params.go 那张表里没有", k)
+			t.Errorf("%s is in stdDocs but not in the params.go table", k)
 		}
 	}
 	for k := range stdParamNames {
 		if _, ok := stdDocs[k]; !ok {
-			t.Errorf("%s 有参数名却没有说明，屏幕上会出现只有签名那一条", k)
+			t.Errorf("%s has parameter names but no description, the screen would show only the signature", k)
 		}
 	}
 
-	// 组名那一段：十四组每组的中文与英文都要有，且组名都在 stdGroups 里。
+	// Each standard-library group must have one non-empty English description.
 	if len(groupDocs) != len(stdGroups) {
-		t.Errorf("组说明 %d 组，stdGroups %d 组", len(groupDocs), len(stdGroups))
+		t.Errorf("group docs %d groups, stdGroups %d groups", len(groupDocs), len(stdGroups))
 	}
 	for _, g := range stdGroups {
 		d, ok := groupDocs[g]
-		if !ok || d.Zh == "" || d.En == "" {
-			t.Errorf("组 %s 缺说明", g)
+		if !ok || d.En == "" || cjkRE.MatchString(d.En) {
+			t.Errorf("group %s has no English description", g)
+		}
+		if zh, en := GroupDoc(g); zh != "" || en == "" {
+			t.Errorf("group %s returns an unexpected description pair: %q, %q", g, zh, en)
 		}
 	}
 }
 
-// 落点名要能在两张真表上找得到：说明表里不许造一条语言里不存在的动作。
+// Landing point names must be findable in the two real tables: the description table must not
+// invent an action that does not exist in the language.
 func TestDocKeysResolveToRealActions(t *testing.T) {
 	for k := range stdDocs {
 		if _, ok := stdFuncs[k]; ok {
 			continue
 		}
 		if !resolvesAsMember(k) {
-			t.Errorf("%s 既不是 stdFuncs 里的落点名，也不是任何一个形状身上的成员", k)
+			t.Errorf("%s is neither a landing point name in stdFuncs nor a member on any shape", k)
 		}
 	}
 }
 
-// resolvesAsMember 识别 "list.add"、"string.slice" 这一种"形状.名字"：按那张表逐个查一遍。
+// resolvesAsMember recognizes the "shape.name" kind like "list.add", "string.slice": checks each
+// entry in that table one by one.
 func resolvesAsMember(dotName string) bool {
 	for i := 0; i < len(dotName); i++ {
 		if dotName[i] != '.' {
@@ -100,26 +123,36 @@ func resolvesAsMember(dotName string) bool {
 	return false
 }
 
-// 说明原文的写法必须与 ls 识别的那两个前缀一致：中文一段、`en: ` 一段、`例：` 一段。
-func TestStdDocRawShapeMatchesTheEditorPrefixes(t *testing.T) {
-	got := StdDocRaw("console.print")
-	parts := strings.Split(got, "\n\n")
-	if len(parts) != 3 {
-		t.Fatalf("说明原文该是三段，得到 %d 段：%q", len(parts), got)
+// A hover card follows the standard layout: an nf signature block, a horizontal rule, an
+// English description, a Throws contract, and a fenced **Example** section.
+func TestStdDocCardLayout(t *testing.T) {
+	card := StdDocCard("console.print")
+	if !strings.HasPrefix(card, "```nf\n") {
+		t.Errorf("card must start with an nf signature block: %q", card)
 	}
-	if !strings.HasSuffix(parts[0], "。") || strings.Contains(parts[0], "en:") {
-		t.Errorf("第一段该是中文那一句：%q", parts[0])
+	if !strings.Contains(card, "\n---\n\n") {
+		t.Errorf("card must separate the signature with a horizontal rule: %q", card)
 	}
-	if !strings.HasPrefix(parts[1], "en: ") {
-		t.Errorf("第二段该以 en: 起头：%q", parts[1])
+	body := StdDocRaw("console.print")
+	parts := strings.SplitN(body, "\n\n例：\n", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		t.Fatalf("card body must have English prose and a fenced example: %q", body)
 	}
-	if !strings.HasPrefix(parts[2], "例：\n") {
-		t.Errorf("第三段该以 例： 起头，下面一行就是示例：%q", parts[2])
+	if cjkRE.MatchString(proseWithoutSamples(parts[0])) {
+		t.Errorf("card prose must be English: %q", parts[0])
+	}
+	if !strings.HasPrefix(parts[0], "Prints any number of values") {
+		t.Errorf("card body must begin with the English description: %q", parts[0])
+	}
+	if !strings.Contains(body, "例：\n") {
+		t.Errorf("the third segment should start with 例：, and the next line is the example: %q", body)
+	}
+	if !strings.Contains(StdDocCard("text.to_int"), "Throws `10012`") {
+		t.Errorf("error-code contract is missing from text.to_int: %q", StdDocCard("text.to_int"))
 	}
 	if StdDocRaw("没有这一条") != "" {
 		t.Error("认不出的落点名要交回空串")
 	}
-	// 按形状查那一条也一样能落到：`xs.add(3)` 的接收者是 list 形状。
 	if StdDocFor("", Type{Kind: List, Name: "list"}, "add") == "" {
 		t.Error("list 形状上的 add 没找到说明")
 	}

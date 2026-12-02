@@ -4,6 +4,27 @@
 
 下面每一版指的是仓库里打上该版本号的构建。网站已经上线；每个版本的产物归档在 `release/` 下一个同名目录里（`nf.exe`、`nef-x.y.z.vsix`、`说明.md`、`RELEASE.md`），GitHub Release 的附件由手工上传，不进包管理器。
 
+## v0.9.2 - 2026-12-02
+
+这一版是补丁版：把 PR #11 积下的 0.9.1 深度审计 Phase 0～2 落地——统一英文诊断格式，编译器、运行期、命令行、语言服务器、调试适配器、测试期望、报错清单、样本与站点断言全量英文化，源码注释改为纯英文并移除 `// en:` 双语标记，LSP 悬停改为签名块加英文描述与 Throws 卡片。没有新增语言写法，标准库成员数不变，按版本规则进末位。数：关键字仍 35 个，内建名字仍 36 个，标准库仍 15 组，`组名.动作` 仍 93 条，参数名与悬停说明各仍 168 条；报错原文从 396 句增至 407 句（清单文件 409 行）——增的是把原先散落在测试与站点里的中文说法收进清单、以及英文化后逐句对齐的措辞；错误号一个没开；Go 测试仍 165 份文件 955 条。
+
+### 变更
+
+- **诊断格式统一**：编译期 `file:line:col: error: msg`，运行期 `error (code): msg (at file:line:col)`，JSON 原因 `line N, column M: reason`。词法与语法错误第一次带上文件名；降级错误带位置；命令行位置提示改为同一形状。
+- **全仓报错英文化**：`compiler/internal/runtime` 的 `strObject` 消息与动态片段、`http`/`thread` 片段、`internal/check` 前端诊断、`internal/lower` 中端诊断、`cmd/nf` 的 CLI 与打包诊断、`internal/ls` 与 DAP 的报错与作用域标签全部换成英文；`compiler/testdata/报错文字.txt` 重新生成为 407 句英文，`TestErrorMessageList` 逐句比对，改一个字就失败。
+- **纯英文源码注释**：全仓 Go、`.mjs`、`.ts`、`.nf` 注释统一为地道技术英语，`// en:` 标记全部移除。`bilingual_test.go` 改为用 `go/scanner` 只检查真正的注释 token，忽略字符串字面量与 `testdata`；`comment_terms_test.go` 改为检查中文注释与技术黑话词，并排除 `testdata` 与 `.workbuddy`。
+- **LSP 悬停**：悬停卡片改为 `nf` 签名代码块、`---`、标准第三人称英文描述、`Throws` 错误契约与 `**Example**` 示例；修正 `json.to_text` 非文本返回 `null`、`net.connect` 支持域名与 IP、`length` 描述等事实错误。
+- **站点与外围**：站上 `// 报：` 断言整行对齐新的英文原文，ledger 输出与 `check-site.mjs` 的英文位置前缀归一化同步；VS Code 语法、高亮、图标、许可脚本注释英文化。
+
+### 修复
+
+- 恢复翻译过程中误删或注释化的代码与测试：`cellfree_e2e_test.go`、`print_e2e_test.go`（raw string 内反引号）、`stdlib_more_e2e_test.go`、`containercopy_e2e_test.go`、`httprequest_e2e_test.go`、`net_e2e_test.go`、`thread_e2e_test.go`、`tostring_e2e_test.go`、`destroy_e2e_test.go`；修复三个测试文件的字符串语法错误。
+- 保留 webtest 自测脚本的中文计数结构与样本数据字符串，仅英文化程序输出；46 处 `.nf` 注释尾随空格清理；87 个 Go 文件按 `.gitattributes` 的 `eol=lf` 归一。
+
+### 验证
+
+`go build ./...`、`go vet ./...`、`gofmt -l .`（0 处）通过；`go test ./... -count=1` 两轮全绿（15 个包、0 失败）；站点 `npm run verify` 退出码 0；VS Code `npm run check` 与 `npm run compile` 通过；`git merge-tree --write-tree main pr-11` 无冲突。
+
 ## v0.9.1 - 2026-11-24
 
 这一版是补丁版：按《Nef 内部库完成度与精致度分析报告》修掉七处可触发内存破坏、资源失控或跨线程串数据的问题，再收掉一批资源泄漏与文档漂移。没有新增语言写法，标准库成员数不变，按版本规则进末位。数：导入表 74 → 75 个名字（`GetCurrentThreadId`），运行期例程 218 → 221 条（`@f_is_finite`、`@json_enter`、`@json_leave`），每条线程的状态块 75 格 / 252,776 → 76 格 / 252,784 字节（`perfFreq` 与起点同放每线程一份），关键字、内建名字、标准库组数、`组名.动作`、参数名与报错原文条数都没变。

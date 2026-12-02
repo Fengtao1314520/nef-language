@@ -119,7 +119,7 @@ func TestFloatCompareMatchesIEEE(t *testing.T) {
 	}
 }
 
-// ieee 是 Go 侧的参照：Go 的 float64 比较本身按 IEEE 走，NaN 的行为也一致。
+// ieee is the Go-side reference: float64 comparison follows IEEE, including NaN behavior.
 func ieee(x, y float64, op string) string {
 	var r bool
 	switch op {
@@ -139,11 +139,11 @@ func ieee(x, y float64, op string) string {
 	return strconv.FormatBool(r)
 }
 
-// opAt 在失败时按行号定位算符：六个算符轮流出现，行号取模换算回去。
+// opAt locates the operator by line number on failure: six operators rotate, and the line number modulo six maps back to the operator.
 func opAt(ops []string, i int) string { return ops[i%len(ops)] }
 
-// literal 把双精度写成 Nef 可识别的字面量：只有"数字.数字"一种形式，没有指数写法。
-// 无穷与 NaN 写不出字面量，用除法构造——语言规则是这条除法不报错，按 IEEE 语义走。
+// literal writes a double as a Nef-recognized literal: only "digit.digit" form, no exponent form.
+// Infinity and NaN have no literal form and are built by division - the language rule is that this division does not raise and follows IEEE semantics.
 func literal(v float64) string {
 	switch {
 	case math.IsNaN(v):
@@ -163,7 +163,7 @@ func literal(v float64) string {
 	return s
 }
 
-// trim 报错时只展示首尾各几位：次规格式字符串有三百多个零，完全铺开会淹没真正的差别。
+// trim shows only a few leading and trailing digits on failure: subnormal strings have over three hundred zeros, and printing them all hides the real difference.
 func trim(s string) string {
 	if len(s) <= 40 {
 		return s
@@ -171,11 +171,11 @@ func trim(s string) string {
 	return s[:20] + "…" + s[len(s)-19:]
 }
 
-// TestFloatModulo 验证小数的 `%` 规则：按 fmod 走，符号跟随被除数，除数为 0.0 不抛出、得 NaN。
-// Go 的 math.Mod 就是 fmod，拿它当参照，正负四对角落加一批随机值。
+// TestFloatModulo checks the `%` rule for fractions: fmod semantics, sign of the dividend, and a zero divisor of 0.0 yields NaN rather than a raise.
+// Go's math.Mod is fmod and serves as the reference, with four sign corners plus random values.
 //
-// 特意把"商极大"那几对摆在里面：后端那一版是拆档精确减，不靠 x - trunc(x/y)*y，
-// 1e300 %% 7.0 这种一算就丢精度的写法也要跟 fmod 一模一样。
+// Pairs with a huge quotient are included on purpose: the backend used to subtract per exponent band
+// instead of x - trunc(x/y)*y, and forms like 1e300 %% 7.0 must still match fmod exactly.
 func TestFloatModulo(t *testing.T) {
 	pairs := [][2]float64{
 		{7.5, 2.0}, {-7.5, 2.0}, {7.5, -2.0}, {-7.5, -2.0},

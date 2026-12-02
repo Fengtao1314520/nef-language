@@ -74,7 +74,7 @@ func TestEncodings(t *testing.T) {
 		{"movq rax,xmm1", "66480f7ec8", func(a *Asm) { a.MovsdToGPR(RAX, 1) }},
 		{"movq r8,xmm3", "66490f7ed8", func(a *Asm) { a.MovsdToGPR(R8, 3) }},
 		{"movq xmm2,rcx", "66480f6ed1", func(a *Asm) { a.MovsdFromGPR(2, RCX) }},
-		// 栈那一检查用的两条。gs 那条的位移用真正会读的那个号：NT_TIB 里的栈基 0x08。
+		// Two instructions for the stack guard. The gs-based one uses the offset actually read: stack base 0x08 in NT_TIB.
 		{"mov rax,gs:[0x8]", "65488b042508000000", func(a *Asm) { a.MovFromTeb(RAX, 8) }},
 		{"cmp rsp,[rip]", "483b2500000000", func(a *Asm) { a.CmpRspRIP() }},
 	}
@@ -87,9 +87,9 @@ func TestEncodings(t *testing.T) {
 	}
 }
 
-// 跳转与取地址的相对位移要在 Finish 里回填，这里验的是回填算得对不对。
-// 条件码抄错的后果是"边界偏一格"，最能骗过粗看的一种错。这里把 16 个条件的
-// 指令字节逐个固定住——低四位必须等于条件码本身。
+// Relative displacements for jumps and address loads are patched in Finish; this checks the patch arithmetic.
+// Copying a condition code wrong shifts the boundary by one slot, the kind of error a quick
+// glance misses. All sixteen condition instruction bytes are pinned here - the low nibble must equal the condition code.
 func TestConditionEncodings(t *testing.T) {
 	cases := []struct {
 		c    Cond
@@ -124,15 +124,15 @@ func TestConditionEncodings(t *testing.T) {
 
 func TestFixups(t *testing.T) {
 	a := New()
-	a.Jmp(7)         // 5 字节，disp 在 1
-	a.Nop()          // 占一字节，让目标不在紧邻位置
-	a.Mark(7)        // 位置 6
-	a.MovImm(RAX, 1) // disp 之后
+	a.Jmp(7)         // 5 bytes, disp at 1
+	a.Nop()          // one byte so the target is not adjacent
+	a.Mark(7)        // position 6
+	a.MovImm(RAX, 1) // after disp
 	got, err := a.Finish()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 目标 6 减去下一条指令起点 5 等于 1
+	// target 6 minus the next instruction start 5 equals 1
 	if hex.EncodeToString(got[1:5]) != "01000000" {
 		t.Fatalf("jmp 回填错：%s", hex.EncodeToString(got))
 	}

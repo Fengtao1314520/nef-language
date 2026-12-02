@@ -5,7 +5,7 @@ package lower_test
 import "testing"
 
 // TestTypeAliasRun verifies type aliases on the backend side: programs written with aliases run
-// normally and produce results - type words, shape tables, `new`, enum members, container member
+// normally and produce results - runtime type tags, runtime type descriptor tables, `new`, enum members, container member
 // calls, `as`/`is` all follow the resolved final name.
 func TestTypeAliasRun(t *testing.T) {
 	got, code := run(t, `type Row2 = Row
@@ -47,7 +47,7 @@ console.print(box is Row2, box is Row)
 // same workload, one written with the full name, one with the alias, must have exactly the same
 // total bytes cumulatively requested from the heap.
 // A mismatch means the alias left a second trace on the backend - an extra block, an extra type
-// word, an extra shape table row would all change this number.
+// word, an extra runtime type descriptor table row would all change this number.
 func TestTypeAliasHeapSameAsFullName(t *testing.T) {
 	full := `struct Row {
     x:int

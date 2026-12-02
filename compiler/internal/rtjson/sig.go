@@ -27,8 +27,8 @@ import (
 	"neflang.org/nf/internal/rtfloat"
 )
 
-// Sig returns the one-line spelling: null and true and false stand alone; n3/3.0 is one
-// number, integer-face value then float-face value, with 0 written where a face is unused; s:甲
+// Sig returns the one-line spelling: null, true and false stand alone; n3/3.0 is one
+// number, integer-face value then float-face value, with 0 written where a face is unused; s:hi
 // is a piece of text, already decoded; a[1,2] and o{x:1,y:2} are an array and an object, the
 // object's keys in the order written.
 func Sig(n *Node) string {

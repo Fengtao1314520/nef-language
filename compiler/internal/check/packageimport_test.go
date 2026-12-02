@@ -71,7 +71,7 @@ func TestPackageImportRefused(t *testing.T) {
 
 console.print(greet.hidden())
 `)
-		expectMsg(t, errs, "hidden in greet does not have export written: a package only hands out exported things")
+		expectMsg(t, errs, "package 'greet' member 'hidden' is not exported")
 	})
 
 	t.Run("not in the package", func(t *testing.T) {
@@ -79,7 +79,7 @@ console.print(greet.hidden())
 
 console.print(greet.nothere())
 `)
-		expectMsg(t, errs, "the greet package does not export nothere")
+		expectMsg(t, errs, "package 'greet' does not export 'nothere'")
 	})
 
 	t.Run("函数名当类型写", func(t *testing.T) {
@@ -88,7 +88,7 @@ console.print(greet.nothere())
 let p:greet.twice = 1
 console.print(p)
 `)
-		expectMsg(t, errs, "greet 里的 twice 是一个函数，不能当类型写")
+		expectMsg(t, errs, "package 'greet' member 'twice' is a function, not a type")
 	})
 
 	t.Run("引进来却没用", func(t *testing.T) {
@@ -96,7 +96,7 @@ console.print(p)
 
 console.print(1)
 `)
-		expectMsg(t, errs, "import 了 greet 这个包却没用到")
+		expectMsg(t, errs, "imported package 'greet' is unused")
 	})
 
 	t.Run("同一个挂名挂两次", func(t *testing.T) {
@@ -112,7 +112,7 @@ console.print(greet.twice(1))
 			PkgRefs:  map[string]string{PkgRefKey(pkgMain, "libs/greet"): pkgRoot},
 			PkgRoots: map[string]string{pkgFacade: pkgRoot},
 		}
-		expectMsg(t, Run(prog), "greet 这个名字已经挂过一个包了：一个挂名只能指一个包")
+		expectMsg(t, Run(prog), "package alias 'greet' is already bound to a package")
 	})
 
 	t.Run("与本文件的定义撞", func(t *testing.T) {
@@ -130,7 +130,7 @@ console.print(greet())
 			PkgRefs:  map[string]string{PkgRefKey(pkgMain, "libs/greet"): pkgRoot},
 			PkgRoots: map[string]string{pkgFacade: pkgRoot},
 		}
-		expectMsg(t, Run(prog), "本文件里已经有 greet 这个名字，包的挂名不能与它撞：给这句 import 换个挂名")
+		expectMsg(t, Run(prog), "package alias 'greet' conflicts with an existing declaration in this file")
 	})
 
 	t.Run("挂名占了标准库的组名", func(t *testing.T) {
@@ -145,7 +145,7 @@ console.print(time.twice(1))
 			PkgRefs:  map[string]string{PkgRefKey(pkgMain, "libs/time"): "C:/p/libs/time.nfpack"},
 			PkgRoots: map[string]string{"C:/p/libs/time.nfpack/time.nf": "C:/p/libs/time.nfpack"},
 		}
-		expectMsg(t, Run(prog), "time 是标准库的组名，包的挂名不能用它")
+		expectMsg(t, Run(prog), "package alias 'time' conflicts with standard library module name")
 	})
 
 	t.Run("装载那一头没解析出来", func(t *testing.T) {
@@ -154,7 +154,7 @@ console.print(time.twice(1))
 console.print(greet.twice(1))
 `)
 		prog := &Program{Files: []*ast.File{main}, Entry: pkgMain}
-		expectMsg(t, Run(prog), `找不到 import 的包 "libs/greet"`)
+		expectMsg(t, Run(prog), "cannot find imported package \"libs/greet\"")
 	})
 
 	t.Run("包里的名字点两层", func(t *testing.T) {
@@ -163,7 +163,7 @@ console.print(greet.twice(1))
 let p:greet.Pair.left = 1
 console.print(p)
 `)
-		expectMsg(t, errs, "包里的名字只点一层：greet.Pair.left 这样写认不出")
+		expectMsg(t, errs, "invalid qualified type 'greet.Pair.left': nested member access is not allowed")
 	})
 }
 

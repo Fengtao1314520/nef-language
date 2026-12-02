@@ -85,7 +85,7 @@ func TestDebugBuildMarksEveryStatement(t *testing.T) {
 	}
 }
 
-// 检查点只报位置，不算任何数：把那些 dbg 行去掉，开与不开的两份中间码要一字不差。
+// Checkpoints report positions only and compute nothing: with the dbg lines removed, the IR with and without them must be byte-for-byte identical.
 func TestDebugBuildAddsNothingButCheckpoints(t *testing.T) {
 	plain := ir.Dump(front(t, dbgSrc, false))
 	dbg := ir.Dump(front(t, dbgSrc, true))
@@ -107,8 +107,8 @@ func TestDebugBuildAddsNothingButCheckpoints(t *testing.T) {
 	}
 }
 
-// 停下来要能读出局部量：每一帧得留下一张"槽位号 → 名字与形状"的表。今天这张表只活在
-// 降级那一趟的作用域里（scopes），函数查完就丢了（lower.go 的 close），后端看不见。
+// Stopping must let the debugger read local values, so each frame needs a table of "slot number →
+// name and shape". Today that table only lives in lowering's scopes and is dropped by lower.go's close, so the backend cannot see it.
 func TestFrameRecordsItsLocals(t *testing.T) {
 	const src = "method twice(n: int): int {\n    let m: int = n * 2\n    let s: string = \"甲\"\n    let f: float = 1.5\n    return m\n}\n"
 
@@ -144,7 +144,7 @@ func TestFrameRecordsItsLocals(t *testing.T) {
 	}
 }
 
-// 顶层那几句不在任何一帧上：编辑器的"静态"那一栏要列它们，靠的是降级时留下的这张名字表。
+// Top-level statements belong to no frame: the editor "static" column lists them using the name table left behind by lowering.
 func TestDebugBuildRecordsStaticNames(t *testing.T) {
 	const src = "let k: int = 21\nconst limit: int = 8\nlet tag: string = \"甲\"\nlet xs: list<int> = [1, 2]\nmethod twice(n: int): int {\n    return n * 2\n}\n"
 
@@ -168,7 +168,7 @@ func TestDebugBuildRecordsStaticNames(t *testing.T) {
 		if got.File != "t.nf" || got.Line < 1 || got.Line > 4 {
 			t.Errorf("%s 写在哪一行记成 %s:%d", name, got.File, got.Line)
 		}
-		// 槽号就是 codegen 那张 Global 表的下标：越界的话调试器会去读不存在的槽。
+		// The slot number is the index into codegen's Global table; an out-of-range value makes the debugger read a slot that does not exist.
 		if got.Slot < 0 || got.Slot >= p.Globals {
 			t.Errorf("%s 的槽号 %d 不在 %d 个静态槽里", name, got.Slot, p.Globals)
 		}

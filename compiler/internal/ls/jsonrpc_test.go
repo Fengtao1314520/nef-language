@@ -72,11 +72,11 @@ func TestReadFrameNeedsContentLength(t *testing.T) {
 
 	c := NewConn(strings.NewReader(in), &bytes.Buffer{})
 	if _, err := c.Read(); err == nil {
-		t.Fatal("a message missing Content-Length should not be readable)
+		t.Fatal("a message missing Content-Length should not be readable")
 	}
 }
 
-// 报文体里是 UTF-8 的中文时，Content-Length 数的是字节数不是字数。
+// When a message body contains UTF-8 CJK text, Content-Length counts bytes rather than characters.
 func TestReadFrameCountsBytesNotRunes(t *testing.T) {
 	body := `{"message":"这里要一个表达式"}`
 	in := "Content-Length: " + strconv.Itoa(len([]byte(body))) + "\r\n\r\n" + body
@@ -130,7 +130,7 @@ func TestWriteNotification(t *testing.T) {
 	}
 }
 
-// 答复要把 id 原样返回：客户端靠它对上号，id 是数字还是字符串都不能改。
+// A reply must echo the id unchanged: clients use it to pair responses, and it may be a number or a string.
 func TestReplyEchoesID(t *testing.T) {
 	var out bytes.Buffer
 	c := NewConn(strings.NewReader(""), &out)
@@ -150,7 +150,7 @@ func TestReplyEchoesID(t *testing.T) {
 	}
 }
 
-// 方法认不出时回的是 JSON-RPC 的 -32601，编辑器靠这个号决定要不要报错给用户。
+// An unrecognised method replies with JSON-RPC -32601; the editor uses that code to decide whether to report an error to the user.
 func TestReplyErrorUsesMethodNotFoundCode(t *testing.T) {
 	var out bytes.Buffer
 	c := NewConn(strings.NewReader(""), &out)

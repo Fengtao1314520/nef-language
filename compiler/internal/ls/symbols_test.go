@@ -76,12 +76,12 @@ func TestOutlineRangesCoverTheWholeDeclaration(t *testing.T) {
 	if n := by["Note"].Range; n.Start.Line != 0 || n.End.Line < 5 {
 		t.Errorf("Note's range does not cover the whole declaration: %+v", n)
 	}
-	// 名字那一段要落在写名字的那一列上，大纲的跳转与重命名按它定位。
+	// The name span must sit on the column where the name is written; outline jumps and rename use it for locating.
 	sel := by["twice"].SelectionRange
 	if sel.Start.Line != 17 || sel.Start.Character != 7 {
 		t.Errorf("twice 的名字该在第 18 行第 8 列，得到 %+v", sel)
 	}
-	// 身上的方法占的是它自己那一段，不能一路走到文件末尾。
+	// A method on a type occupies its own span and must not run to the end of the file.
 	shout := by["Note"].Children[1]
 	if r := shout.Range; r.Start.Line != 2 || r.End.Line > 4 {
 		t.Errorf("shout 的范围越出了 class：%+v", r)
@@ -105,12 +105,12 @@ console.print(length(rows))
 }
 
 func TestOutlineRecoversUnfinishedBrackets(t *testing.T) {
-	// 括号还没闭合是打字打到一半的常态：补上右括号再算，大纲不该整片消失。
+	// Unclosed brackets are normal mid-typing: add the closing bracket before computing, and the outline must not disappear.
 	syms := Outline("p.nf", "class Note {\n")
 	if len(syms) != 1 || syms[0].Name != "Note" {
 		t.Fatalf("没闭合的 class 该照样列出来，得到 %+v", namesOf(syms))
 	}
-	// 补不出来的那一种（字符串没有收尾）就答空：那时屏幕上没有可靠的结构可列。
+	// When no structure can be added (unterminated string), answer empty: there is no reliable structure to list on screen.
 	if syms := Outline("p.nf", "let a:string = \"甲\n"); syms != nil {
 		t.Errorf("字符串没收尾就该答空，得到 %v", namesOf(syms))
 	}

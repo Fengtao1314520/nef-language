@@ -85,12 +85,12 @@ func TestTraceRowsCarryReturnAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("发射：%v\n%s", err, ir.Dump(p))
 	}
-	userLen := l.Asm().PC() // 运行期那一块接进来之前，用户代码的长度
+	userLen := l.Asm().PC() // before the runtime side is linked in, the length of user code
 	ji, err := l.Jit(d.User, entry, 0)
 	if err != nil {
 		t.Fatalf("装配：%v", err)
 	}
-	code := ji.Img.Bytes // 回填之后的完整映像：代码仍从第 0 个字节起
+	code := ji.Img.Bytes // the full image after patching: code still starts at byte 0
 
 	if d.TraceN != 3 {
 		t.Fatalf("该有三项（wrap 里一次、顶层两次），得到 %d 项", d.TraceN)
@@ -106,7 +106,7 @@ func TestTraceRowsCarryReturnAddresses(t *testing.T) {
 			t.Fatalf("第 %d 项的返回地址 %#x 不比前一项 %#x 靠后：两边的顺序不一致", row, off, last)
 		}
 		last = off
-		start := off - 5 // 直接调用五个字节：E8 ＋ rel32
+		start := off - 5 // a direct call is five bytes: E8 plus rel32
 		if start < 0 || off > userLen {
 			t.Fatalf("第 %d 项的返回地址 %#x 落在用户代码之外（用户代码长 %#x）", row, off, userLen)
 		}
@@ -122,7 +122,7 @@ func TestTraceRowsCarryReturnAddresses(t *testing.T) {
 
 	wantCaller := []string{"wrap", "t.nf", "t.nf"}
 	wantCallee := []string{"twice", "wrap", "twice"}
-	wantPos := []string{"t.nf 6:", "t.nf 9:", "t.nf 9:"}
+	wantPos := []string{"t.nf:6:", "t.nf:9:", "t.nf:9:"}
 	for row := 0; row < d.TraceN; row++ {
 		if got := traceTextAt(d, row, traceRowCaller); got != wantCaller[row] {
 			t.Errorf("第 %d 项的调用者写成 %q，该是 %q", row, got, wantCaller[row])
@@ -136,8 +136,8 @@ func TestTraceRowsCarryReturnAddresses(t *testing.T) {
 	}
 }
 
-// TestTraceTableIsEmptyWithoutUserCalls 钉那一处代价的来由：没有一次用户函数调用的
-// 程序，这张表一个字节也不占，前面那些偏移一个不动。
+// TestTraceTableIsEmptyWithoutUserCalls pins the reason for that cost: in a program with no user
+// function calls the table occupies not a single byte, and none of the earlier offsets move.
 func TestTraceTableIsEmptyWithoutUserCalls(t *testing.T) {
 	p := traceFront(t, "console.print(1 + 2)\n")
 	d := codegen.BuildData(p)

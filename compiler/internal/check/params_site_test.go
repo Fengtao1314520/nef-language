@@ -16,7 +16,7 @@ package check
 // The site writes members in the shape `s.trim()`, `Socket.send(data)`, `xs.add(value)`: what the
 // receiver is called does not count, which table it lands on does. So each page carries the
 // prefixes it manages (siteParamShapes below), and looks up this table by "prefix + action name".
-// Cells written as actual arguments in parentheses (`math.floor(-3.9)`, `text.to_int("三十")`) are
+// examples and do not participate in comparison.
 // examples and do not participate in comparison.
 
 import (

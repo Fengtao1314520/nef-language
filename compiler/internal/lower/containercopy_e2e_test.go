@@ -181,9 +181,9 @@ console.print(one.n, xs[0].n, d["甲"].n)
 	}
 }
 
-// TestStructFieldInitIntoNewIsNotCopiedTwice：`new C(f: 值)` 的字段初值走与容器字面量
-// 同一个判据——当场创建的那块直接驻进该字段；是名字就拷一份，名字仍是自己那块的持有者。
-// 此前两种写法各每轮留 16 字节：字面量写法丢的是被丢弃的原始块，名字写法丢的是名字自己那块。
+// TestStructFieldInitIntoNewIsNotCopiedTwice: a field initializer in `new C(f: value)` uses the same
+// rule as a container literal - a freshly created block moves straight into the field; a name is copied, and the name remains holder of its own block.
+// Both forms used to leave 16 bytes per round: the literal form leaked the discarded original block, and the name form leaked the name's own block.
 func TestStructFieldInitIntoNewIsNotCopiedTwice(t *testing.T) {
 	const lit = recDecl + `class Holder {
     p:Rec
@@ -206,7 +206,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `
-	// 字段里那份与源是两块：改源不动字段（值类型保持值语义）
+	// The field copy and the source are two blocks: changing the source leaves the field alone (value types keep value semantics)
 	got, code := run(t, recDecl+`class Holder {
     p:Rec
 }
@@ -228,25 +228,25 @@ console.print(one.n, g.p.n)
 	}
 }
 
-// TestContainerCopySweep 把"进容器的一格"几种来源各测量一遍，输出实测数值。
+// TestContainerCopySweep measures each source of "a slot going into a container" once and prints the measured values.
 //
-// 连保持现状的几类一起覆盖的原因：这一族此前被记成一笔"每放一个留一块"，实测发现
-// 三种来源漏的是三处不同的东西——字面量写法丢的是多余拷贝的那一块；名字写法丢的是
-// **名字自己那一块**（那个位置收下的是拷贝，源却因容器字面量记过一笔"交出过"而不登记成
-// 持有者，已按名字规则修正；`xs.add(one)` 那条路径从不记这一笔，所以一直是 0）；字段写法不在
-// 容器这一侧（单独一句 `new Holder(p: Rec { n: i })` 就每轮 16，对象析构能把字段那块正常释放：
-// 同一处换成圈外那个名字是 0——那是 `new` 的字段初值多拷的一块）。
-// 还有一处是容器字面量与 `new` 里的中间读走：`listLit`／`mapLit`／`setLit`／`newObject` 开头那句
-// `noBorrow` 曾把中间读走的释放规则挡在外面，改为开窗口后正常释放。`setLit` 那一处量不出来——
-// 能进 `hashset` 的那几样（数字、文本、`class`、盒子）读走都不另起一块，本表没有能固定它的形状，
-// 只有代码与另外三处改在同一条规则上。
-// 表里最后一行是同一形状的另一处：`argsOf` 开头也曾是那句 `noBorrow`，所以 `wear(xs[0])` 那种
-// "读走的一格交给用户函数"每轮留 16 字节；这一处按同一规则纳入、改成开窗口之后归 0。
+// Cases that currently hold steady are included too: this family used to be recorded as "one block left per insertion", but
+// measurements showed three sources leak three different things - the literal form leaked an extra copy; the name form leaked
+// **the name's own block** (the slot receives a copy, but the container literal had marked the source as handed in and so did not
+// register it as a holder; this was corrected by the name rule; `xs.add(one)` never made that mark, so it stayed at 0). The field form is not
+// on the container side (`new Holder(p: Rec { n: i })` alone leaked 16 per round; object destruction releases the field block correctly:
+// the same spot using a name from outside the loop is 0 - that is the extra copy made by a `new` field initializer).
+// Another spot is the read-away in container literals and `new`: the opening `noBorrow` in `listLit`/`mapLit`/`setLit`/`newObject`
+// used to block the release rule for read-away values; opening the window lets them be released normally. `setLit` cannot be measured here -
+// the values that can enter `hashset` (numbers, text, `class`, boxes) do not allocate a new block when read away, so this table has no shape
+// that can pin it; only the code ties it to the same rule as the other three places.
+// The last row is another spot with the same shape: `argsOf` also used to open with `noBorrow`, so `wear(xs[0])` and similar
+// "a read-away slot handed to a user function" leaked 16 bytes per round; bringing it under the same rule and opening the window returns it to 0.
 func TestContainerCopySweep(t *testing.T) {
 	shapes := []struct {
 		name string
 		body string
-		want float64 // 这一种当前每轮应留的字节数：0＝已释放，16＝留一整块
+		want float64 // The bytes this form should leave per round: 0 = released, 16 = one whole block left
 	}{
 		{"字面量进 list", `    let xs:list<Rec> = [Rec { n: i }]
     total = total + xs[0].n

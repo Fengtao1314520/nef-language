@@ -150,18 +150,18 @@ class Box<Content> {
     v:Content
 }
 
-let b:Box = new Box(v: 3)    // 报：Box 需要 1 个尖括号参数，实际 0 个
+let b:Box = new Box(v: 3)    // 报：Box requires 1 type argument(s), got 0
 ```
 
 ```nf-bad
 method noneOf<Element>(k:int):int { return k }
 
-console.print(noneOf(1))    // 报：从这些实参推不出 noneOf 的类型参数 Element
+console.print(noneOf(1))    // 报：cannot infer type parameter 'Element' for 'noneOf'
 ```
 
 ```nf-bad
 interface Display {
-    show<Item>(v:Item):Item    // 报：接口里的方法声明不能带类型参数
+    show<Item>(v:Item):Item    // 报：interface method declaration cannot have type parameters
 }
 ```
 

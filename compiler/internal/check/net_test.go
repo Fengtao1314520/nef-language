@@ -24,7 +24,7 @@ l.close()
 	// The timeout position cannot be omitted: there are no threads, so a connection must have a
 	// deadline
 	expectErr(t, `let s:Socket = net.connect("127.0.0.1", 80)`,
-		"connect takes 3 arguments, got 2")
+		"connect takes 3 argument(s), got 2")
 	// Port and timeout are both integers; text cannot be mixed in
 	expectErr(t, `let s:Socket = net.connect("127.0.0.1", "80", 3000)`,
 		"expected int, got string; types do not convert automatically")
@@ -36,7 +36,7 @@ l.close()
 	// accept and send/recv_into/close only hang on their own handle kind
 	expectErr(t, `let l:Listener = net.listen(8080)
 console.print(l.recv_into(bytes.allocate(4)))`,
-		"no recv_into on Listener")
+		"Listener has no member recv_into")
 }
 
 // TestHandleCannotGoIntoContainers covers this family of rejection rules: a handle's destination
@@ -44,15 +44,15 @@ console.print(l.recv_into(bytes.allocate(4)))`,
 // dismantled".
 func TestHandleCannotGoIntoContainers(t *testing.T) {
 	expectErr(t, `let xs:list<Socket> = []`,
-		"Socket cannot go into list: it is a handle given by the operating system, and only stays in names, arguments, and return values")
+		"system handle type Socket cannot be stored in 'list'")
 	expectErr(t, `let d:dict<string, Listener> = {}`,
-		"Listener cannot go into dict: it is a handle given by the operating system, and only stays in names, arguments, and return values")
+		"system handle type Listener cannot be stored in 'dict'")
 	expectErr(t, `let hs:hashset<Socket> = {}`,
-		"Socket cannot go into hashset: it is a handle given by the operating system, and only stays in names, arguments, and return values")
+		"system handle type Socket cannot be stored in 'hashset'")
 	// Boxing is the same family: there is no handle tier in a box
 	expectErr(t, `let s:Socket = net.connect("127.0.0.1", 1, 0)
 let o:object = s as object`,
-		"Socket cannot be boxed: a box only holds class, struct, and value types; to mix, put them in one by one")
+		"cannot box Socket: a box holds class, struct, or value types; store each value separately")
 	// Length is only for those five types: a handle has no "how long" question
 	expectErr(t, `let s:Socket = net.connect("127.0.0.1", 1, 0)
 console.print(length(s))`,

@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// text_more_e2e_test.go 覆盖文本、数字、路径、环境与数学这几组里的各个成员：
-// 从后往前找、单侧去空白、重复、文本与字节互换、base64、带进制的读与写、
-// 正负号、固定随机种子、四条小数运算、取上级目录、是否绝对路径、换当前目录、UTC 偏移分钟数。
-// 每条都是实际运行。list 的六条在 listops_e2e_test.go，目录的两条在 tree_more_e2e_test.go。
+// text_more_e2e_test.go covers members of the text, number, path, environment, and math groups:
+// searching from the end, one-sided trimming, repetition, text/bytes conversion, base64, reading and
+// writing with a radix, sign functions, a fixed random seed, four fraction operations, parent
+// Each is run for real. The six list cases are in listops_e2e_test.go and the two directory cases in tree_more_e2e_test.go.
 
 func TestTextFindTrimRepeat(t *testing.T) {
 	got, code := run(t, `
@@ -36,8 +36,8 @@ console.print(hi.repeat(2), length(hi.repeat(2)))
 	}
 }
 
-// TestTextFindTrimHeap 度量这几条成员造出的中间块：两万圈各造一次，峰值不增长才说明
-// repeat 翻倍过程的中间产物与 trim 返回的结果都被析构了。
+// TestTextFindTrimHeap measures intermediate blocks created by these members: 20,000 rounds each
+// result of trim are destroyed.
 func TestTextFindTrimHeap(t *testing.T) {
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
@@ -71,21 +71,21 @@ console.print(length(one), one[0])
 
 	for _, s := range []string{"a", "ab", "====", "a=", "Y Q==", "YQ", "YQ=A"} {
 		got, code = run(t, `console.print(text.from_base64("`+s+`"))`)
-		if code != 1 || !strings.Contains(got, "10014）：文本读不成 base64") {
+		if code != 1 || !strings.Contains(got, "10014): text does not parse as base64") {
 			t.Fatalf("%q 得到 %q 码 %d，要 10014 那一句", s, got, code)
 		}
 	}
-	// 解码结果不是合法 UTF-8 的那一串：报 10044 号那句，与 text.from_bytes 一致
+	// A decoded sequence that is not valid UTF-8: reports 10044, the same as text.from_bytes
 	got, code = run(t, `console.print(text.from_base64("/w=="))`)
-	if code != 1 || !strings.Contains(got, "10044）：文件不是合法的 UTF-8") {
+	if code != 1 || !strings.Contains(got, "10044): file is not valid UTF-8") {
 		t.Fatalf("非法 UTF-8 那一头得到 %q 码 %d，要 10044 那一句", got, code)
 	}
 }
 
 func TestTextEscapeJSON(t *testing.T) {
-	// 这一成员为 web 端自动化测试框架补充：每条 CDP 命令都是一段手工拼接的 JSON，
-	// `Runtime.evaluate` 的 `expression` 位置放的是 JS 源码，漏转义一个引号或反斜杠就会发出坏请求。
-	// 只转义 ASCII 范围：非 ASCII 原样保留（JSON 允许字符串内含 UTF-8），控制字符用短写法或 \u00XX。
+	// This member was added for the web automated-test framework: every CDP command is a hand-built
+	// JSON string, and the `expression` slot of `Runtime.evaluate` holds JS source - one unescaped quote
+	// UTF-8 inside strings), and control characters use short forms or \u00XX.
 	got, code := run(t, `
 let a:string = "甲\"乙"
 console.print(text.escape_json(a))
@@ -104,7 +104,7 @@ console.print(text.escape_json("甲") == "甲")
 	if got != want || code != 0 {
 		t.Fatalf("JSON 转义不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
-	// 只读不写：传入的原文还在，返回的是新造的一块（两万圈不留无人认领的内存）。
+	// rounds leave no unowned memory).
 	if _, used := runHeap(t, `
 let s:string = "甲\"乙"
 let n:int = 0
@@ -119,14 +119,14 @@ console.print(length(s))
 }
 
 func TestTextFromBytesRefused(t *testing.T) {
-	// 单个字节 0xFF 不是合法的 UTF-8：报 10044 号那句，与 file.read 一致
+	// A single 0xFF byte is not valid UTF-8: reports 10044, the same as file.read
 	got, code := run(t, `
 let bs:Bytes = bytes.allocate(1)
 bs[0] = 255
 let s:string = text.from_bytes(bs)
 console.print(s)
 `)
-	if code != 1 || !strings.Contains(got, "10044）：文件不是合法的 UTF-8") {
+	if code != 1 || !strings.Contains(got, "10044): file is not valid UTF-8") {
 		t.Fatalf("非法字节表得到 %q 码 %d，要 10044 那一句", got, code)
 	}
 	if used := heapAt(t, `
@@ -148,7 +148,7 @@ console.print(number.to_string_in_base(255, 16), number.to_string_in_base(-26, 1
 console.print(number.to_string_in_base(0, 2), number.to_string_in_base(10, 8), number.to_string_in_base(9223372036854775807, 16))
 console.print(number.to_string_in_base(-9223372036854775807 - 1, 2))
 console.print(text.to_int_in_base(number.to_string_in_base(255, 16), 16))
-// 21 个八位 7 恰好是 2^63-1，正好卡在 int 的上界；负号那一侧到 2^63 为止
+// Twenty-one octal 7 digits are exactly 2^63-1, right at the int upper bound; the negative side goes to 2^63
 console.print(text.to_int_in_base("777777777777777777777", 8), text.to_int_in_base("-8000000000000000", 16))
 `)
 	want := "255 255 -26\n10 511 42\n0 0\nff -1a\n0 12 7fffffffffffffff\n-1000000000000000000000000000000000000000000000000000000000000000\n255\n9223372036854775807 -9223372036854775808\n"
@@ -158,19 +158,19 @@ console.print(text.to_int_in_base("777777777777777777777", 8), text.to_int_in_ba
 
 	for _, s := range []string{"g", "1.", " 1", "1 ", "-", "0x10", "10,0"} {
 		got, code = run(t, `console.print(text.to_int_in_base("`+s+`", 16))`)
-		if code != 1 || !strings.Contains(got, "10012）：文本读不成数字") {
+		if code != 1 || !strings.Contains(got, "10012): text does not parse as a number") {
 			t.Fatalf("%q 得到 %q 码 %d，要 10012 那一句", s, got, code)
 		}
 	}
 	for _, pair := range [][2]string{{"fffffffffffffffff", "16"}, {"7777777777777777777777", "8"}, {"9223372036854775808", "10"}} {
 		got, code = run(t, `console.print(text.to_int_in_base("`+pair[0]+`", `+pair[1]+`))`)
-		if code != 1 || !strings.Contains(got, "10013）：超出了 int 的值域") {
+		if code != 1 || !strings.Contains(got, "10013): value out of range for int") {
 			t.Fatalf("%s 得到 %q 码 %d，要 10013 那一句", pair[0], got, code)
 		}
 	}
 }
 
-// TestMathSignSeed 验证正负号的三档返回值与固定种子的可复现性：输入 NaN 时返回 0 是语言定下的行为。
+// returning 0 for NaN input is a settled language behavior.
 func TestMathSignSeed(t *testing.T) {
 	got, code := run(t, `
 console.print(math.sign(-12), math.sign(0), math.sign(7))
@@ -192,8 +192,8 @@ console.print(math.random(0, 10) >= 0)
 	}
 }
 
-// TestMathMoreCurves 覆盖四条小数运算：在已知点位上固定结果，换底与 e^x 按区间核对——
-// 与 natural_log 那条的情况一致（每一步各舍入一次，末位相差几个 ulp）。
+// TestMathMoreCurves covers four fraction operations: fixed results at known points, base change
+// last digit differs by a few ulps).
 func TestMathMoreCurves(t *testing.T) {
 	got, code := run(t, `
 console.print(math.tangent(0.0), math.arctangent(0.0), math.log_base_10(1.0), math.exponential(0.0))
@@ -211,7 +211,7 @@ let big:float = 1000.0
 let tiny:float = 0.0 - 1000.0
 console.print(math.exponential(big) > 1.0, math.exponential(tiny) == 0.0)
 console.print(math.exponential(math.natural_log(5.0)) > 4.9999999, math.exponential(math.natural_log(5.0)) < 5.0000001)
-// 连续调用二十次：fscale 压在寄存器栈上的 k 值必须当场取回，否则 x87 栈八次就满，后续全部算成 NaN
+// Twenty consecutive calls: the k value pushed on the x87 register stack must be retrieved each time,
 let acc:float = 0.0
 for (i:int from 0 until 20) {
     acc = acc + math.exponential(0.1)
@@ -239,14 +239,14 @@ console.print(path.is_absolute("a/b"), path.is_absolute(""), path.is_absolute("F
 	}
 }
 
-// TestEnvironmentAndOffset 验证切换当前目录：成功与失败各有一种答复（失败返回 false，不抛出）；
-// UTC 偏移返回一个整数，其值随机器与时区变化，所以这里只验证"是整数且可调用"。
-// current_directory 返回的是本机书写形式（反斜杠），因此比较的是它返回的那一串，
-// 而不是传入的正斜杠写法。
+// TestEnvironmentAndOffset checks changing the current directory: success and failure each have an
+// answer (failure returns false, no raise); the UTC offset returns an integer whose value depends on
+// the machine and time zone, so this only checks "is an integer and can be called".
+// returns rather than the forward-slash spelling passed in.
 func TestEnvironmentAndOffset(t *testing.T) {
 	dir := t.TempDir()
 	slash := filepath.ToSlash(dir)
-	nf := strings.ReplaceAll(slash, "/", `\\`) // nf 的文本里 \\ 才是一个反斜杠
+	nf := strings.ReplaceAll(slash, "/", `\\`) // in Nef text, \\ is one backslash
 	got, code := run(t, `
 let here:string = environment.current_directory()
 console.print(environment.change_directory("`+slash+`"))

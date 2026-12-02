@@ -95,7 +95,7 @@ method guard() {
 	if locs := References("p.nf", text, atToken(t, text, "n", 0), true); len(locs) != 2 {
 		t.Fatalf("参数 n 连声明该有 2 处：%v", sitesOf(locs))
 	}
-	// 两条 try 的 catch 名字相同也不是同一个符号：第一条的 code 只有声明加那一处打印。
+	// Two try blocks with the same catch name are still distinct symbols: the first block's code has only the declaration and that one print.
 	locs := References("p.nf", text, atToken(t, text, "code", 0), true)
 	if len(locs) != 2 || locs[0].Range.Start.Line != 7 {
 		t.Fatalf("第一条 catch 的 code 该有 2 处且声明在第 8 行：%v", sitesOf(locs))
@@ -141,11 +141,11 @@ if (back is Score) {
 	if locs := References("p.nf", text, atToken(t, text, "bump", 0), true); len(locs) != 2 {
 		t.Fatalf("bump 该有声明与调用两处：%v", sitesOf(locs))
 	}
-	// points：声明、方法体里三次直接写、new 的初值、两处点出来，共 7 处。
+	// points: the declaration, three direct writes in the method body, the new initialiser and two dot accesses - seven sites.
 	if locs := References("p.nf", text, atToken(t, text, "points", 1), true); len(locs) != 7 {
 		t.Fatalf("points 该有 7 处：%v", sitesOf(locs))
 	}
-	// Score：声明、两处标注、new、as、is，共 6 处。
+	// Score: the declaration, two annotations, new, as and is - six sites.
 	if locs := References("p.nf", text, atToken(t, text, "Score", 1), true); len(locs) != 6 {
 		t.Fatalf("Score 该有 6 处：%v", sitesOf(locs))
 	}
@@ -177,7 +177,7 @@ console.print(Kind.sub)
 	if locs := References("p.nf", text, atToken(t, text, "add", 0), true); len(locs) != 2 {
 		t.Fatalf("add 该有声明与点出来两处：%v", sitesOf(locs))
 	}
-	// 枚举自己：声明、标注、两处点出来的左边，共 4 处。
+	// The enum itself: the declaration, an annotation and two left-hand sides of dot accesses - four sites.
 	if locs := References("p.nf", text, atToken(t, text, "Kind", 1), true); len(locs) != 4 {
 		t.Fatalf("Kind 该有 4 处：%v", sitesOf(locs))
 	}
@@ -209,11 +209,11 @@ console.print(c.get(), d.get())
 	if locs := References("p.nf", text, atToken(t, text, "get", 0), true); len(locs) != 3 {
 		t.Fatalf("get 的模板与两种实例该归并成 3 处：%v", sitesOf(locs))
 	}
-	// 模板体里的局部量：两份实例的节点是复制出来的，使用处按位置认回同一处声明。
+	// A local inside a template body: the two instances have copied nodes, and use sites map back to the same declaration by position.
 	if locs := References("p.nf", text, atToken(t, text, "out", 0), true); len(locs) != 2 {
 		t.Fatalf("泛型体里的 out 该有声明与使用两处：%v", sitesOf(locs))
 	}
-	// 类型自己：声明、两处标注、两处 new，共 5 处。
+	// The type itself: the declaration, two annotations and two news - five sites.
 	if locs := References("p.nf", text, atToken(t, text, "Cell", 0), true); len(locs) != 5 {
 		t.Fatalf("Cell 该有 5 处：%v", sitesOf(locs))
 	}
@@ -244,11 +244,11 @@ let c:Circle = new Circle(r: 1.0)
 let s:Square = new Square(side: 2.0)
 console.print(c.perim(), s.perim())
 `
-	// 接口里那一个 perim：接口声明、两个类里的实现、两处调用，共 5 处。
+	// The perim in the interface: the interface declaration, the implementations in two classes and two calls - five sites.
 	if locs := References("p.nf", text, atToken(t, text, "perim", 0), true); len(locs) != 5 {
 		t.Fatalf("接口的 perim 该带上实现那一家共 5 处：%v", sitesOf(locs))
 	}
-	// 从其中一个实现问，答复相同。
+	// Asking from one of the implementations gives the same answer.
 	if locs := References("p.nf", text, atToken(t, text, "perim", 1), true); len(locs) != 5 {
 		t.Fatalf("从实现问 perim 也该有 5 处：%v", sitesOf(locs))
 	}
@@ -296,7 +296,7 @@ func TestReferencesStdlibIsSilent(t *testing.T) {
 }
 
 func TestReferencesUTF16Column(t *testing.T) {
-	// 名字前面摆一段中文：字节列与 UTF-16 列差着几个，答复要按协议给 UTF-16。
+	// Put a CJK string before the name: byte and UTF-16 columns differ, and the reply must use UTF-16.
 	const src = "let n:int = 7\nconsole.print(\"一段中文\", n)\n"
 	locs := References("p.nf", src, atToken(t, src, "n", 0), true)
 	if len(locs) != 2 {

@@ -51,7 +51,7 @@ if (o is Cat) {
     console.print(o.lives)
 }
 console.print(o.lives)
-`, "no lives on object")
+`, "object has no member lives")
 	// The else branch does not inherit
 	expectErr(t, narrowHead+`
 let o:object = new Cat(lives: 9, name: "甲") as object
@@ -60,14 +60,14 @@ if (o is Cat) {
 } else {
     console.print(o.lives)
 }
-`, "no lives on object")
+`, "object has no member lives")
 	// The right side of || does not narrow
 	expectErr(t, narrowHead+`
 let o:object = new Cat(lives: 9, name: "甲") as object
 if (o is Dog || o.lives > 0) {
     console.print("ok")
 }
-`, "no lives on object")
+`, "object has no member lives")
 }
 
 // TestIsNarrowingStruct pins the `struct` side: when a box holds a struct value, it narrows the

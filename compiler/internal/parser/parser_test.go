@@ -112,7 +112,7 @@ exit (100, "收工")
 	if len(f.Defs) != 2 {
 		t.Fatalf("顶层声明该进 Defs：%d", len(f.Defs))
 	}
-	// 顶层的 let／const 两边都挂：Defs 给可见性与 import 用，Stmts 保住书写顺序。
+	// Top-level let/const goes into both lists: Defs serves visibility and imports, while Stmts preserves source order.
 	if _, ok := f.Stmts[0].(*ast.Decl); !ok {
 		t.Fatalf("顶层第一条语句该是那个 let，实际 %T", f.Stmts[0])
 	}
@@ -196,10 +196,10 @@ func TestSemicolonAccepted(t *testing.T) {
 	}
 }
 
-// TestLiteralsSpanLines 钉住跨行书写：容器字面量、struct 字面量、`new` 的字段初值与实参表
-// 在一对没闭合的括号里可以把行尾当空白。括号一闭合，行尾还是一条语句的结束。
-//
-// en: TestLiteralsSpanLines pins writing across lines: a container literal, a struct literal,
+// TestLiteralsSpanLines pins writing across lines: a container literal, a struct literal,
+// the field values of `new` and an argument list treat a line feed as whitespace while their
+// bracket stays open. Once the bracket closes, a line feed ends the statement again.
+// TestLiteralsSpanLines pins writing across lines: a container literal, a struct literal,
 // the field values of `new` and an argument list treat a line feed as whitespace while their
 // bracket stays open. Once the bracket closes, a line feed ends the statement again.
 func TestLiteralsSpanLines(t *testing.T) {
@@ -254,10 +254,9 @@ let b:B = new B(
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-// TestStatementStillEndsAtLineFeed 与上一条相对：括号一闭合，行尾就恢复成一条语句的结束，
-// 下一行是另一条语句，不是同一条的继续。
-//
-// en: TestStatementStillEndsAtLineFeed is the counterpart: once the bracket closes a line feed
+// TestStatementStillEndsAtLineFeed is the counterpart: once the bracket closes a line feed
+// ends the statement again, so the next line is another statement rather than a continuation.
+// TestStatementStillEndsAtLineFeed is the counterpart: once the bracket closes a line feed
 // ends the statement again, so the next line is another statement rather than a continuation.
 func TestStatementStillEndsAtLineFeed(t *testing.T) {
 	f := parseString(t, "let xs:list<int> = [\n    1\n]\nlet n:int = xs[0]\n")
@@ -266,11 +265,12 @@ func TestStatementStillEndsAtLineFeed(t *testing.T) {
 	}
 }
 
-// TestLiteralsHangOnNextLine 钉住"开符号之前换行"这一档：值整块挂在 `=` 的下一行、struct 的
-// 花括号与 `new` 的圆括号挂在名字下一行，都算同一条语句的继续。判据只在语法明确要求续行的位置
-// 放开（`=` 之后必有值、`new C` 之后必有括号、名字后的花括号确实是 `名字: 值` 或空表）。
-//
-// en: TestLiteralsHangOnNextLine pins the "newline before the opening mark" case: the whole value
+// TestLiteralsHangOnNextLine pins the "newline before the opening mark" case: the whole value
+// on the line after `=`, a struct's brace or a new's paren on the line after the name - each is a
+// continuation of the same statement. The relaxation only applies where the grammar forces a
+// continuation (a value must follow `=`, parens must follow `new C`, and the brace after a name
+// really is `name: value` or empty).
+// TestLiteralsHangOnNextLine pins the "newline before the opening mark" case: the whole value
 // on the line after `=`, a struct's brace or a new's paren on the line after the name - each is a
 // continuation of the same statement. The relaxation only applies where the grammar forces a
 // continuation (a value must follow `=`, parens must follow `new C`, and the brace after a name
@@ -315,11 +315,11 @@ let c:B = new B
 	}
 }
 
-// TestNameThenBraceOnNextLineStaysTwoStatements 是上一条的反面：一个名字后面换行，接的不是
-// `名字: 值` 那一种花括号时，那一对花括号算下一条语句里的集合字面量，名字自成一条表达式语句——
-// 也就是不许把 `flag` 与下一行的 `{...}` 粘成 `flag{...}` 这样一个 struct 字面量。
-//
-// en: TestNameThenBraceOnNextLineStaysTwoStatements is the counterpart: a name, a line feed, then
+// TestNameThenBraceOnNextLineStaysTwoStatements is the counterpart: a name, a line feed, then
+// a brace that is not a `name: value` struct body - the brace is the next statement's set literal
+// and the name stands as its own expression statement, so `flag` and the next line's `{...}` must
+// not be glued into one `flag{...}` struct literal.
+// TestNameThenBraceOnNextLineStaysTwoStatements is the counterpart: a name, a line feed, then
 // a brace that is not a `name: value` struct body - the brace is the next statement's set literal
 // and the name stands as its own expression statement, so `flag` and the next line's `{...}` must
 // not be glued into one `flag{...}` struct literal.
@@ -347,8 +347,8 @@ func TestMissingTypeAnnotationIsError(t *testing.T) {
 	}
 }
 
-// TestParseTypeAlias 钉类型别名声明的形状：`type 名字 = 类型`，右边照 parseType 读，
-// 尖括号与 `export` 都要识别。
+// TestParseTypeAlias pins the shape of a type alias declaration: `type name = type`, with the right
+// side read by parseType; angle brackets and `export` must both be recognized.
 func TestParseTypeAlias(t *testing.T) {
 	f := parseString(t, "type Names = list<string>\nexport type Row2 = Row\n")
 	if len(f.Defs) != 2 {
@@ -379,10 +379,10 @@ func TestEnumMembersMayEndWithNewline(t *testing.T) {
 	}
 }
 
-// TestParseFinally 钉 `finally` 的三种形状：`try / finally`、`try / catch / finally`，
-// 以及 `}` 之后换行再写 `finally { … }` 也算这一句。两句都不写要报错。
-//
-// en: TestParseFinally pins the three shapes of finally: try/finally, try/catch/finally, and a
+// TestParseFinally pins the three shapes of finally: try/finally, try/catch/finally, and a
+// `finally { … }` written on the line after the closing brace - still the same statement. Writing
+// neither catch nor finally is an error.
+// TestParseFinally pins the three shapes of finally: try/finally, try/catch/finally, and a
 // `finally { … }` written on the line after the closing brace - still the same statement. Writing
 // neither catch nor finally is an error.
 func TestParseFinally(t *testing.T) {

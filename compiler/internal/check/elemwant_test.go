@@ -26,11 +26,11 @@ func TestByteLiteralInContainerLiteral(t *testing.T) {
 	expectErr(t, "let xs:list<byte> = [300]\n", "byte can only hold 0-255, got 300")
 	expectErr(t, "let d:dict<string, byte> = {\"a\": 256}\n", "byte can only hold 0-255, got 256")
 	// Mixing is still that message, with the element type being the one recognized
-	expectErr(t, "let xs:list<byte> = [1, \"a\"]\n", "a list can only hold one element type: byte and string mixed")
+	expectErr(t, "let xs:list<byte> = [1, \"a\"]\n", "a list can only hold one element type: mixed byte and string")
 	// A non-literal number cannot pass through this rule: a computed int does not land in a byte
 	// position. The error is at the container level (list<byte> vs list<int>), not the element
 	// level - this spot cannot silently accept it.
 	expectErr(t, "let n:int = 300\nlet xs:list<byte> = [n]\n", "expected list<byte>, got list<int>; types do not convert automatically")
 	// The annotation says list<int>, so the byte recognition cannot be applied
-	expectErr(t, "let xs:list<int> = [1, 2.5]\n", "a list can only hold one element type: int and float mixed")
+	expectErr(t, "let xs:list<int> = [1, 2.5]\n", "a list can only hold one element type: mixed int and float")
 }

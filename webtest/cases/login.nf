@@ -1,21 +1,21 @@
-// 一份用例文件装一个组：这一份是"表单登录"那一组，五条用例。
+// One case file holds one group: this is the form login group, five cases.
 //
-// 跑法（仓库根；fixdir 是 webtest/fixtures 那一只目录的绝对路径，正斜杠写法）：
+// Run from the repository root; fixdir is the absolute path of webtest/fixtures in forward-slash form:
 //
-//	./nf.exe webtest/cases/login.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" /临时/profile /临时/out <仓库目录>/webtest/fixtures
+//	./nf.exe webtest/cases/login.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" /tmp/profile /tmp/out <repo>/webtest/fixtures
 //
-// 第五个参数是要挑选的那一条的标题，不给就跑全部。
-// 结果写入 /临时/out：终端一行一条，同一批内容写进 report.jsonl，失败的用例当场带截图与整页文字。
+// The fifth argument is the title to select; omit it to run all cases.
+// Results go to /tmp/out: one line per case in the terminal, the same batch in report.jsonl, and a failed case carries a screenshot and full-page text.
 //
-// 这一份里四条写法要说明：
-// ① `run` 与 `page` 放在顶层，下面的函数直接访问它们：一份用例文件只执行一趟，顶层变量每条用例
-//    覆盖一次，比把句柄逐个传进函数短（要传也可以：参数是只读借用，借进去那个名字不作废）；
-// ② 顶层 `let` 在自己写的函数里可以重新赋值，所以 `page = wt.page_at(...)` 这一句合法，
-//    一条用例覆盖一次；
-// ③ 读一个位置交出的是只读借用，那个位置读完还在；借用不能直接接给一个名字，
-//    所以要留着的标题直接写 `let title:string = titles[i]`（文本接给名字是共用同一块，不作废那个位置），后面全用这个名字；
-// ④ 重试写在脚本里："等那块后出来的"那一条跑两遍，第一遍故意只等
-//    20 毫秒、必然在 205 上失败，第二遍等 3000 毫秒就通过——报告里因此有同一句标题的两行。
+// Four writing rules in this file need explanation:
+// 1. `run` and `page` are at top level and the functions below access them directly: a case file runs once, and top-level variables are
+//    overwritten once per case; that is shorter than passing handles into each function (which is possible: parameters are read-only borrows and do not void the name);
+// 2. a top-level `let` can be reassigned in a user function, so `page = wt.page_at(...)` is valid and
+//    is overwritten once per case;
+// 3. reading a position gives a read-only borrow and leaves the position in place; a borrow cannot be bound directly to a name,
+//    so a title to keep is written as `let title:string = titles[i]` (text bound to a name shares the block and does not void the position), and that name is used afterwards;
+// 4. retries live in the script: the 'waits for a later element' case runs twice, the first time waiting only
+//    20 ms and deliberately failing with 205, the second waiting 3000 ms and passing -- the report therefore has two lines with the same title.
 
 import wt from "libs/web_test"
 import tr from "libs/test_run"

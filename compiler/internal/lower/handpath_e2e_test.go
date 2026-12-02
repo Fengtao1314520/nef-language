@@ -83,7 +83,7 @@ func funcBody(dump, fn string) (string, bool) {
 // at all, leaving a record on the chain pointing at a voided frame (the source of the issue #10
 // crash).
 //
-// en: One pop is owed per exit of a try body. This method has four `ret` sites: two `return`s in
+// One pop is owed per exit of a try body. This method has four `ret` sites: two `return`s in
 // the body, one in the catch block, and one after the try; each owes the frame-tail pop (this
 // frame hangs one frame-scope cleanup record). The body's three exits - two `return`s and
 // falling off the end - owe one more each: 4 + 3 = 7. The catch block's `return` owes none,
@@ -117,13 +117,10 @@ class R {
 	}
 }
 
-// TestTryBodyPopsSurviveLaterBranches 钉"分支编完要把账恢复回去"这一条：
-// 第一条分支里的 `return` 摘过一层，不影响同层 try 的其余出口，也不影响后面分支里那处 `return`。
-//
-// 三段各一处 `return`，加上接住块那一处、try 之后那一处、以及帧尾那一处：六条帧尾 pop，
-// 加 try 体那四条出口（三处 `return` 与走完）各一条 = 10。
-//
-// en: Pins the restore-after-each-branch rule: a `return` in the first branch does not cancel the
+// Pins the restore-after-each-branch rule: a `return` in the first branch does not cancel the
+// other exits of the same try, nor the later branch's `return`. Three returns plus the frame's
+// tail ret give six frame pops, and the try body's four exits give four more: 10.
+// Pins the restore-after-each-branch rule: a `return` in the first branch does not cancel the
 // other exits of the same try, nor the later branch's `return`. Three returns plus the frame's
 // tail ret give six frame pops, and the try body's four exits give four more: 10.
 func TestTryBodyPopsSurviveLaterBranches(t *testing.T) {
@@ -155,13 +152,11 @@ class R {
 	}
 }
 
-// TestTryReturnsInLoopKeepRunning 是形状那一侧的行为钉子：class 里的方法、try 体里几处 `return`、
-// 在循环里反复调用，之后的一次抛出还能被正常接住。
-//
-// 这条在修之前也是绿的——坏链什么时候被读到取决于栈上留着什么，所以它守不住这个缺陷；
-// 守住的是上面那两条数指令的。留着它是因为它跑的是用户真正写的形状。
-//
-// en: The behaviour-side pin: a method on a class, several `return`s inside a try body, called in a
+// The behaviour-side pin: a method on a class, several `return`s inside a try body, called in a
+// loop, with a later throw still caught properly. This one passes before the fix too - when the
+// broken chain gets read depends on what the stack holds - so the instruction-count tests above
+// are the real guard. It stays because it runs the shape people actually write.
+// The behaviour-side pin: a method on a class, several `return`s inside a try body, called in a
 // loop, with a later throw still caught properly. This one passes before the fix too - when the
 // broken chain gets read depends on what the stack holds - so the instruction-count tests above
 // are the real guard. It stays because it runs the shape people actually write.

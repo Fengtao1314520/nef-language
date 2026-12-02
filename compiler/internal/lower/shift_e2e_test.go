@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// TestShiftAmountCheckedAtRun 固定编译期之外的运行期一半：移位量是算出来的，宽度只有跑起来才知道，
-// 超出左式能移的位数就抛 10021 号。修复之前这条路径没有任何检查，CPU 把移位量的高位掩掉，
-// `1 << 70` 返回 64、`1 >> (-1)` 返回最小值，表面上都像正确结果。
+// TestShiftAmountCheckedAtRun pins the run-time half outside checking: a computed shift amount is only
+// known when the program runs, and exceeding the left operand's width raises 10021. Before the fix there
+// was no check on this path and the CPU masked the high bits of the amount, so `1 << 70` returned 64 and `1 >> (-1)` returned the minimum value - both plausible-looking results.
 func TestShiftAmountCheckedAtRun(t *testing.T) {
 	got, code := run(t, `
 let s:byte = 3
@@ -34,20 +34,20 @@ console.print(1 << m, -16 >> m)
 	}
 	for _, c := range cases {
 		out, oc := run(t, c.src)
-		if oc != 1 || !strings.Contains(out, "出错了（10021）：整数运算溢出") {
+		if oc != 1 || !strings.Contains(out, "error (10021): integer overflow") {
 			t.Fatalf("%s：该抛 10021 号，得到 %q 码 %d", c.name, out, oc)
 		}
 	}
 }
 
-// TestShiftAmountMustBeByte 覆盖编译期那一半：`int` 的移位量通不过类型检查，字面量例外。
+// TestShiftAmountMustBeByte covers the check-time half: an `int` shift amount fails the type check, with literals excepted.
 func TestShiftAmountMustBeByte(t *testing.T) {
 	if err := compileErr("let s:int = 70\nconsole.print(1 << s)\n"); err == nil ||
-		!strings.Contains(err.Error(), "移位量只能写 byte") {
-		t.Fatalf("int 的移位量该被拦：err=%v", err)
+		!strings.Contains(err.Error(), "shift count must be a byte or an integer from 0 to 255, got int") {
+		t.Fatalf("an int shift count should be rejected: err=%v", err)
 	}
 	got, code := run(t, "let s:byte = 4\nconsole.print(1 << s, 1 << 4)\n")
 	if code != 0 || strings.TrimSpace(got) != "16 16" {
-		t.Fatalf("byte 的名字与字面量都该照过：got %q 码 %d", got, code)
+		t.Fatalf("byte 的名字与字面量都该照过: got %q 码 %d", got, code)
 	}
 }

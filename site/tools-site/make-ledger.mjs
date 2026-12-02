@@ -1,13 +1,13 @@
-// 生成 核对清单.json：站上每一段"代码 + 声称的输出"都实际运行一遍。
+// Generate `核对清单.json`: every "code + claimed output" pair on the site is actually run once.
 //
-// 代码合不合法由 tools-site/check-site.mjs 管；这一份管另一头——**声称的输出是不是真的**。
-// 跑的是仓库根那一份 nf.exe，走 `nf 文件.nf` 那条路（内存里编译完直接执行），
-// 所以这里既验了例子，也顺手验了直跑与产物用的是同一套后端。
+// Whether code is valid is checked by tools-site/check-site.mjs; this file checks the other end - **whether the claimed output is real**.
+// It runs the nf.exe at the repository root via `nf file.nf` (compile in memory and execute
+// straight away), so it verifies examples and, in passing, that direct execution and built executables use the same back end.
 //
-// 怎么把围栏块分成"自己是一篇"与"一个工程的一片"写在 example-groups.mjs 里，
-// 与 check-site.mjs 共用同一份规则——同一段跨文件的例子在两处都得是同一回事。
+// How fenced blocks are split into "a standalone example" and "a piece of a project" lives in
+// example-groups.mjs, shared with check-site.mjs - the same cross-file example must mean the same thing in both.
 //
-// 跑法：npm run ledger（要先有 ..\nf.exe：cd ..\compiler && go build -o ..\nf.exe .\cmd\nf）
+// Run: npm run ledger (requires ../nf.exe: cd ../compiler && go build -o ../nf.exe ./cmd/nf)
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -21,9 +21,9 @@ const here = dirname(fileURLToPath(import.meta.url))
 const siteRoot = resolve(here, '..')
 const nfExe = resolve(siteRoot, '..', 'nf.exe')
 
-// 输出块只有**紧贴**在代码块后面才算这段例子的输出。
-// 隔着一段话就不算了——不然"下面那一段讲的是另一件事"的文本会被错配过来，
-// 台账上就凭空多出一条"对不上"。
+// An output block counts as this example's output only when it **immediately follows** the code block.
+// A paragraph in between excludes it - otherwise text saying "the next section is about something else"
+// would be paired here and the ledger would gain a phantom "mismatch".
 function claimedBlock(list, i) {
   const next = list[i + 1]
   if (!next || next.lang !== 'text') return ''
@@ -31,7 +31,7 @@ function claimedBlock(list, i) {
   return next.body
 }
 
-// 单值的输出写在代码的行内注释里：`console.print(x)   // 3`
+// A single-value output is written inline: `console.print(x)   // 3`
 function inlineClaims(code) {
   return code
     .split('\n')
@@ -42,10 +42,10 @@ function inlineClaims(code) {
     .filter((s) => s.length > 0)
 }
 
-// 实际运行一遍（一个工程就是同一个临时目录里的几份 .nf）。除了"对得上／对不上"，
-// 还有几类跑不了的都要分开记：编译器还没实现的那种写法、这一段需要外部输入
-// （读某个文件、等键盘输入）、以及真的跑出了别的结果。
-// 混在一起就会把"这一版还没做到"当成"站上写错了"。
+// Run for real (a project is several .nf files in one temporary directory). Besides "match / mismatch",
+// several kinds of unrunnable cases are recorded separately: syntax the compiler has not implemented,
+// a case needing external input (reading a file or waiting for keyboard input), and a genuinely
+// different result. Mixing them would treat "not done in this version" as "the site is wrong".
 function runFiles(dir, entryName, needArgs, needStdin) {
   const argv = [join(dir, entryName)]
   if (needArgs) argv.push('甲', '乙')
@@ -75,7 +75,7 @@ const workDir = join(tmpdir(), `nef-ledger-${process.pid}`)
 rmSync(workDir, { recursive: true, force: true })
 mkdirSync(workDir, { recursive: true })
 
-// verdict 把跑出来的与声称的对一次号，返回台账那一行要写的话；只有对不上才算坏。
+// verdict compares the actual output with the claim and returns the ledger line; only a mismatch is bad.
 function verdict(r, claim) {
   const why = todo.find((w) => r.out.includes(w))
   if (!r.ok && why) return `等后端或等现场（${why}）`
@@ -98,15 +98,15 @@ try {
     const page = relative(siteRoot, f).replace(/\\/g, '/')
 
     for (const g of groupsOf(md)) {
-      if (g.bad) continue // nf-bad 那一段验的是报错的原话，归 check-site.mjs 管
-      // 借来的那一片只是"跑起来得有这个文件"，不是站上多出来的一个例子；
-      // `json:` 那一片是包的清单（nf.json），它不是 nef 代码，不进台账也不参与"谁是主文件"
+      if (g.bad) continue // an nf-bad block checks the exact error message and belongs to check-site.mjs
+      // A borrowed piece is only "needed for the run", not an extra example on the site;
+      // a `json:` piece is a package manifest (nf.json), not Nef code, so it is neither in the ledger nor a candidate for entry file.
       const own = g.items.filter((it) => !it.borrowed && !it.data)
-      if (!own.length) continue // 只有清单，没有代码可跑
+      if (!own.length) continue // only a manifest, with no code to run
       const last = own.length - 1
       const project = own.length > 1
       const entry = own[last]
-      // 一个工程的声称输出看主文件后面紧贴的那一块；行内注释则整堆都算
+      // A project's claimed output is the block right after its entry file; inline comments all count
       const block = claimedBlock(list, list.findIndex((b) => b.line === entry.line))
       const inline = inlineClaims(own.map((it) => it.body).join('\n'))
       const claim = block || (inline.length ? inline.join('\n') : '')
@@ -119,15 +119,15 @@ try {
         const names = g.items.map((it, i) => it.name ?? `part${i}.nf`)
         names.forEach((nm, i) => {
           const to = join(dir, nm)
-          mkdirSync(join(to, '..'), { recursive: true }) // 包那种例子落在 `libs/包名/` 那一层下面
+          mkdirSync(join(to, '..'), { recursive: true }) // a package example lives under `libs/<name>/`
           writeFileSync(to, g.items[i].body)
         })
         const ownEntry = names[ownIdx[last]]
-        // 工程里谁是主文件：摆在工程根上、其他源文件都没有 import 它的那一个
-        // （`libs/` 里那些片是被引用的一方，单独跑它们只会得到一句"这一句引的 libs/x 认不出"）
+        // The entry file of a project sits at its root and is not imported by any other source file
+        // (`libs/` pieces are the imported side; running them alone only yields "cannot resolve imported libs/x")
         const entryName = project ? names.find((nm) => !nm.includes('/') && isEntry(dir, nm)) ?? ownEntry : ownEntry
         const whole = own.map((it) => it.body).join('\n')
-        // 需要外部输入的两类：读了 args、或等了键盘输入
+        // Two cases need external input: reading args or waiting for keyboard input
         const r = runFiles(dir, entryName, /\bargs\b/.test(whole), /console\.read\(/.test(whole))
         ran++
         state = verdict(r, claim)

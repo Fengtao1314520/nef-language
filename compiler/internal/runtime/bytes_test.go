@@ -86,13 +86,13 @@ func TestBytesNewAtSlice(t *testing.T) {
 		d.bytesAt(0, i, 1)
 		d.byteCell(1)
 	}
-	d.bytesSlice(0, 1, 3, 2) // 含起不含止：两格
+	d.bytesSlice(0, 1, 3, 2) // lower bound inclusive, upper exclusive: two slots
 	d.bytesLen(2)
 	d.bytesAt(2, 0, 1)
 	d.byteCell(1)
 	d.bytesAt(2, 1, 1)
 	d.byteCell(1)
-	d.bytesSlice(0, 2, 2, 2) // 起等于止：空的
+	d.bytesSlice(0, 2, 2, 2) // start equals end: empty
 	d.bytesLen(2)
 	got, code := run(t, d.finish(t, 0))
 	want := "3\n255\n0\n65\n2\n0\n65\n0\n"
@@ -101,9 +101,9 @@ func TestBytesNewAtSlice(t *testing.T) {
 	}
 }
 
-// TestBytesNewZeroAndNegative 钉两个边角：0 个字节造得出来（长度那个位置写 0），
-// 负的那一个当场抛容器段的默认错误码 10030 号——绕回的大数会一路走到"要不到内存"那一句，
-// 那句话说的是这台机器给不出这么多，不是"你写错了一个符号"。
+// TestBytesNewZeroAndNegative pins two corners: zero bytes can be allocated (the length slot holds 0),
+// while a negative one throws the container section's default error code 10030 on the spot - a wrapped huge number reaches the "out of memory" sentence,
+// which says this machine cannot supply that much, not "you wrote a wrong sign".
 func TestBytesNewZeroAndNegative(t *testing.T) {
 	d := newDrv(t)
 	d.bytesNew(0, 0)
@@ -116,25 +116,25 @@ func TestBytesNewZeroAndNegative(t *testing.T) {
 	d2 := newDrv(t)
 	d2.bytesNew(-1, 0)
 	got, code = run(t, d2.finish(t, 0))
-	if got != "出错了（10030）：bytes.allocate 要的字节数不能是负数\n" || code != 1 {
+	if got != "error (10030): the number of bytes requested by bytes.allocate cannot be negative\n" || code != 1 {
 		t.Fatalf("负的那一头：got %q 码 %d", got, code)
 	}
 }
 
-// TestBytesAtThrows 钉越界那一侧（10031 号，与容器同一条）：尽头那个位置与负下标都算越界。
+// TestBytesAtThrows pins the out-of-bounds side (code 10031, shared with containers): both the end position and a negative index are out of bounds.
 func TestBytesAtThrows(t *testing.T) {
 	for _, idx := range []int64{3, 99, -1} {
 		d := newDrv(t)
 		d.bytesNew(3, 0)
 		d.bytesAt(0, idx, 1)
 		got, code := run(t, d.finish(t, 0))
-		if got != "出错了（10031）：下标越界\n" || code != 1 {
+		if got != "error (10031): index out of bounds\n" || code != 1 {
 			t.Fatalf("下标 %d：out=%q code=%d", idx, got, code)
 		}
 	}
 }
 
-// TestBytesSliceThrows 钉 slice 的三条越界各抛 10031 号，边界判定与 @list_slice、@str_slice 同一套。
+// TestBytesSliceThrows pins all three out-of-bounds paths of slice at code 10031, using the same boundary rule as @list_slice and @str_slice.
 func TestBytesSliceThrows(t *testing.T) {
 	cases := []struct{ from, to int64 }{{0, 4}, {-1, 2}, {2, 1}}
 	for _, c := range cases {
@@ -142,21 +142,21 @@ func TestBytesSliceThrows(t *testing.T) {
 		d.bytesNew(3, 0)
 		d.bytesSlice(0, c.from, c.to, 1)
 		got, code := run(t, d.finish(t, 0))
-		if got != "出错了（10031）：下标越界\n" || code != 1 {
+		if got != "error (10031): index out of bounds\n" || code != 1 {
 			t.Fatalf("slice(%d, %d)：out=%q code=%d", c.from, c.to, got, code)
 		}
 	}
 }
 
-// TestBytesTextRoundTrip 钉换面之后那两条文本例程：@str_to_bytes 不再收类型字，
-// 返回的是这一块；@bytes_str 反过来把这一块的正文当文本收，两趟过去内容一字不动。
+// TestBytesTextRoundTrip pins the two text routines after the type-word change: @str_to_bytes no longer takes a runtime type tag,
+// it returns this block; @bytes_str takes the block's body back as text, and the content is unchanged after both trips.
 func TestBytesTextRoundTrip(t *testing.T) {
 	d := newDrv(t)
 	src := d.addString("甲a")
 	d.lea(src, x64.RCX)
 	d.call("@str_to_bytes")
 	d.save(0)
-	d.bytesLen(0) // 4 个字节：甲是三个，a 是一个
+	d.bytesLen(0) // 4 bytes: 3 for the CJK character, 1 for "a"
 	d.a.MovLoad(x64.RCX, x64.RBP, int32(-8*(0+1)))
 	d.call("@bytes_str")
 	d.a.Mov(x64.RCX, x64.RAX)
@@ -167,7 +167,7 @@ func TestBytesTextRoundTrip(t *testing.T) {
 		t.Fatalf("文本与那一档互换：got %q 码 %d", got, code)
 	}
 
-	// 空文本那一侧：正文一个位置都没有，两趟过去还是空文本
+	// The empty-text side: no body positions at all, and both trips still leave empty text
 	d2 := newDrv(t)
 	empty := d2.addString("")
 	d2.lea(empty, x64.RCX)
@@ -185,8 +185,8 @@ func TestBytesTextRoundTrip(t *testing.T) {
 	}
 }
 
-// TestBytesToStrRejectsBadUTF8 钉 10044 那一条：验字节那一步走在造文本之前，
-// 所以抛出去的时候一块都没造，不留没人认领的东西（从前那一版要先还掉刚填好的那一块）。
+// TestBytesToStrRejectsBadUTF8 pins code 10044: the byte validation runs before the text is built,
+// so nothing is allocated when it throws and no orphan is left behind (the old version freed the freshly filled block first).
 func TestBytesToStrRejectsBadUTF8(t *testing.T) {
 	d := newDrv(t)
 	d.bytesNew(1, 0)
@@ -195,18 +195,18 @@ func TestBytesToStrRejectsBadUTF8(t *testing.T) {
 	d.a.MovLoad(x64.RCX, x64.RBP, int32(-8*(0+1)))
 	d.call("@bytes_str")
 	got, code := run(t, d.finish(t, 0))
-	if got != "出错了（10044）：文件不是合法的 UTF-8\n" || code != 1 {
+	if got != "error (10044): file is not valid UTF-8\n" || code != 1 {
 		t.Fatalf("非法字节那一头：got %q 码 %d", got, code)
 	}
 }
 
-// TestBytesHeapTagIsItsOwn 钉那一档头上带的是自己的类型字（tagBytes=10）：
-// 块还回空闲链时要挂进链；头上的号与其他块相同不会立刻出问题，但 `is`、打印机与析构都靠它区分类型。
+// TestBytesHeapTagIsItsOwn pins that this bin carries its own runtime type tag (tagBytes=10):
+// the block must be linked back into the free list when returned; sharing the number with other blocks is harmless at first, but `is`, the printer and the destructor all rely on it to tell types apart.
 func TestBytesHeapTagIsItsOwn(t *testing.T) {
 	d := newDrv(t)
 	d.bytesNew(16, 0)
 	d.a.MovLoad(x64.RAX, x64.RBP, int32(-8*(0+1)))
-	d.a.MovZX32(x64.RCX, x64.RAX, -8) // 块头低四个字节：类型字
+	d.a.MovZX32(x64.RCX, x64.RAX, -8) // low four bytes of the block header: runtime type tag
 	d.call("@put_int")
 	d.nl()
 	got, code := run(t, d.finish(t, 0))

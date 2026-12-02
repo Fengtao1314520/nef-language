@@ -78,24 +78,19 @@ const (
 // Those names are cells of each thread's state block (stateCells gives their sizes and
 // starts); the static data segment holds no buffer of this branch any more.
 
-// @f_mul(rcx=数组, rdx=格数, r8=乘数)：整个数组乘上一个小整数，有进位就在末尾增加一个格，
-// 返回 rax=新的格数。
-//
-// 乘数最大是 2^29，一个格不到 10^9，乘积离 64 位的上界还很远，所以普通乘法就够。
-//
-// en: @f_mul (rcx = array, rdx = slots, r8 = multiplier): multiply the whole run by a small
+// @f_mul (rcx = array, rdx = slots, r8 = multiplier): multiply the whole run by a small
 // integer, appending a slot at the tail when there is a carry, and return rax = the new slot
 // count. The largest multiplier is 2^29 and a slot is under 10^9, so the product stays well
 // below the 64-bit bound and ordinary multiplication is enough.
 func fMul(b *rt) {
 	a := b.a
 	b.prologue()
-	a.Mov(x64.RSI, x64.RCX) // 游标
-	a.Mov(x64.R10, x64.RDX) // 剩余格数
-	a.Mov(x64.R9, x64.RDX)  // 总格数，返回时要用
-	a.Mov(x64.RDI, x64.R8)  // 乘数
+	a.Mov(x64.RSI, x64.RCX) // cursor
+	a.Mov(x64.R10, x64.RDX) // limbs remaining
+	a.Mov(x64.R9, x64.RDX)  // total limbs, needed on return
+	a.Mov(x64.RDI, x64.R8)  // multiplier
 	a.MovImm(x64.R8, limbBase)
-	a.Xor(x64.R11, x64.R11) // 进位
+	a.Xor(x64.R11, x64.R11) // carry
 	top := b.label()
 	done := b.label()
 	fin := b.label()
@@ -106,7 +101,7 @@ func fMul(b *rt) {
 	a.Imul(x64.RAX, x64.RDI)
 	a.Add(x64.RAX, x64.R11)
 	a.Xor(x64.RDX, x64.RDX)
-	a.Div1(x64.R8) // 商是新的进位，余数就是这个格的值
+	a.Div1(x64.R8) // quotient is the new carry, remainder is this limb's value
 	a.MovStore(x64.RSI, 0, x64.RDX)
 	a.Mov(x64.R11, x64.RAX)
 	a.AddImm(x64.RSI, 8)
@@ -122,14 +117,7 @@ func fMul(b *rt) {
 	b.epilogue()
 }
 
-// @f_hi(rcx=数组, rdx=格数, r8=要丢弃几位)：返回 rax=丢弃后剩下的数，
-// rdx=被丢弃的那一截里是否有非零内容（1 有、0 全零）。
-//
-// 除以 10^m 不需要真做除法：m = 9·wl + wr，先整格丢弃，再在停住的那个格除一次 10^wr。
-// Horner 只累 wl 以上的格，最后乘上 10^(9-wr) 把那个格的高位接上——
-// 这样中间值总是商的一个前缀，绝不会比商本身大，18 位装得下。
-//
-// en: @f_hi (rcx = array, rdx = slots, r8 = how many digits to drop): returns rax = the number
+// @f_hi (rcx = array, rdx = slots, r8 = how many digits to drop): returns rax = the number
 // left after dropping, rdx = whether the dropped part held anything (1 yes, 0 all zeroes).
 // Dividing by 10^m is not a real division: with m = 9*wl + wr, whole slots are discarded first
 // and one slot is divided by 10^wr. Horner accumulates only the slots above wl and finally
@@ -156,10 +144,10 @@ func fHi(b *rt) {
 	a.MovImm(x64.R8, 9)
 	b.get(x64.RAX, sM)
 	a.Xor(x64.RDX, x64.RDX)
-	a.Div1(x64.R8) // 商是整格数，余数是那个格里要丢弃的位数
+	a.Div1(x64.R8) // quotient is the count of whole limbs, remainder is the number of digits to discard within that limb
 	b.put(sWL, x64.RAX)
 	b.put(sWR, x64.RDX)
-	// 10^wr，以及 10^(9-wr)＝一个格的上界除以它
+	// 10^wr, and 10^(9-wr) = the upper bound of one limb divided by it
 	a.MovImm(x64.RAX, 1)
 	b.put(sPowW, x64.RAX)
 	b.get(x64.RCX, sWR)
@@ -180,7 +168,7 @@ func fHi(b *rt) {
 	a.Xor(x64.RDX, x64.RDX)
 	a.Div1(x64.R8)
 	b.put(sPowL, x64.RAX)
-	// 停住的那个格拆开：高位那截并入商，低位那截计入"是否有非零内容"
+	// split the limb where we stopped: the high part joins the quotient, the low part feeds the "any nonzero content" flag
 	b.get(x64.RSI, sPtr)
 	b.get(x64.RAX, sWL)
 	a.ShlImm(x64.RAX, 3)
@@ -197,7 +185,7 @@ func fHi(b *rt) {
 	a.Jcc(x64.E, lo)
 	a.MovImm(x64.R11, 1)
 	a.Mark(lo)
-	// 被整格丢弃的那些里是否有非零内容
+	// whether anything nonzero was discarded with the whole limbs
 	b.get(x64.RSI, sPtr)
 	b.get(x64.RCX, sWL)
 	low := b.label()
@@ -216,11 +204,11 @@ func fHi(b *rt) {
 	a.MovImm(x64.R11, 1)
 	a.Mark(lowd)
 	b.put(sNZ, x64.R11)
-	// wl 以上的格做 Horner，再乘上 10^(9-wr) 接上那个格的高位
+	// Horner over limbs above wl, then multiply by 10^(9-wr) to join the high part of that limb
 	b.get(x64.RSI, sPtr)
 	b.get(x64.RAX, sNL)
 	a.AddImm(x64.RAX, -1)
-	a.Mov(x64.RCX, x64.RAX) // 当前停在哪个格
+	a.Mov(x64.RCX, x64.RAX) // which limb we are at
 	a.ShlImm(x64.RAX, 3)
 	a.Add(x64.RSI, x64.RAX)
 	b.get(x64.R10, sWL)
@@ -247,13 +235,7 @@ func fHi(b *rt) {
 	b.epilogue()
 }
 
-// @f_expand(rcx=控制块, rdx=系数 K, r8=2 的幂 J，可以带负号)：
-// 把 K×2^J 展开成十进制，格数、位数、幂一并填进控制块。
-//
-// 乘法次数最多一千出头，逐格相乘太慢：底是 5 时一次乘 5^9，
-// 底是 2 时一次乘 2^29，零头逐次乘底本身——两种都还在"一格乘一个小整数"的安全范围里。
-//
-// en: @f_expand (rcx = control block, rdx = coefficient K, r8 = power of two J, possibly
+// @f_expand (rcx = control block, rdx = coefficient K, r8 = power of two J, possibly
 // negative): expand K x 2^J into decimal and fill slot count, digit count and power into the
 // control block. Multiplication happens just over a thousand times at most, so one slot at a
 // time would be too slow: with base 5 multiply by 5^9 at a time, with base 2 multiply by 2^29,
@@ -284,7 +266,7 @@ func fExpand(b *rt) {
 	b.get(x64.RAX, xCtl)
 	a.MovLoad(x64.RAX, x64.RAX, cPtr)
 	b.put(xPtr, x64.RAX)
-	// K 展开成三格：一格九位，2^54 也装得下
+	// expand K into three limbs: nine digits each, so even 2^54 fits
 	b.get(x64.RSI, xPtr)
 	b.get(x64.R9, xK)
 	a.MovImm(x64.R8, limbBase)
@@ -301,7 +283,7 @@ func fExpand(b *rt) {
 	a.Jcc(x64.NE, sp)
 	a.MovImm(x64.RAX, 3)
 	b.put(xNL, x64.RAX)
-	// J 的符号一起决定底、要乘几次和幂
+	// the sign of J also decides the base, the number of multiplies, and the power
 	b.get(x64.RAX, xJ)
 	a.Test(x64.RAX, x64.RAX)
 	neg := b.label()
@@ -309,7 +291,7 @@ func fExpand(b *rt) {
 	a.Jcc(x64.S, neg)
 	a.MovImm(x64.RAX, 0)
 	b.put(xNeg, x64.RAX)
-	b.put(xTail, x64.RAX) // 值本来就是整数：小数点不用挪
+	b.put(xTail, x64.RAX) // the value is already an integer: no decimal point to shift
 	b.get(x64.RAX, xJ)
 	b.put(xN, x64.RAX)
 	a.Jmp(jn)
@@ -345,7 +327,7 @@ func fExpand(b *rt) {
 	b.get(x64.RAX, xN)
 	b.get(x64.R8, xStep)
 	a.Xor(x64.RDX, x64.RDX)
-	a.Div1(x64.R8) // 批量乘几轮、零头几次
+	a.Div1(x64.R8) // batches of multiplies and the leftover single steps
 	b.put(xOut, x64.RAX)
 	b.put(xIn, x64.RDX)
 	oTop := b.label()
@@ -380,7 +362,7 @@ func fExpand(b *rt) {
 	b.put(xIn, x64.RAX)
 	a.Jmp(iTop)
 	a.Mark(iDone)
-	// 从最高格往下找第一个非零格，位数就是「完整格数×9＋那个位置有几位」
+	// scan down from the highest limb for the first nonzero one; digit count = whole limbs * 9 + digits in that position
 	b.get(x64.RSI, xPtr)
 	b.get(x64.RAX, xNL)
 	a.AddImm(x64.RAX, -1)
@@ -401,7 +383,7 @@ func fExpand(b *rt) {
 	a.AddImm(x64.RCX, -1)
 	a.Jmp(ts)
 	a.Mark(fnd)
-	a.MovImm(x64.R9, 1) // 那个位置的位数
+	a.MovImm(x64.R9, 1) // digit count at that position
 	a.MovImm(x64.R10, 10)
 	a.MovImm(x64.RDI, 10)
 	dg := b.label()
@@ -436,13 +418,7 @@ func fExpand(b *rt) {
 	b.epilogue()
 }
 
-// @f_round(rcx=值的控制块, rdx=候选的控制块, r8=要留几位)：
-// 按"最近、平手取偶"把值收成 p 位有效数字，填进候选那一个控制块。
-//
-// 平手判定看的是保留的最后一位是奇是偶，不是看 v 的尾数——两边都在中点时，
-// 谁离偶数一侧近就归谁，Go 的参考实现也是这么写的，两边必须同一规则。
-//
-// en: @f_round (rcx = value's control block, rdx = candidate's control block, r8 = digits to
+// @f_round (rcx = value's control block, rdx = candidate's control block, r8 = digits to
 // keep): round the value to p significant digits, nearest with ties to even, and fill the
 // candidate block. The tie is decided by whether the digit kept is odd or even, not by v's
 // mantissa - when both sides sit on the midpoint, whoever is nearer the even side takes it,
@@ -484,7 +460,7 @@ func fRound(b *rt) {
 	b.get(x64.R8, sP)
 	a.Cmp(x64.RAX, x64.R8)
 	a.Jcc(x64.LE, whole)
-	// 要丢弃 k 位；先取前 (p+1) 位，末位就是"下一位"，其余丢弃部分计入非零标志
+	// k digits to discard; take the first (p+1), where the last is the "next digit", and fold the rest into the nonzero flag
 	b.get(x64.RAX, sND)
 	b.get(x64.R8, sP)
 	a.Sub(x64.RAX, x64.R8)
@@ -499,7 +475,7 @@ func fRound(b *rt) {
 	b.get(x64.RAX, sT)
 	a.Xor(x64.RDX, x64.RDX)
 	a.MovImm(x64.R8, 10)
-	a.Div1(x64.R8) // 商是收好的 p 位，余数是下一位
+	a.Div1(x64.R8) // quotient is the p digits kept, remainder is the next digit
 	b.put(sQ, x64.RAX)
 	b.put(sNext, x64.RDX)
 	up := b.label()
@@ -527,7 +503,7 @@ func fRound(b *rt) {
 	b.put(sTail, x64.RAX)
 	a.Jmp(fill)
 	a.Mark(whole)
-	// 位数本来就不满 p：整个数就是它，不做舍入
+	// fewer than p digits to begin with: the whole value is it, no rounding
 	b.get(x64.RCX, sPtr)
 	b.get(x64.RDX, sNL)
 	a.MovImm(x64.R8, 0)
@@ -536,7 +512,7 @@ func fRound(b *rt) {
 	b.get(x64.RAX, sTV)
 	b.put(sTail, x64.RAX)
 	a.Mark(fill)
-	// 这一串有几位
+	// how many digits in this run
 	b.get(x64.R9, sQ)
 	a.MovImm(x64.RAX, 1)
 	a.MovImm(x64.R10, 10)
@@ -551,7 +527,7 @@ func fRound(b *rt) {
 	a.Jmp(dg)
 	a.Mark(dgd)
 	b.put(sND2, x64.RAX)
-	// 末尾的零去掉、幂跟着往上挪——"最短"的要求就靠这一步
+	// strip trailing zeros and raise the power along with them - this is what makes the result shortest
 	tr := b.label()
 	trd := b.label()
 	a.Mark(tr)
@@ -573,7 +549,7 @@ func fRound(b *rt) {
 	b.put(sTail, x64.RAX)
 	a.Jmp(tr)
 	a.Mark(trd)
-	// 拆回每格九位的数组，写入候选那一个控制块
+	// split back into nine-digit limbs and write into the candidate's control block
 	b.get(x64.RSI, sC)
 	a.MovLoad(x64.RSI, x64.RSI, cPtr)
 	b.get(x64.R9, sQ)
@@ -609,9 +585,7 @@ func fRound(b *rt) {
 	b.epilogue()
 }
 
-// @f_digit(rcx=数组, rdx=第几位（从最低那端数）)：返回 rax=那一位是几。
-//
-// en: @f_digit (rcx = array, rdx = which digit counted from the low end): returns rax = that
+// @f_digit (rcx = array, rdx = which digit counted from the low end): returns rax = that
 // digit.
 func fDigit(b *rt) {
 	const (
@@ -626,7 +600,7 @@ func fDigit(b *rt) {
 	a.MovImm(x64.R8, 9)
 	b.get(x64.RAX, sJ)
 	a.Xor(x64.RDX, x64.RDX)
-	a.Div1(x64.R8) // 商是格号，余数是格里的第几位
+	a.Div1(x64.R8) // quotient is the limb number, remainder is the digit within that limb
 	b.put(sWR, x64.RDX)
 	a.ShlImm(x64.RAX, 3)
 	b.get(x64.RSI, sPtr)
@@ -646,21 +620,15 @@ func fDigit(b *rt) {
 	a.Jmp(pw)
 	a.Mark(pwd)
 	a.Xor(x64.RDX, x64.RDX)
-	a.Div1(x64.R8) // 去掉低的几位
+	a.Div1(x64.R8) // drop the low digits
 	a.MovImm(x64.R8, 10)
 	a.Xor(x64.RDX, x64.RDX)
-	a.Div1(x64.R8) // 余数就是那一位
+	a.Div1(x64.R8) // the remainder is that digit
 	a.Mov(x64.RAX, x64.RDX)
 	b.epilogue()
 }
 
-// @f_cmp(rcx=甲的控制块, rdx=乙的控制块)：返回 rax=-1／0／1。
-//
-// 两边都是规格化过的十进制串，所以先比最高位落在哪个量级（位数＋幂）：
-// 不在同一量级，量级高的一定大；同一量级才从最高位往下逐位比，短的一侧按零补齐。
-// "补齐之后是否还有非零内容"正是 @f_hi 的第二个返回值，不必再扫一遍低位。
-//
-// en: @f_cmp (rcx = a's control block, rdx = b's control block): returns rax = -1/0/1. Both
+// @f_cmp (rcx = a's control block, rdx = b's control block): returns rax = -1/0/1. Both
 // sides are normalised decimal strings, so compare first which magnitude the leading digit
 // occupies (digits + power): a higher magnitude is the larger number, and only within the same
 // magnitude do the digits compare from the top with the shorter side zero-padded. "Is anything
@@ -686,7 +654,7 @@ func fCmp(b *rt) {
 	b.get(x64.RAX, sA)
 	a.MovLoad(x64.R8, x64.RAX, cND)
 	a.MovLoad(x64.R9, x64.RAX, cTail)
-	a.Add(x64.R8, x64.R9) // 甲的量级
+	a.Add(x64.R8, x64.R9) // magnitude of A
 	b.get(x64.RAX, sB)
 	a.MovLoad(x64.R10, x64.RAX, cND)
 	a.MovLoad(x64.R11, x64.RAX, cTail)
@@ -708,7 +676,7 @@ func fCmp(b *rt) {
 	a.MovLoad(x64.R9, x64.RSI, cND)
 	a.Cmp(x64.RAX, x64.R9)
 	a.Jcc(x64.GE, bEnd)
-	// 两边都还有位：各自取从最高往下第 i 位
+	// both sides still have digits: take the i-th digit from the top of each
 	b.get(x64.RSI, sA)
 	a.MovLoad(x64.RCX, x64.RSI, cPtr)
 	a.MovLoad(x64.RDX, x64.RSI, cND)
@@ -735,7 +703,7 @@ func fCmp(b *rt) {
 	b.put(sI, x64.RAX)
 	a.Jmp(top)
 	a.Mark(aEnd)
-	// 甲先到头：乙剩余部分有非零内容就是乙大
+	// A ran out first: if B's remainder has any nonzero content, B is larger
 	b.get(x64.RAX, sI)
 	b.get(x64.RSI, sB)
 	a.MovLoad(x64.R8, x64.RSI, cND)
@@ -752,7 +720,7 @@ func fCmp(b *rt) {
 	a.Jcc(x64.E, eq)
 	a.Jmp(less)
 	a.Mark(bEnd)
-	// 乙先到头：甲剩余部分有非零内容就是甲大
+	// B ran out first: if A's remainder has any nonzero content, A is larger
 	a.MovLoad(x64.R8, x64.RSI, cND)
 	b.get(x64.RAX, sI)
 	a.Cmp(x64.RAX, x64.R8)
@@ -779,13 +747,7 @@ func fCmp(b *rt) {
 	b.epilogue()
 }
 
-// @f_layout(rcx=候选的控制块, rdx=要不要负号)：返回 rax=字节数，字节写入 bufOut。
-//
-// 幂说的是最后一位的位置，所以"小数点前占几位"＝位数＋幂。三种排法：
-// 全在小数点后面（开头补零）、小数点落在串中间、末尾补零再写".0"——
-// 输出不用指数写法，而且一定带一个小数点。
-//
-// en: @f_layout (rcx = candidate's control block, rdx = whether a sign is needed): returns rax
+// @f_layout (rcx = candidate's control block, rdx = whether a sign is needed): returns rax
 // = byte count, with the bytes placed in bufOut. The power says where the LAST digit sits, so
 // "digits before the point" = digit count + power. Three arrangements: everything after the
 // point (leading zeroes), the point inside the string, or zeroes appended and a ".0" - the
@@ -807,7 +769,7 @@ func fLayout(b *rt) {
 	a := b.a
 	b.prologue()
 	b.put(sC, x64.RCX)
-	b.put(sZ, x64.RDX) // 负号先借 sZ 存一下，下面立刻取出来
+	b.put(sZ, x64.RDX) // park the sign in sZ for a moment, fetched again immediately below
 	b.leaCell(x64.RAX, bufOut)
 	b.put(sOut, x64.RAX)
 	a.MovImm(x64.RAX, 0)
@@ -821,7 +783,7 @@ func fLayout(b *rt) {
 	b.put(sTail, x64.R9)
 	a.Add(x64.R8, x64.R9)
 	b.put(sHead, x64.R8)
-	// 往缓冲里写一个字节，下标跟着往前移
+	// write one byte into the buffer and advance the index
 	out := func(ch int64) {
 		b.get(x64.RSI, sOut)
 		b.get(x64.RAX, sI)
@@ -832,7 +794,7 @@ func fLayout(b *rt) {
 		a.AddImm(x64.RAX, 1)
 		b.put(sI, x64.RAX)
 	}
-	// sJ 从当前位置走到 sEnd，把那几位逐个写出去
+	// sJ walks from the current position to sEnd, writing those digits out one by one
 	digits := func() {
 		top := b.label()
 		done := b.label()
@@ -863,7 +825,7 @@ func fLayout(b *rt) {
 		a.Jmp(top)
 		a.Mark(done)
 	}
-	// sZ 还有几就补几个零
+	// append as many zeros as sZ still holds
 	zeros := func() {
 		top := b.label()
 		done := b.label()
@@ -947,18 +909,7 @@ func fLayout(b *rt) {
 	b.epilogue()
 }
 
-// @fmod(rcx=被除数的 64 位, rdx=除数的 64 位)：返回 rax=余数的 64 位，符号跟被除数。
-//
-// 不能走 x - trunc(x/y)*y 那条最直接的路：商一旦超过 2^53，trunc(x/y)*y 本身就放不进一个
-// double，余数会整体失真（818245.655 % 166.97 直接错成除数）。这里按 C 的 fmod 逐级处理：
-// 把除数倍增到不超过被除数，再逐级折半回来做减法——
-// 每一级都保持「余数 < 2×当前这级」，于是「余数 ≥ 这级就减掉它」那一步两个数相差不到一倍，
-// 减法结果一定是精确的（Sterbenz），全程没有一次舍入。
-//
-// 正 double 的位型按无符号排序正好与数值一致，所以判大小不必真的动小数；
-// 除数是 0／±Inf 与被除数是 NaN／±Inf 这几种先按位型判出，返回 NaN 或被除数本身，不抛。
-//
-// en: @fmod (rcx = dividend's 64 bits, rdx = divisor's 64 bits): returns rax = the remainder's
+// @fmod (rcx = dividend's 64 bits, rdx = divisor's 64 bits): returns rax = the remainder's
 // 64 bits, sign following the dividend. The most direct x - trunc(x/y)*y cannot be used: once
 // the quotient exceeds 2^53, trunc(x/y)*y itself does not fit in a double and the remainder
 // drifts entirely (818245.655 % 166.97 comes out as the divisor). This follows C's fmod by
@@ -971,18 +922,18 @@ func fLayout(b *rt) {
 // itself, without throwing.
 func fMod(b *rt) {
 	const (
-		sAx  = 0 // |被除数| 的位型
-		sAy  = 1 // |除数| 的位型
-		sD   = 2 // 当前这级：2^k·|除数|
-		sR   = 3 // 余数，始终是正的
-		sCnt = 4 // 还剩几级要折回来
+		sAx  = 0 // bit pattern of |dividend|
+		sAy  = 1 // bit pattern of |divisor|
+		sD   = 2 // current level: 2^k * |divisor|
+		sR   = 3 // remainder, always positive
+		sCnt = 4 // levels left to fold back
 	)
 	const (
 		absMask = int64(0x7fffffffffffffff)
 		infMask = int64(0x7ff0000000000000)
 		nanBits = int64(0x7ff8000000000000)
-		two     = int64(0x4000000000000000) // 2.0：倍增用
-		half    = int64(0x3fe0000000000000) // 0.5：折回用
+		two     = int64(0x4000000000000000) // 2.0: for doubling
+		half    = int64(0x3fe0000000000000) // 0.5: for folding back
 	)
 	a := b.a
 	b.prologue()
@@ -1003,17 +954,17 @@ func fMod(b *rt) {
 	a.And(x64.R11, x64.R10)
 	b.put(sAy, x64.R11)
 
-	// 先把不需要逐级处理的几种挑出来，全按位型判断
+	// first pick out the cases that need no level-by-level work, all by bit pattern
 	a.MovImm(x64.R10, infMask)
 	a.Cmp(x64.RAX, x64.R10)
-	a.Jcc(x64.AE, toNaN) // 被除数是 NaN 或 ±Inf
+	a.Jcc(x64.AE, toNaN) // dividend is NaN or +/-Inf
 	a.Cmp(x64.R11, x64.R10)
-	a.Jcc(x64.A, toNaN)   // 除数是 NaN
-	a.Jcc(x64.E, backToX) // 除数是 ±Inf：一级都减不动
+	a.Jcc(x64.A, toNaN)   // divisor is NaN
+	a.Jcc(x64.E, backToX) // divisor is +/-Inf: not even one level can be subtracted
 	a.Test(x64.R11, x64.R11)
-	a.Jcc(x64.E, toNaN) // 除数是 0：按 IEEE 给 NaN，不抛
+	a.Jcc(x64.E, toNaN) // divisor is 0: IEEE says NaN, no throw
 	a.Cmp(x64.RAX, x64.R11)
-	a.Jcc(x64.B, backToX) // 被除数的绝对值小于除数，含 ±0
+	a.Jcc(x64.B, backToX) // |dividend| is smaller than the divisor, including +/-0
 
 	b.get(x64.RAX, sAx)
 	b.put(sR, x64.RAX)
@@ -1022,11 +973,11 @@ func fMod(b *rt) {
 	a.MovImm(x64.RAX, 0)
 	b.put(sCnt, x64.RAX)
 
-	// 倍增：翻倍之后仍不超过被除数就继续翻倍
+	// doubling: keep doubling while the doubled value still does not exceed the dividend
 	a.Mark(up)
 	b.get(x64.RAX, sD)
 	a.MovsdFromGPR(0, x64.RAX)
-	a.MovImm(x64.R11, two) // 常数每轮重放一次：跨 call 的 xmm 一律不可信
+	a.MovImm(x64.R11, two) // reload the constants every round: no xmm value is trusted across a call
 	a.MovsdFromGPR(1, x64.R11)
 	a.Mulsd(0, 1)
 	a.MovsdToGPR(x64.RAX, 0)
@@ -1039,17 +990,17 @@ func fMod(b *rt) {
 	b.put(sCnt, x64.R10)
 	a.Jmp(up)
 
-	// 级数＝翻了几倍＋1（|除数| 自己那一级也要减一次）
+	// level count = number of doublings + 1 (the |divisor| level itself must also be subtracted once)
 	a.Mark(arm)
 	b.get(x64.R10, sCnt)
 	a.AddImm(x64.R10, 1)
 	b.put(sCnt, x64.R10)
 
-	// 折回：够这级就减掉，再减半；减与不减都保持「余数 < 2×当前级」
+	// fold back: subtract this level if it fits, then halve; whether subtracted or not, keep "remainder < 2*current level"
 	a.Mark(down)
 	b.get(x64.RAX, sR)
 	b.get(x64.RDX, sD)
-	// 两边都是正的、有限的，正 double 的位型按无符号比就是数值比，不必动小数
+	// both sides positive and finite; for positive doubles the unsigned bit-pattern comparison is the numeric comparison, no need to touch the fraction
 	a.Cmp(x64.RAX, x64.RDX)
 	a.Jcc(x64.B, skip)
 	a.MovsdFromGPR(0, x64.RAX)
@@ -1078,7 +1029,7 @@ func fMod(b *rt) {
 	a.Mark(backToX)
 	b.get(x64.RAX, sAx)
 
-	// 到这里 RAX 都是正的，符号按被除数那一侧贴（余数的符号跟被除数）
+	// RAX is positive at this point; attach the sign from the dividend side (the remainder's sign follows the dividend)
 	a.Mark(paste)
 	a.Mov(x64.RDX, x64.RCX)
 	a.MovImm(x64.R10, -absMask-1)
@@ -1091,19 +1042,7 @@ func fMod(b *rt) {
 	b.epilogue()
 }
 
-// @f_order(rcx=甲的 64 位, rdx=乙的 64 位)：返回 rax=比较结果的 bitmask。
-//
-//	1＝甲小，2＝相等，4＝甲大，0＝无序（有一边是 NaN）
-//
-// 全程只用整数指令：这台机器的 ucomisd 一执行就当非法指令（编译器换过两种操作码编码都试不出来，
-// 索性不依赖它），而小数比较需要的语义用位型就能完整做出来——
-// 两边的指数尾数都是非负整数，正数按位型无符号比就是数值比，负数反着来，
-// ±0 的位型只差一个符号位、必须单独判成相等。
-//
-// 返回 bitmask 而不是 −1／0／1，是为了让发射器一条 test 就能得出条件：
-// "<" 查 1、"==" 查 2、">=" 查 2|4，无序那种各位自然全不命中（NaN 与任何数比较都是假）。
-//
-// en: @f_order (rcx = a's 64 bits, rdx = b's 64 bits): returns rax = the comparison bitmask: 1
+// @f_order (rcx = a's 64 bits, rdx = b's 64 bits): returns rax = the comparison bitmask: 1
 // = a less, 2 = equal, 4 = a greater, 0 = unordered (one side is NaN). Only integer
 // instructions are used, because this machine treats ucomisd as an illegal instruction as soon
 // as it executes (two operand encodings were tried by the compiler with no luck, so it is
@@ -1137,11 +1076,11 @@ func fOrder(b *rt) {
 
 	a.MovImm(x64.R10, absBits)
 	a.Mov(x64.R8, x64.RCX)
-	a.And(x64.R8, x64.R10) // |甲| 的位型
+	a.And(x64.R8, x64.R10) // bit pattern of |A|
 	a.Mov(x64.R9, x64.RDX)
-	a.And(x64.R9, x64.R10) // |乙| 的位型
+	a.And(x64.R9, x64.R10) // bit pattern of |B|
 
-	// 指数占满且尾数还有内容＝NaN，任何一边是 NaN 都判无序
+	// exponent saturated and mantissa nonzero = NaN; NaN on either side is unordered
 	a.MovImm(x64.R10, infBits)
 	a.MovImm(x64.R11, mantBits)
 	a.Cmp(x64.R8, x64.R10)
@@ -1161,26 +1100,26 @@ func fOrder(b *rt) {
 	a.Jcc(x64.NE, unord)
 	a.Mark(skipB)
 
-	// ±0 只差一个符号位，先单独判成相等
+	// +/-0 differ only in the sign bit, handle as equal first
 	a.Test(x64.R8, x64.R8)
 	a.Jcc(x64.NE, notZero)
 	a.Test(x64.R9, x64.R9)
 	a.Jcc(x64.E, eq)
 	a.Mark(notZero)
 
-	// 符号位：甲的存 rax，乙的存 r10
+	// sign bits: A's in rax, B's in r10
 	a.Mov(x64.RAX, x64.RCX)
 	a.ShrImm(x64.RAX, 63)
 	a.Mov(x64.R10, x64.RDX)
 	a.ShrImm(x64.R10, 63)
 	a.Cmp(x64.RAX, x64.R10)
 	a.Jcc(x64.E, same)
-	// 异号：负的那一方一定小（到了这一步两边都不会是 0）
+	// different signs: the negative side is smaller (by this point neither can be zero)
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.NE, setL)
 	a.Jmp(setG)
 
-	// 同号：比绝对值；都是负数时方向反过来
+	// same sign: compare magnitudes; reverse the direction when both are negative
 	a.Mark(same)
 	a.Cmp(x64.R8, x64.R9)
 	a.Jcc(x64.B, magLt)
@@ -1208,9 +1147,7 @@ func fOrder(b *rt) {
 	b.epilogue()
 }
 
-// leBytes 把一小串字节按 little endian 拼成一个 64 位立即数，一次写进输出缓冲的开头。
-//
-// en: leBytes packs a few bytes little-endian into one 64-bit immediate and writes it to the
+// leBytes packs a few bytes little-endian into one 64-bit immediate and writes it to the
 // head of the output buffer in one store.
 func leBytes(s string) int64 {
 	var buf [8]byte
@@ -1218,11 +1155,7 @@ func leBytes(s string) int64 {
 	return int64(binary.LittleEndian.Uint64(buf[:]))
 }
 
-// fixedOut 是特殊值的几条固定路径：串直接写入输出缓冲，长度写死在指令里。
-//
-// asString 那一支不写 stdout，而是把这一小串包成一个文本对象留在 rax。
-//
-// en: fixedOut is the special-value shortcuts: the string goes straight into the output buffer
+// fixedOut is the special-value shortcuts: the string goes straight into the output buffer
 // and its length is written into the instruction. The asString branch does not write to stdout
 // but wraps the few characters into a text object left in rax.
 func fixedOut(b *rt, s string, asString bool) {
@@ -1231,25 +1164,14 @@ func fixedOut(b *rt, s string, asString bool) {
 	b.leaCell(x64.RCX, bufOut)
 	b.a.MovImm(x64.RDX, int64(len(s)))
 	if asString {
-		b.a.Mov(x64.R8, x64.RDX) // NaN／Inf／0.0 这几串全是 ASCII
+		b.a.Mov(x64.R8, x64.RDX) // the strings NaN/Inf/0.0 are all ASCII
 		b.call("@str_wrap")
 		return
 	}
 	b.call("@write")
 }
 
-// putFloat 把双精度变成"最短往返、一定带小数点"的那一串字符。
-//
-// asString 决定最终的去向：false 就是 @put_float，写 stdout；true 就是 @float_str，
-// 把 bufOut 里那一串包成文本对象返回。算术那一段两条路共用，所以打印出来与转成文本的
-// 一定是同一个写法——"照抄回去还是同一个数"的要求只在这里落实一次。
-//
-// 值本身按 m×2^e 展开，区间两端是"与左邻居的中点"和"与右邻居的中点"。
-// 端点的归属按平手取偶判定：尾数是奇数时两个端点都归邻居，是偶数时都归自己。
-// 最大的那个 double 也照样有上端——它上面是 +Inf，而舍入的界线就在 v＋半个 ulp，
-// 那正是 (2m+1)×2^(e-1)，所以上端不必另开一支。
-//
-// en: putFloat turns a double into the shortest roundtripping decimal that always carries a
+// putFloat turns a double into the shortest roundtripping decimal that always carries a
 // point. asString decides where it ends: false is @put_float writing to stdout, true is
 // @float_str wrapping bufOut's characters into a returned text object. The arithmetic half is
 // shared, so what prints and what converts to text are guaranteed the same spelling - the
@@ -1300,7 +1222,7 @@ func putFloat(b *rt, asString bool) {
 	a.MovImm(x64.R8, int64(uint64(1)<<52-1))
 	a.And(x64.RAX, x64.R8)
 	b.put(sMant, x64.RAX)
-	// 特殊值：不是数、无穷、零，各是一条固定的串
+	// Special values: not a number, infinity and zero, each a fixed string
 	norm := b.label()
 	isNaN := b.label()
 	isInf := b.label()
@@ -1335,7 +1257,7 @@ func putFloat(b *rt, asString bool) {
 	a.Jcc(x64.NE, zero)
 	a.Jmp(isZero)
 	a.Mark(zero)
-	// 正规数补上隐含的最高位；次正规没有它，指数固定为 -1074
+	// normal numbers restore the implicit leading bit; subnormals lack it and use a fixed exponent of -1074
 	sub := b.label()
 	md := b.label()
 	b.get(x64.RAX, sExp)
@@ -1358,7 +1280,7 @@ func putFloat(b *rt, asString bool) {
 	b.get(x64.RAX, sM)
 	a.AndImm(x64.RAX, 1)
 	b.put(sOdd, x64.RAX)
-	// 两个端点：v 与左右邻居各自的中点，写成"系数×2 的幂"
+	// two endpoints: the midpoints of v and each neighbour, written as "coefficient times a power of two"
 	b.get(x64.RAX, sM)
 	a.MovImm(x64.R8, 2)
 	a.Imul(x64.RAX, x64.R8)
@@ -1367,7 +1289,7 @@ func putFloat(b *rt, asString bool) {
 	b.get(x64.RAX, sE)
 	a.AddImm(x64.RAX, -1)
 	b.put(sLoJ, x64.RAX)
-	// 正好是 2 的整数次幂：下邻居只隔半个 ulp，最小那个正规数不算（它下面就是次正规）
+	// exactly a power of two: the lower neighbour is only half an ulp away; the smallest normal is excluded (below it is subnormal)
 	loDone := b.label()
 	b.get(x64.RAX, sM)
 	a.MovImm(x64.R8, int64(uint64(1)<<52))
@@ -1407,14 +1329,14 @@ func putFloat(b *rt, asString bool) {
 	b.call("@f_expand")
 	a.MovImm(x64.RAX, 1)
 	b.put(sP, x64.RAX)
-	// 一位一位往上试：第一个抄回来仍是同一个数的就是答案
+	// try digits one by one upward: the first that reads back to the same number is the answer
 	pTop := b.label()
 	found := b.label()
 	nextP := b.label()
 	pDone := b.label()
 	upOK := b.label()
 	a.Jmp(pTop)
-	// 零没有区间可套，短到只有一个写法
+	// zero has no interval to fit, and the shortest form has a single spelling
 	a.Mark(isZero)
 	b.get(x64.RAX, sSign)
 	a.Test(x64.RAX, x64.RAX)
@@ -1439,7 +1361,7 @@ func putFloat(b *rt, asString bool) {
 	a.CmpImm(x64.RAX, 0)
 	a.Jcc(x64.L, nextP)
 	a.Jcc(x64.G, upOK)
-	b.get(x64.RAX, sOdd) // 恰好等于下端点：尾数是奇数时这一票归左邻居
+	b.get(x64.RAX, sOdd) // exactly the lower endpoint: when the mantissa is odd this vote goes to the left neighbour
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.NE, nextP)
 	a.Mark(upOK)
@@ -1449,7 +1371,7 @@ func putFloat(b *rt, asString bool) {
 	a.CmpImm(x64.RAX, 0)
 	a.Jcc(x64.G, nextP)
 	a.Jcc(x64.NE, found)
-	b.get(x64.RAX, sOdd) // 恰好等于上端点：同理
+	b.get(x64.RAX, sOdd) // exactly the upper endpoint: same rule
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.NE, nextP)
 	a.Jmp(found)
@@ -1458,7 +1380,7 @@ func putFloat(b *rt, asString bool) {
 	a.AddImm(x64.RAX, 1)
 	b.put(sP, x64.RAX)
 	a.Jmp(pTop)
-	// 17 位一定够，走到这里是给算术留的保险：把最后一轮的候选原样交出
+	// 17 digits always suffice; reaching here is a safeguard for the arithmetic: hand back the last candidate unchanged
 	a.Mark(pDone)
 	a.Mark(found)
 	b.leaCell(x64.RCX, ctlC)
@@ -1467,7 +1389,7 @@ func putFloat(b *rt, asString bool) {
 	b.leaCell(x64.RCX, bufOut)
 	a.Mov(x64.RDX, x64.RAX)
 	if asString {
-		a.Mov(x64.R8, x64.RDX) // @f_layout 返回的全是 ASCII
+		a.Mov(x64.R8, x64.RDX) // everything returned by @f_layout is ASCII
 		b.call("@str_wrap")
 	} else {
 		b.call("@write")
@@ -1476,12 +1398,7 @@ func putFloat(b *rt, asString bool) {
 	b.epilogue()
 }
 
-// @f_is_finite(rcx=小数的位型)：有限返回 1，NaN／±Inf 返回 0。
-//
-// JSON 的渲染不能被 @float_str 的 "NaN" / "Inf" 字面带跑：那几串不是合法 JSON，
-// 写出去再读回来会失败。指数那 11 位全是 1 就是这两个非有限值，别的都是有限的。
-//
-// en: @f_is_finite (rcx = float bit pattern): 1 when finite, 0 for NaN/±Inf. JSON rendering
+// @f_is_finite (rcx = float bit pattern): 1 when finite, 0 for NaN/±Inf. JSON rendering
 // must not pick up @float_str's "NaN"/"Inf" literals - they are not valid JSON and would fail
 // on the next parse. An exponent of all ones marks exactly those non-finite values.
 func floatIsFinite(b *rt) {

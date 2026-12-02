@@ -28,7 +28,7 @@ try {
 let xs:list<int> = [1, 2, 3]
 console.print(length(xs), xs[0])
 `)
-	want := "10091 向操作系统要不到内存\n3 1\n"
+	want := "10091 cannot get memory from the operating system\n3 1\n"
 	if got != want || code != 0 {
 		t.Fatalf("after catching 10091, the heap should still work: \n got %q code %d\nwant %q", got, code, want)
 	}

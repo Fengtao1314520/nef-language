@@ -74,13 +74,13 @@ func TestPrintIsNotAPoint(t *testing.T) {
 		want string
 	}{
 		{"count length", "let s:string = null\nconsole.print(length(s))\n",
-			"error (10092): accessing a member or calling a method on an empty handle (at t.nf 2:15)\n"},
+			"error (10092): null reference dereference (at t.nf:2:15)\n"},
 		{"dot member", "let s:string = null\nconsole.print(s.trim())\n",
-			"error (10092): accessing a member or calling a method on an empty handle (at t.nf 2:17)\n"},
+			"error (10092): null reference dereference (at t.nf:2:17)\n"},
 		{"concatenate in", "let s:string = null\nconsole.print(\"甲\" + s)\n",
-			"error (10092): accessing a member or calling a method on an empty handle (at t.nf 2:21)\n"},
+			"error (10092): null reference dereference (at t.nf:2:21)\n"},
 		{"as a path", "let s:string = null\nconsole.print(path.file_name(s))\n",
-			"error (10092): accessing a member or calling a method on an empty handle (at t.nf 2:20)\n"},
+			"error (10092): null reference dereference (at t.nf:2:20)\n"},
 	} {
 		got, code := run(t, one.src)
 		if got != one.want || code != 1 {
@@ -89,8 +89,8 @@ func TestPrintIsNotAPoint(t *testing.T) {
 	}
 }
 
-// TestPrintEmptyHandleSameOnBothPaths 直跑与产物两条路径结果一致。
-// 被修复的正是产物路径：容器那三种在 v0.2.0 上是退出码 139，直跑同样 139。
+// TestPrintEmptyHandleSameOnBothPaths checks that direct execution and the built executable agree.
+// The fix was on the executable path: the three container kinds exited with code 139 in v0.2.0, and direct execution did the same.
 func TestPrintEmptyHandleSameOnBothPaths(t *testing.T) {
 	const src = `let xs:list<string> = ["甲"]
 xs[0] = null
@@ -98,16 +98,16 @@ console.print(xs[0], "甲")
 `
 	got, code := run(t, src)
 	if got != "null 甲\n" || code != 0 {
-		t.Fatalf("直跑那一条的形状不对：got %q 码 %d", got, code)
+		t.Fatalf("直跑那一条的形状不对: got %q 码 %d", got, code)
 	}
 	r := exetest.Run(t, build(t, src), "t.exe")
 	if r.Stdout != "null 甲\n" || r.Code != 0 {
-		t.Fatalf("产物与直跑不一样：got %q 码 %d", r.Stdout, r.Code)
+		t.Fatalf("产物与直跑不一样: got %q 码 %d", r.Stdout, r.Code)
 	}
 }
 
-// TestPrintEmptyHandleKeepsHeap 验证每轮打印一次空句柄不多要内存：换出的那段文本每句都释放。
-// 圈数取 200 与 5000 之差；`console.print` 现造的那一整段由释放窗口那一层归还。
+// TestPrintEmptyHandleKeepsHeap checks that printing an empty handle once per round needs no extra
+// memory: the replaced text is released in every statement. Rounds are 200 versus 5,000; the freshly created text of `console.print` is returned by the release window layer.
 func TestPrintEmptyHandleKeepsHeap(t *testing.T) {
 	const tmpl = `let total:int = 0
 for (i:int from 0 until @N@) {
@@ -120,7 +120,7 @@ console.print(total)
 `
 	got, code := run(t, strings.ReplaceAll(tmpl, "@N@", "3"))
 	if got != "null\nnull\nnull\n3\n" || code != 0 {
-		t.Fatalf("先核对输出：got %q 码 %d", got, code)
+		t.Fatalf("先核对输出: got %q 码 %d", got, code)
 	}
 	if per := heapSlope(t, tmpl); per > 2 {
 		t.Fatalf("每圈还留 %g 字节", per)

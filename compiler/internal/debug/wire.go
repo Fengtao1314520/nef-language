@@ -67,10 +67,7 @@ type FrameInfo struct {
 	Col  int
 }
 
-// VarInfo 是一个位置变量。值已解码成可读文本，编辑器直接显示；Address 是那个位置在内存里的位置，
-// 编辑器的内存视图拿它当起点。
-//
-// en: VarInfo is one named position. Its value is already decoded into human-readable text, so
+// VarInfo is one named position. Its value is already decoded into human-readable text, so
 // the editor only prints it; Address is where that position lives in memory, which is where the
 // editor's memory view starts.
 type VarInfo struct {
@@ -78,14 +75,12 @@ type VarInfo struct {
 	Type    string
 	Value   string
 	Address uint64
-	// Compound 为真表示这个值可以展开（容器、struct、class、Json）：编辑器据此让
-	// variablesReference 非 0，点开时再发一条 expand 请求取它的子项。
+	// Compound true means this value can be expanded (a container, struct, class or Json): the editor uses it to set
+	// a non-zero variablesReference and sends an expand request to fetch the children when the item is opened.
 	Compound bool `json:"compound,omitempty"`
 }
 
-// WriteMessage 写一条：一行一条，末尾一个换行。
-//
-// en: WriteMessage writes one message: one per line, ending with a newline.
+// WriteMessage writes one message: one per line, ending with a newline.
 func WriteMessage(w io.Writer, m Message) error {
 	b, err := json.Marshal(m)
 	if err != nil {
@@ -95,9 +90,7 @@ func WriteMessage(w io.Writer, m Message) error {
 	return err
 }
 
-// ReadMessage 读一条。对端关闭时返回 io.EOF。
-//
-// en: ReadMessage reads one message, and returns io.EOF when the other end closes.
+// ReadMessage reads one message, and returns io.EOF when the other end closes.
 func ReadMessage(r *bufio.Reader) (Message, error) {
 	var m Message
 	line, err := r.ReadBytes('\n')
@@ -108,7 +101,7 @@ func ReadMessage(r *bufio.Reader) (Message, error) {
 		return m, io.EOF
 	}
 	if err := json.Unmarshal(line, &m); err != nil {
-		return m, fmt.Errorf("这一条话读不成：%w", err)
+		return m, fmt.Errorf("cannot decode message: %w", err)
 	}
 	return m, nil
 }

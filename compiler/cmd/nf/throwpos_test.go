@@ -41,10 +41,10 @@ console.print("caught and continuing")
 	if code != 0 {
 		t.Fatalf("catching the throw from the package did not complete (%d): %s", code, jit)
 	}
-	if !strings.Contains(jit, "10031 index out of range") {
+	if !strings.Contains(jit, "10031 index out of bounds") {
 		t.Fatalf("the throw message did not appear: %q", jit)
 	}
-	if !strings.Contains(jit, "boom.nf 3:14") {
+	if !strings.Contains(jit, "boom.nf:3:14") {
 		t.Fatalf("position did not point to the package file: %q", jit)
 	}
 

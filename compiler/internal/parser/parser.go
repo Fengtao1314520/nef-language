@@ -29,13 +29,23 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
+// Error is a parser diagnostic with a source location. File may be empty when
+// the caller supplies no path; the rendered form still uses a placeholder file
+// name so it stays in the standard file:line:col format.
 type Error struct {
+	File string
 	Line int
 	Col  int
 	Msg  string
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("%d:%d: error: %s", e.Line, e.Col, e.Msg) }
+func (e *Error) Error() string {
+	file := e.File
+	if file == "" {
+		file = "<input>"
+	}
+	return fmt.Sprintf("%s:%d:%d: error: %s", file, e.Line, e.Col, e.Msg)
+}
 
 type parser struct {
 	toks []lexer.Tok
@@ -156,7 +166,7 @@ func (p *parser) expectName() (lexer.Tok, error) {
 }
 
 func (p *parser) err(format string, args ...any) error {
-	return &Error{Line: p.cur().Line, Col: p.cur().Col, Msg: fmt.Sprintf(format, args...)}
+	return &Error{File: p.file, Line: p.cur().Line, Col: p.cur().Col, Msg: fmt.Sprintf(format, args...)}
 }
 
 func (p *parser) describe(t lexer.Tok) string {
@@ -452,13 +462,13 @@ func (p *parser) parseInterface(export bool) (*ast.Interface, error) {
 		switch {
 		case p.isName("method"):
 			tok := p.cur()
-			return nil, &Error{Line: tok.Line, Col: tok.Col,
+			return nil, &Error{File: p.file, Line: tok.Line, Col: tok.Col,
 				Msg: "interface method declaration must omit 'method' keyword"}
 		case p.cur().Kind == lexer.Name && p.peek(1).Kind == lexer.Op && p.peek(1).Text == "<":
 			// Reject generic method signatures in interfaces explicitly rather than
 			// falling through to field parsing and reporting a misleading missing ':'.
 			tok := p.cur()
-			return nil, &Error{Line: tok.Line, Col: tok.Col,
+			return nil, &Error{File: p.file, Line: tok.Line, Col: tok.Col,
 				Msg: "interface method declaration cannot have type parameters"}
 		case p.isSignatureAhead():
 			m, err := p.parseSignature()
@@ -514,7 +524,7 @@ func (p *parser) parseSignature() (*ast.Func, error) {
 			return nil, err
 		}
 		if pm.Default != nil {
-			return nil, &Error{Line: pm.Pos.Line, Col: pm.Pos.Col, Msg: "interface method parameter cannot have a default value"}
+			return nil, &Error{File: p.file, Line: pm.Pos.Line, Col: pm.Pos.Col, Msg: "interface method parameter cannot have a default value"}
 		}
 		fn.Params = append(fn.Params, pm)
 		if !p.eatOp(",") {
@@ -590,7 +600,7 @@ func (p *parser) parseDecl(export bool) (*ast.Decl, error) {
 	if p.isName("shared") { // `export shared name:Type = value` (without `let` or `const`)
 		sh := p.advance()
 		if !export {
-			return nil, &Error{Line: sh.Line, Col: sh.Col, Msg: "'shared' declaration must also be marked 'export'"}
+			return nil, &Error{File: p.file, Line: sh.Line, Col: sh.Col, Msg: "'shared' declaration must also be marked 'export'"}
 		}
 		nameTok, err := p.expectName()
 		if err != nil {
@@ -620,7 +630,7 @@ func (p *parser) parseDecl(export bool) (*ast.Decl, error) {
 	}
 	d.NameText = nameTok.Text
 	if err := p.expectOp(":"); err != nil {
-		return nil, &Error{Line: nameTok.Line, Col: nameTok.Col,
+		return nil, &Error{File: p.file, Line: nameTok.Line, Col: nameTok.Col,
 			Msg: fmt.Sprintf("declaration of %s requires an explicit type annotation", nameTok.Text)}
 	}
 	if d.Typ, err = p.parseType(); err != nil {
@@ -925,7 +935,7 @@ func (p *parser) parseFor() (ast.Stmt, error) {
 	}
 	d := &ast.Decl{Pos: posOf(nameTok), NameText: nameTok.Text}
 	if err := p.expectOp(":"); err != nil {
-		return nil, &Error{Line: nameTok.Line, Col: nameTok.Col, Msg: "loop variable requires an explicit type annotation"}
+		return nil, &Error{File: p.file, Line: nameTok.Line, Col: nameTok.Col, Msg: "loop variable requires an explicit type annotation"}
 	}
 	if d.Typ, err = p.parseType(); err != nil {
 		return nil, err
@@ -1354,7 +1364,7 @@ func (p *parser) parsePrimary() (ast.Expr, error) {
 		p.advance()
 		v, err := parseNumeral(t.Text)
 		if err != nil {
-			return nil, &Error{Line: t.Line, Col: t.Col, Msg: err.Error()}
+			return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: err.Error()}
 		}
 		kind := "int"
 		if t.IsFloat {
@@ -1533,7 +1543,7 @@ func (p *parser) parseNameStart() (ast.Expr, error) {
 		}
 		return n, nil
 	case "throw", "exit":
-		return nil, &Error{Line: t.Line, Col: t.Col,
+		return nil, &Error{File: p.file, Line: t.Line, Col: t.Col,
 			Msg: fmt.Sprintf("%s is a statement and cannot appear in an expression position", t.Text)}
 	}
 

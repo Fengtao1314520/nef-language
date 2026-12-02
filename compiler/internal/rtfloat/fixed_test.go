@@ -63,7 +63,7 @@ func TestFixedOnEveryPowerOfTwo(t *testing.T) {
 			n++
 		}
 	}
-	// 每个 binade 减一个位置的那一个：尾数全 1
+	// The one just below each binade boundary: mantissa all ones
 	for e := -1070; e <= 1022; e++ {
 		v := math.Nextafter(math.Ldexp(1, e), 0)
 		if v == 0 || math.IsNaN(v) {
@@ -78,8 +78,8 @@ func TestFixedOnEveryPowerOfTwo(t *testing.T) {
 	}
 }
 
-// TestFixedOnSubnormals 单独走一遍次正规区：那一片没有隐式那一位，
-// 邻居间隔与正规区不同，最容易把"平手取偶"那条规则算歪。
+// TestFixedOnSubnormals walks the subnormal region on its own: there is no implicit leading bit
+// there, and neighbor spacing differs from the normal region, making it easy to get ties-to-even wrong.
 func TestFixedOnSubnormals(t *testing.T) {
 	for i := uint64(1); i < 1<<12; i++ {
 		v := math.Float64frombits(i)
@@ -95,8 +95,8 @@ func TestFixedOnSubnormals(t *testing.T) {
 	}
 }
 
-// tryFixed 把定长版的 panic 接住并报出是哪个值——宽度算小了这种事必须点名，
-// 不然测试只说"炸了"，人还得自己猜是哪一步撑爆。
+// tryFixed catches the fixed-width version's panic and names the value - a width that is too
+// small must be called out, otherwise the test only says "crashed" and one must guess which step overflowed.
 func tryFixed(v float64) (out string, err error) {
 	defer func() {
 		if r := recover(); r != nil {

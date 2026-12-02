@@ -107,7 +107,7 @@ func TestPublicDocsDoNotCiteLocalOnlyMaterial(t *testing.T) {
 	t.Logf("扫了 %d 份公开文件，没有一处引用只在本地留存的材料", len(files))
 }
 
-// clip 把一行截到若干个 rune，报出来的时候不淹没终端。
+// clip truncates a line to a number of runes so reports do not flood the terminal.
 func clip(s string, n int) string {
 	s = strings.TrimSpace(s)
 	r := []rune(s)

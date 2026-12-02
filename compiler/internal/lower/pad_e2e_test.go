@@ -111,9 +111,9 @@ console.print(f())
 	}
 }
 
-// TestThrowPadReleasesThrowingFrame 验证抛出把**本帧**登记的全部释放：
-// 被废弃的那一帧无人再能读取，留着就是每轮整块增长（每轮增长那条测试核对同一件事）。
-// 接住块里再次使用本帧外面的名字，也在这条测试里一起核对。
+// TestThrowPadReleasesThrowingFrame checks that a throw releases everything registered in **this frame**:
+// the abandoned frame can no longer be read, and retaining it grows the heap by a whole block each round (the per-round growth test checks the same thing).
+// Using a name outside the frame from inside the catch block is also checked here.
 func TestThrowPadReleasesThrowingFrame(t *testing.T) {
 	got, code := run(t, `
 method boom(n:int) {
@@ -132,15 +132,15 @@ for (i:int from 0 until 5) {
 }
 console.print(total, held[0])
 `)
-	// 五次各加 121 与 length(held)=1，再加 held[0]=7：接住块读的仍是本帧外面那一个
+	// Five additions of 121, length(held)=1, and held[0]=7: the catch block still reads the value outside this frame rather than a value from the abandoned frame.
 	if want := "610 7\n"; got != want || code != 0 {
 		t.Fatalf("抛出这一路与接住块不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 }
 
-// TestReturnHandleKeepsSource 验证 `return` 交出字段里的句柄时**不许**释放源头那一块：
-// 接住返回值的一侧正持有那块内存，提前释放就是错误析构使用中的对象。
-// 漏掉这条约束就会每轮 104 字节（heap_e2e_test.go 里那一条故意标着"该漏"的对照）。
+// TestReturnHandleKeepsSource checks that `return` of a field handle **must not** free the source block:
+// the caller receiving the return value is holding that memory, and freeing it early destroys an object in use.
+// Missing this constraint leaves 104 bytes per round (the growth test in heap_e2e_test.go has a deliberately marked "should leak" control).
 func TestReturnHandleKeepsSource(t *testing.T) {
 	src := `
 method hand(n:int):list<int> {
@@ -160,7 +160,7 @@ console.print(length(got), got[0])
 	}
 }
 
-// TestExitReleasesFrameAndTop 验证 `exit`：整帧清理，并且顶层那一段释放也被调用。
+// TestExitReleasesFrameAndTop checks `exit`: the whole frame is cleaned up and the top-level cleanup is called as well.
 func TestExitReleasesFrameAndTop(t *testing.T) {
 	src := `
 class Bag {
@@ -185,7 +185,7 @@ console.print("不该到这里")
 	if n := padBefore(fn, isReleaseTop); n != 1 {
 		t.Fatalf("exit 之前该把本帧那一笔还掉，实际 %d 笔", n)
 	}
-	// 顺序也得固定：先还本帧、再叫顶层那一段、最后才 @die
+	// Order is fixed too: release this frame first, then call the top-level cleanup, and only then @die runs.
 	rk, dk := -1, -1
 	for i, in := range fn.Body {
 		if isReleaseTop(in) && rk < 0 {
@@ -201,12 +201,12 @@ console.print("不该到这里")
 	}
 }
 
-// TestEarlyExitOutOfTryPopsHandler 验证跳出 try 体时处理器记录被弹出。
+// TestEarlyExitOutOfTryPopsHandler checks that the handler record is popped when leaving a try body early.
 //
-// `try { return 1 }` 这条路不经过接住块，也就走不到 PopHandler——链头上会遗留一条指向
-// **已经废弃的帧**的记录。漏掉的不只是那 32 字节：之后任何无人接住的抛出都会先命中这条记录，
-// 跳进那个死帧的接住块，程序不报错、不打印、以退出码 0 结束。修复与退出清理代码同一类做法：
-// 早退路径先把该摘的记录摘掉，从内到外。
+// The `try { return 1 }` path does not go through a catch and therefore never reaches PopHandler - a record pointing
+// at an **already abandoned frame** is left at the head of the chain. More than those 32 bytes leak: any later uncaught throw
+// hits that record first, jumps into the dead frame's handler, and the program silently exits with code 0. The fix follows the
+// same approach as exit cleanup: early-return paths pop their records first, from the innermost outward.
 func TestEarlyExitOutOfTryPopsHandler(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"return 跳出去", `
@@ -220,7 +220,7 @@ method leaveByReturn():int {
 let x:int = leaveByReturn()
 console.print(x)
 throw (120, "该由程序终止接手")
-`, "1\n出错了（120）：该由程序终止接手（在 t.nf 11:1）\n"},
+`, "1\nerror (120): 该由程序终止接手 (at t.nf:11:1)\n"},
 		{"break 跳出去", `
 method leaveByBreak():int {
     for (i:int from 0 until 1) {
@@ -235,7 +235,7 @@ method leaveByBreak():int {
 let x:int = leaveByBreak()
 console.print(x)
 throw (121, "也一样")
-`, "5\n出错了（121）：也一样（在 t.nf 14:1）\n"},
+`, "5\nerror (121): 也一样 (at t.nf:14:1)\n"},
 	}
 	for _, one := range cases {
 		got, code := run(t, one.src)
@@ -245,9 +245,9 @@ throw (121, "也一样")
 	}
 }
 
-// TestNestedTryEarlyExit 反向验证：摘记录不能把**应当接住本次抛出的那一条**也摘掉。
-// 里层 try 抛、里层接住；外层那两颗留给后面真正的抛出；里层接住块走完属于正常路径，
-// PopHandler 由 tryStmt 自己发出。
+// TestNestedTryEarlyExit checks the reverse: popping records must not remove **the one that should catch this throw**.
+// The inner try throws and catches; the two outer records are left for a later real throw. The inner catch finishing is
+// a normal path, where PopHandler is emitted by tryStmt itself.
 func TestNestedTryEarlyExit(t *testing.T) {
 	got, code := run(t, `
 method nested():int {

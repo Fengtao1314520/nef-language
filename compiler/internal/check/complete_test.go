@@ -127,7 +127,7 @@ func TestContainerAndTextMembers(t *testing.T) {
 	}
 }
 
-// TestGroupMembers 覆盖标准库那一侧：组名后面点出的是 stdFuncs 里的键，一条不多一条不少。
+// TestGroupMembers covers the standard-library side: what follows a group name with a dot is a key in stdFuncs, no more and no fewer.
 func TestGroupMembers(t *testing.T) {
 	got := nameList(MembersOn("console", Type{}, nil))
 	for _, w := range []string{"print", "print_error", "read"} {
@@ -155,8 +155,8 @@ func TestGroupMembers(t *testing.T) {
 	}
 }
 
-// TestMembersOnWrittenTypes 用自己写的类与枚举走一遍真检查：字段、方法、枚举值都从
-// 检查器那几张表里来，不是另写一份名单。
+// TestMembersOnWrittenTypes runs a real check with user-written classes and enums: fields, methods and enum values all come from
+// the checker's tables, not from a separately maintained list.
 func TestMembersOnWrittenTypes(t *testing.T) {
 	const src = "class Page {\n    url: string\n    width: int\n\n    method open(to: string): boolean {\n        url = to\n        return true\n    }\n\n    method close(): int {\n        return 0\n    }\n}\n\nenum Kind {\n    add,\n    sub,\n    mul\n}\n\nlet p: Page = new Page(url: \"甲\", width: 2)\nconsole.print(p.open(\"乙\"))\nconsole.print(p.width)\nconsole.print(Kind.mul)\n"
 	prog := &Program{Files: []*nfast.File{mustFile(t, "t.nf", src)}, Entry: "t.nf"}
@@ -186,7 +186,7 @@ func TestMembersOnWrittenTypes(t *testing.T) {
 		t.Errorf("枚举值那一行写成 %q，要带它那个数", s)
 	}
 
-	// 类型名本身也识别得出来（悬停在 Page 上要知道那是一个 class）。
+	// A type name is also recognised (hovering over Page must know it is a class).
 	d, ok := facts.Declared["Page"]
 	if !ok || d.Kind != "class" {
 		t.Errorf("类型表里 Page 不对：%+v（%v）", d, ok)
@@ -199,7 +199,7 @@ func TestMembersOnWrittenTypes(t *testing.T) {
 	}
 }
 
-// TestPackageMembers 交出去的那一半：包里 export 的函数与类型名补得出来，没 export 的补不出来。
+// TestPackageMembers covers the exported half: exported functions and type names in a package are offered, unexported ones are not.
 func TestPackageMembers(t *testing.T) {
 	root := "libs/test_run"
 	facts := newFacts()
@@ -213,7 +213,7 @@ func TestPackageMembers(t *testing.T) {
 		Ret: Type{Kind: Bool, Name: "boolean"}, Method: true, Owner: root + "/Run"}
 	facts.Declared[root+"/Run"] = Declared{Kind: "class", Export: true}
 	facts.Declared[root+"/Inside"] = Declared{Kind: "class"}
-	// 包导出的数：写 export 的 const 列出来，没挂的与 shared 都不列。
+	// Exported package numbers: constants marked `export` are listed; unmarked ones and shared ones are not.
 	facts.TopValues[root+"/LIMIT"] = TopValue{Typ: Type{Kind: Int, Name: "int"}, Export: true,
 		Decl: &nfast.Decl{NameText: "LIMIT", IsConst: true, Export: true}}
 	facts.TopValues[root+"/priv"] = TopValue{Typ: Type{Kind: Int, Name: "int"},
@@ -245,7 +245,7 @@ func TestPackageMembers(t *testing.T) {
 		}
 	}
 
-	// 挂名 → 包根那一张表按文件分开：两份文件各挂一个包时不能互相顶掉。
+	// Qualifier -> package-root table is stored per file: when two files each import a package, one must not overwrite the other.
 	facts.Packages[NameKey("a.nf", "tr")] = root
 	if r, ok := ReceiverIsPackage("a.nf", "tr", facts); !ok || r != root {
 		t.Errorf("a.nf 里挂的 tr 找不到包根：%q %v", r, ok)

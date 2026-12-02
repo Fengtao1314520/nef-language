@@ -89,11 +89,11 @@ class Bag<Item> {
 	}
 }
 
-// TestParseTypeParamsRefusals 钉住两处语法层的拒绝形状：接口里的方法声明不带类型参数，
-// 参数位置里不能套尖括号。两处的话都不是新句子：前者是 `(` 那一句记号不对，
-// 后者是尖括号没完成那一句。
-//
-// en: TestParseTypeParamsRefusals pins two syntax-level refusals: an interface's method
+// TestParseTypeParamsRefusals pins two syntax-level refusals: an interface's method
+// declaration carries no type parameters, and a parameter position holds no nested brackets.
+// Neither adds a sentence: the first is the "expected (" mark error, the second the
+// unfinished-angle-bracket one.
+// TestParseTypeParamsRefusals pins two syntax-level refusals: an interface's method
 // declaration carries no type parameters, and a parameter position holds no nested brackets.
 // Neither adds a sentence: the first is the "expected (" mark error, the second the
 // unfinished-angle-bracket one.
@@ -114,9 +114,8 @@ interface AB {
 	}
 }
 
-// parse 是 parseString 的报错那一条路：源码读不下去时把错返回回来，不当场失败。
-//
-// en: parse is the error path of parseString: it returns the syntax error instead of failing.
+// parse is the error path of parseString: it returns the syntax error instead of failing.
+// parse is the error path of parseString: it returns the syntax error instead of failing.
 func parse(t *testing.T, src string) (*ast.File, error) {
 	t.Helper()
 	toks, err := lexer.Lex(src)
@@ -126,9 +125,8 @@ func parse(t *testing.T, src string) (*ast.File, error) {
 	return Parse("test.nf", toks)
 }
 
-// paramNames 把一张类型参数表排成一串名字，供上面的逐字比对。
-//
-// en: paramNames renders a parameter table as its names in one string for the checks above.
+// paramNames renders a parameter table as its names in one string for the checks above.
+// paramNames renders a parameter table as its names in one string for the checks above.
 func paramNames(params []*ast.TypeParam) string {
 	var out []string
 	for _, p := range params {

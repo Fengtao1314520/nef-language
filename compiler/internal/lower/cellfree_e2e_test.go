@@ -48,7 +48,7 @@ console.print("走完")
 	if code == 0 {
 		t.Fatalf("overwriting that position while iterating the list should be caught, but it ran to completion: %q", got)
 	}
-	if code != 1 || got != "error (10033): container modified during iteration (at t.nf 4:7)\n" {
+	if code != 1 || got != "error (10033): collection modified during iteration (at t.nf:4:7)\n" {
 		t.Fatalf("overwriting during iteration should be the 10033 message, got %q code %d", got, code)
 	}
 }
@@ -68,8 +68,8 @@ d.set(first, new Row(n: 1, kids: [1, 2]))
 let total:int = 0
 for (i:int from 0 until 8000) {
     let k:string = "头".slice(0, 1)
-    d.set(k, new Row(n: i, kids: [i]))       // 命中：没收下的那个键当场拆，旧值也拆
-    total = total + d["头"].n + length(d["头"].kids)   // 读两遍同一个位置，第二遍还在
+    d.set(k, new Row(n: i, kids: [i]))       // hit: the key not handed in is dismantled on the spot, and so is the old value
+    total = total + d["头"].n + length(d["头"].kids)   // read the same slot twice; the second read still finds the value
     let k2:string = "头".slice(0, 1)
     d.set(k2, new Row(n: 1, kids: [1, 2, 3]))
     total = total + length(d["头"].kids)
@@ -82,15 +82,15 @@ console.print(total, length(d), d["头"].n)
 	// Hand-computed numbers for this round: after the first add, that position is Row(n=i, kids
 	// one position) → add i+1; the second add swaps to kids three positions → add 3. Each round
 	// i+4, 8000 rounds = 8000×7999/2 + 32000 = **32,028,000**.
-	// The table ends with 1 entry ("尾" is removed right after being added), and the "头" position
+	// The table ends with 1 entry (one tail element is removed right after being added), and the head slot
 	// is the n=1 added by k2.
 	if got != "32028000 1 1\n" || code != 0 {
 		t.Fatalf("mixed 8000 rounds did not run correctly: got %q code %d", got, code)
 	}
 }
 
-// TestTakeIntoBorrow 从容器里读出来的那一份交给只读借用的标准库组函数：调用结束谁都不析构它，
-// 那个位置之后还留着值。核对"读两遍值一样、位置不为空句柄"。
+// TestTakeIntoBorrow hands a value read out of a container to a read-only-borrow standard-library
+// "two reads give the same value and the slot is not a null handle".
 func TestTakeIntoBorrow(t *testing.T) {
 	got, code := run(t, `
 let xs:list<string> = ["甲乙丙".slice(0, 3)]
@@ -101,8 +101,8 @@ console.print(length(xs[0]), xs[0] == null)
 	}
 }
 
-// TestTakeBorrowTwice 同一个位置读两次：读一个位置不拿走，第二趟读到的还是那一份。
-// 这一条若第二趟读到空句柄，就是把借来的那一份当成要归还的中间值析构掉了。
+// TestTakeBorrowTwice reads one slot twice: reading a slot does not take it, so the second read still finds that value.
+// If the second read saw a null handle here, the borrowed value would have been destroyed as an intermediate to be released.
 func TestTakeBorrowTwice(t *testing.T) {
 	got, code := run(t, `
 let xs:list<string> = ["甲"]
@@ -117,10 +117,10 @@ console.print(d["k"] + 1, d.contains("k"))
 	}
 }
 
-// TestTakeToNameThenBorrow 三条路混在一起：摘出来交给有名字的变量（由声明那个位置负责释放）、
-// 读一个位置交给只读借用的用户函数、
-// 写进字段那一个位置（交接手，源名字交出之后就作废）。
-// 三千圈跑下来数对、不崩溃，说明这三套规则互不干扰。
+// TestTakeToNameThenBorrow mixes three paths: taking a value out and handing it to a named variable
+// (released by the declaring slot), reading a slot to hand to a read-only-borrow user function,
+// and writing a field slot (a handover, after which the source name is invalid).
+// 3,000 rounds with correct numbers and no crash show these three rule sets do not interfere.
 func TestTakeToNameThenBorrow(t *testing.T) {
 	got, code := run(t, `
 class Node {
@@ -144,18 +144,18 @@ console.print(total)
 	if code != 0 {
 		t.Fatalf("混合三千圈退出码 %d（要 0）：\n%s", code, got)
 	}
-	// 每轮 (i+1) + i = 2i+1，三千圈 = 2×4,498,500 + 3,000 = 9,000,000
+	// Per round (i+1) + i = 2i+1; over 3,000 rounds = 2×4,498,500 + 3,000 = 9,000,000
 	if got != "9000000\n" {
 		t.Fatalf("混合三千圈的总数不对：得到 %q", got)
 	}
 }
 
-// TestHandBackRegistersReceiver 覆盖 return 那一侧的释放规则：被调方把从容器里摘出来的那一份
-// return 出来，递进去的那一块出了被调方只剩接住它的那个位置持有 ⇒ 那个位置登记成持有者、块尾释放。
-// 三千圈混两条路（读走的与当场新造的），释放早了就会读到已析构的块、总数就不对。
-//
-// 旧规则里"被调方把参数原样 return 出来"那一条已经走不通了：实参是只读借用，
-// `return 那一个参数` 在编译期就拒，所以这里换用容器那一个位置摘出来的那一份。
+// TestHandBackRegistersReceiver covers the release rule on the return side: the callee returns a
+// value taken from a container, and outside the callee the handed-in block is held only by the
+// catching slot, which registers as holder and releases it at end of body. 3,000 rounds mix two paths
+// (taken-away and freshly created); an early release would read a destroyed block and the total would be wrong.
+// The old "callee returns the argument unchanged" line is no longer possible: arguments are read-only
+// borrows, so `return that parameter` is refused at check time; this uses a value taken from a container slot instead.
 func TestHandBackRegistersReceiver(t *testing.T) {
 	got, code := run(t, `
 class Note {
@@ -178,15 +178,15 @@ console.print(total)
 	if code != 0 {
 		t.Fatalf("转手回来三千圈退出码 %d（要 0）：\n%s", code, got)
 	}
-	// 每轮 i + 1（摘走一个之后容器里还剩一个）：4,498,500 + 3,000
+	// Per round i + 1 (one element remains in the container after taking one): 4,498,500 + 3,000
 	if got != "4501500\n" {
 		t.Fatalf("转手回来三千圈的总数不对：得到 %q", got)
 	}
 }
 
-// TestHandBackTwoPathsNotRegistered 覆盖保守的一面：函数有两条带值的 return，只有一条把
-// 容器里那一块交出去，另一条当场新造 ⇒ 两条路递出来的块不是同一处来历，接住的那个位置
-// 只能按"return 出去的那一份归调用方"这一条通用规则释放，一笔画多了就是错误析构。
+// TestHandBackTwoPathsNotRegistered covers the conservative side: a function has two value-returning
+// returns, only one handing over a block from a container and the other creating one on the spot,
+// the general rule "a returned value belongs to the caller"; releasing one extra would be a wrong destruction.
 func TestHandBackTwoPathsNotRegistered(t *testing.T) {
 	got, code := run(t, `
 class Note {
@@ -209,15 +209,15 @@ console.print(total)
 	if code != 0 {
 		t.Fatalf("两条 return 路三百圈退出码 %d（要 0）：\n%s", code, got)
 	}
-	// 头一圈走的是 fresh 那一支拿到 7，其余 299 圈拿到 i
+	// The first round takes the fresh branch and gets 7; the other 299 rounds get i
 	if got != "44857\n" {
 		t.Fatalf("两条 return 路的总数不对：得到 %q", got)
 	}
 }
 
-// TestHandBackPremiseHeldByFrontEnd 验证这一族的前提由前端守住：实参是只读借用，
-// 被调方既不能把参数 `return` 给调用方，也不能把它交进容器或字段那一个位置——
-// "带回来了"与"另有持有者"两种情况不会同时出现。
+// TestHandBackPremiseHeldByFrontEnd checks that the front end keeps this family's premise: arguments
+// are read-only borrows, so a callee can neither `return` a parameter to its caller nor hand it into
+// a container slot or a field slot - "brought back" and "another holder" cannot happen together.
 func TestHandBackPremiseHeldByFrontEnd(t *testing.T) {
 	if err := compileErr(`
 class Note {
@@ -227,8 +227,8 @@ method stash(n:Note):Note {
     return n
 }
 console.print(1)
-`); err == nil || !strings.Contains(err.Error(), "参数 n 是只读借用") {
-		t.Fatalf("把只读借用的参数 return 出去该被拦：err=%v", err)
+`); err == nil || !strings.Contains(err.Error(), "parameter n is a read-only borrow and cannot be handed out") {
+		t.Fatalf("把只读借用的参数 return 出去该被拦: err=%v", err)
 	}
 	if err := compileErr(`
 class Note {
@@ -238,7 +238,7 @@ method stash(cs:list<Note>, n:Note) {
     cs.add(n)
 }
 console.print(1)
-`); err == nil || !strings.Contains(err.Error(), "参数 n 是只读借用") {
-		t.Fatalf("把只读借用的参数交进容器那一个位置该被拦：err=%v", err)
+`); err == nil || !strings.Contains(err.Error(), "parameter n is a read-only borrow and cannot be passed to a parameter that takes ownership") {
+		t.Fatalf("把只读借用的参数交进容器那一个位置该被拦: err=%v", err)
 	}
 }

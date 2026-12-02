@@ -78,25 +78,22 @@ func (c *Conn) Read() ([]byte, error) {
 		if strings.EqualFold(strings.TrimSpace(name), "content-length") {
 			n, err := strconv.Atoi(strings.TrimSpace(value))
 			if err != nil || n < 0 {
-				return nil, fmt.Errorf("报文头里的长度不是个数：%q", line)
+				return nil, fmt.Errorf("Content-Length is not a number: %q", line)
 			}
 			length = n
 		}
 	}
 	if length < 0 {
-		return nil, fmt.Errorf("报文头里没有 Content-Length")
+		return nil, fmt.Errorf("missing Content-Length header")
 	}
 	body := make([]byte, length)
 	if _, err := io.ReadFull(c.r, body); err != nil {
-		return nil, fmt.Errorf("报文只差 %d 字节就断了：%w", length, err)
+		return nil, fmt.Errorf("message body is %d bytes short: %w", length, err)
 	}
 	return body, nil
 }
 
-// message 是发出去的那一条报文。数字、字符串两种 id 都直接用 RawMessage 原样带着走，
-// 客户端靠 id 对号，这边改了就对不上。
-//
-// en: message is one outgoing message. Both the numeric and the string form of id travel as-is
+// message is one outgoing message. Both the numeric and the string form of id travel as-is
 // inside a RawMessage: the client matches replies by id, so rewriting it here would break the
 // pairing.
 type message struct {
@@ -135,9 +132,7 @@ func (c *Conn) Notify(method string, params any) error {
 	return c.send(message{JSONRPC: "2.0", Method: method, Params: p})
 }
 
-// Reply 返回一个答复；result 给 nil 就是 JSON 的 null（shutdown 要的就是这个）。
-//
-// en: Reply returns one response; a nil result is JSON null (which is exactly what shutdown
+// Reply returns one response; a nil result is JSON null (which is exactly what shutdown
 // wants).
 func (c *Conn) Reply(id json.RawMessage, result any) error {
 	var r json.RawMessage

@@ -20,13 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// text.go 是挂在文本上的几个运行期例程：取一截、按分隔拆成 list、把文本读成一个数。
-//
-// 文本对象的形状与内存布局约定一致：句柄后面第 0 个位置是字节数、第 8 个是码点数，再往后才是 UTF-8 字节。
-// 切分都按字节进行，只在返回之前统计一次码点——码点的判定只有一条规则：
-// 不是续字节（`(b & 0xC0) != 0x80`）的就是一个码点的开头。
-//
-// en: text.go holds the runtime routines on text: take a slice, split on a separator into
+// text.go holds the runtime routines on text: take a slice, split on a separator into
 // a list, read text as a number. A text object follows the memory layout: the slot at offset 0
 // after the handle is the byte count, offset 8 is the code point count, and only then come the
 // UTF-8 bytes. Cutting and splitting work on bytes, and code points are counted once before
@@ -36,10 +30,7 @@ package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// 与文本有关的内建错号与文本的类型字（编号规则只有一处，在降级那边）。
-// 错号一律 10000 往上，0～9999 留给程序自己。
-//
-// en: The built-in error codes involving text and text's type word (the numbering rule
+// The built-in error codes involving text and text's runtime type tag (the numbering rule
 // exists in one place, on the lowering side). Codes are always 10000 and up; 0-9999 are left
 // for the program.
 const (
@@ -47,18 +38,12 @@ const (
 	codeRange   = 10013
 	codeNullRef = 10092
 	tagString   = 6
-	strHead     = 16 // 字节数 8 ＋ 码点数 8
+	strHead     = 16 // byte count 8 + code-point count 8
 	leadMask    = 0xC0
 	contByte    = 0x80
 )
 
-// @str_cmp(rcx=文本甲, rdx=文本乙)：返回 rax=-1／0／1，按字节比较。
-//
-// UTF-8 的字节序就是码点序，所以不必先解码再比较——这是选择 UTF-8 的好处之一。
-// 长度不等而较短的是较长者的前缀时，较短的算小。对空句柄做大小比较就是解引用它，
-// 当场抛 10092 号；与空句柄判等不是同一条路径，判等在降级侧直接比较句柄，不会走到这里。
-//
-// en: @str_cmp (rcx = text a, rdx = text b): returns rax = -1/0/1, compared byte by byte.
+// @str_cmp (rcx = text a, rdx = text b): returns rax = -1/0/1, compared byte by byte.
 // UTF-8's byte order is code point order, so no decoding is needed before comparing - one of
 // the advantages of choosing UTF-8. When the lengths differ and the shorter is a prefix of the
 // longer, the shorter is smaller. Comparing a null handle for order dereferences it and
@@ -113,7 +98,7 @@ func strCmp(b *rt) {
 	b.put(xN, x64.RAX)
 	a.Jmp(top)
 
-	// 一路都一样长：短的算小，一样长才算相等
+	// All comparisons are the same length: shorter sorts smaller, and equality only for equal length
 	a.Mark(tail)
 	b.get(x64.RAX, xLA)
 	b.get(x64.RDX, xLB)
@@ -132,12 +117,7 @@ func strCmp(b *rt) {
 	b.throwWith(codeNullRef, "sNullRef")
 }
 
-// @str_sub(rcx=文本对象, rdx=起字节, r8=几个字节)：返回 rax=新的文本对象。
-//
-// 越界不在这里挡：叫它的两条路（`s.slice` 与 `s.split`）自己把范围算好了，
-// 这里再查一遍就是把同一件事说两遍。
-//
-// en: @str_sub (rcx = text object, rdx = start byte, r8 = byte count): returns rax = a new text
+// @str_sub (rcx = text object, rdx = start byte, r8 = byte count): returns rax = a new text
 // object. Range checking is not done here: the two callers (`s.slice` and `s.split`) compute
 // their bounds themselves, and checking again would state the same thing twice.
 func strSub(b *rt) {
@@ -153,7 +133,7 @@ func strSub(b *rt) {
 	b.put(xOff, x64.RDX)
 	b.put(xLen, x64.R8)
 
-	// 新对象＝16 字节的头＋取来的那些字节，头里的标记是文本
+	// new object = 16-byte header + the fetched bytes, tagged as text in the header
 	b.get(x64.RCX, xLen)
 	a.AddImm(x64.RCX, strHead)
 	a.MovImm(x64.RDX, tagString)
@@ -164,7 +144,7 @@ func strSub(b *rt) {
 	b.get(x64.RAX, xLen)
 	a.MovStore(x64.RDI, 0, x64.RAX)
 
-	// 码点数：扫描这一段，统计不是续字节的个数
+	// code-point count: scan the run and count bytes that are not continuation bytes
 	b.get(x64.RSI, xSrc)
 	a.AddImm(x64.RSI, strHead)
 	b.get(x64.RAX, xOff)
@@ -193,7 +173,7 @@ func strSub(b *rt) {
 	b.get(x64.RDI, xNew)
 	a.MovStore(x64.RDI, 8, x64.R10)
 
-	// 整段搬过去：一次 8 字节，尾部不足 8 字节的再逐字节搬
+	// Copy the whole run: eight bytes at a time, then byte by byte for the tail under eight
 	b.get(x64.RSI, xSrc)
 	a.AddImm(x64.RSI, strHead)
 	b.get(x64.RAX, xOff)
@@ -202,9 +182,9 @@ func strSub(b *rt) {
 	a.AddImm(x64.RDI, strHead)
 	b.get(x64.RCX, xLen)
 	a.Mov(x64.RAX, x64.RCX)
-	a.ShrImm(x64.RAX, 3) // 有几个完整的 8 字节块
+	a.ShrImm(x64.RAX, 3) // number of complete 8-byte chunks
 	a.Mov(x64.R9, x64.RCX)
-	a.AndImm(x64.R9, 7) // 尾部余下几个字节
+	a.AndImm(x64.R9, 7) // bytes left in the tail
 	w8 := b.label()
 	w8d := b.label()
 	a.Mark(w8)
@@ -234,13 +214,7 @@ func strSub(b *rt) {
 	b.epilogue()
 }
 
-// @str_split(rcx=文本对象, rdx=分隔文本对象)：返回 rax=list<string> 句柄。
-//
-// 语言层面只定义了"按分隔切开"，下面两条边界规则由运行期补齐：
-// 分隔为空时按码点切，一个码点一个位置；整条文本没有匹配到分隔时，原样返回一个位置。
-// 分隔两侧的位置留空：`a,b,` 切出 "a"、"b"、""，末尾那个空文本不丢弃。
-//
-// en: @str_split (rcx = text object, rdx = separator object): returns rax = a list<string>
+// @str_split (rcx = text object, rdx = separator object): returns rax = a list<string>
 // handle. The language defines only "cut on the separator"; the two boundary rules below are
 // filled in by the runtime: an empty separator splits by code point, one element each, and
 // a text containing no separator returns one element unchanged. The slots on both sides of a
@@ -273,7 +247,7 @@ func strSplit(b *rt) {
 	b.put(xI, x64.RAX)
 	b.put(xFrom, x64.RAX)
 
-	// 分隔为空走码点那一条
+	// empty separator takes the code-point path
 	b.get(x64.RAX, xM)
 	a.Test(x64.RAX, x64.RAX)
 	bySep := b.label()
@@ -286,7 +260,7 @@ func strSplit(b *rt) {
 	b.get(x64.RDX, xN)
 	a.Cmp(x64.RAX, x64.RDX)
 	a.Jcc(x64.AE, final)
-	// 若是新码点的开头、且已跨过一个位置，就把上一个位置收尾
+	// at the start of a new code point, after at least one position has been crossed, close out the previous position
 	b.get(x64.RSI, xSrc)
 	a.AddImm(x64.RSI, strHead)
 	b.get(x64.RDX, xI)
@@ -304,7 +278,7 @@ func strSplit(b *rt) {
 	b.get(x64.RCX, xSrc)
 	b.get(x64.RDX, xFrom)
 	b.get(x64.R8, xI)
-	a.Sub(x64.R8, x64.RDX) // 这个位置有多长
+	a.Sub(x64.R8, x64.RDX) // length of this position
 	b.call("@str_sub")
 	b.get(x64.RCX, xOut)
 	a.Mov(x64.RDX, x64.RAX)
@@ -317,7 +291,7 @@ func strSplit(b *rt) {
 	b.put(xI, x64.RAX)
 	a.Jmp(rTop)
 
-	// 按分隔切：i 向前推进，每匹配一次产出一个位置
+	// Split by separator: i advances, and each match yields one position
 	a.Mark(bySep)
 	mTop := b.label()
 	mEdge := b.label()
@@ -325,7 +299,7 @@ func strSplit(b *rt) {
 	mSame := b.label()
 	cmp := b.label()
 	a.Mark(mTop)
-	// 剩余长度不足一条分隔，后面不可能再匹配到分隔
+	// remaining length shorter than one separator: no further match is possible
 	b.get(x64.RAX, xI)
 	b.get(x64.RDX, xN)
 	a.Sub(x64.RDX, x64.RAX)
@@ -372,7 +346,7 @@ func strSplit(b *rt) {
 	a.Jmp(mTop)
 	a.Mark(mEdge)
 
-	// 收尾：最后一段（可能为空）追加进去
+	// Tail: append the last segment (possibly empty)
 	a.Mark(final)
 	b.get(x64.RCX, xSrc)
 	b.get(x64.RDX, xFrom)
@@ -386,14 +360,7 @@ func strSplit(b *rt) {
 	b.epilogue()
 }
 
-// @str_to_int(rcx=文本对象)：返回 rax=那个数。
-//
-// 只接受"可选正负号＋一串十进制数字"，其余形式一律抛 10012 号；首尾空白不自动去掉
-// （要去空白先调 `s.trim()`）。
-// 超出 `int` 的值域抛 10013 号。上界按符号分开：正号到 2^63-1，负号到 2^63，
-// 所以绝对值最大的那个负数算合法。乘法之前先比较商，发生回绕的比较不参与结果。
-//
-// en: @str_to_int (rcx = text object): returns rax = the number. Only an optional sign followed
+// @str_to_int (rcx = text object): returns rax = the number. Only an optional sign followed
 // by a run of decimal digits is accepted; any other form is code 10012. Leading and trailing
 // whitespace is not stripped automatically (call `s.trim()` first if whitespace must go).
 // Past the range of `int` is code 10013. The ceiling splits by sign: up to 2^63-1 positive,
@@ -420,7 +387,7 @@ func strToInt(b *rt) {
 	a.MovLoad(x64.RAX, x64.RCX, 0)
 	b.put(xLen, x64.RAX)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, bad) // 空文本无法转成数
+	a.Jcc(x64.E, bad) // empty text cannot be converted to a number
 	a.AddImm(x64.RCX, strHead)
 	b.put(xBase, x64.RCX)
 	a.MovImm(x64.RAX, 0)
@@ -429,7 +396,7 @@ func strToInt(b *rt) {
 	b.put(xAcc, x64.RAX)
 	b.put(xAny, x64.RAX)
 
-	// 可选的符号
+	// optional sign
 	b.get(x64.RSI, xBase)
 	a.MovZX8(x64.RAX, x64.RSI, 0)
 	a.CmpImm(x64.RAX, '-')
@@ -460,16 +427,16 @@ func strToInt(b *rt) {
 	a.MovZX8(x64.RAX, x64.RSI, 0)
 	a.AddImm(x64.RAX, -'0')
 	a.CmpImm(x64.RAX, 9)
-	a.Jcc(x64.A, bad) // 无符号比较：不在 0～9 内的字符都落到上界之外
-	// 先与上界的十分之一比较，再乘；乘完再比已经晚了，回绕后的数值看不出来
+	a.Jcc(x64.A, bad) // unsigned compare: any character outside 0-9 falls beyond the upper bound
+	// compare with one tenth of the bound before multiplying; comparing after the multiply is too late, the wrapped value gives no clue
 	b.get(x64.R11, xAcc)
 	a.MovImm(x64.R8, int64(922337203685477580))
 	a.Cmp(x64.R11, x64.R8)
 	a.Jcc(x64.A, over)
 	a.MovImm(x64.R9, 10)
 	a.Imul(x64.R11, x64.R9)
-	a.Add(x64.R11, x64.RAX) // RAX 是这一位
-	// 累加值正好等于上界的十分之一时，最后一位还要看符号：正号到 7，负号到 8
+	a.Add(x64.R11, x64.RAX) // RAX holds this digit
+	// when the accumulator is exactly one tenth of the bound, the last digit also depends on the sign: 7 for plus, 8 for minus
 	b.get(x64.RCX, xAcc)
 	a.Cmp(x64.RCX, x64.R8)
 	a.Jcc(x64.NE, kept)
@@ -493,7 +460,7 @@ func strToInt(b *rt) {
 	a.Mark(done)
 	b.get(x64.RAX, xAny)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, bad) // 空文本、只有一个符号
+	a.Jcc(x64.E, bad) // empty text, or only a sign
 	b.get(x64.RAX, xAcc)
 	b.get(x64.RDX, xNeg)
 	a.Test(x64.RDX, x64.RDX)
@@ -508,17 +475,7 @@ func strToInt(b *rt) {
 	b.throwWith(codeNotNum, "sNotNum")
 }
 
-// @str_int_base(rcx=文本, rdx=进制)：返回 rax=那一个整数的 64 位。
-//
-// 接受的形式与 text.to_int 相同，只多一个进制：可选的 +／- 号，后面一串该进制下合法的数字，
-// 不允许空白、不允许 0x 前缀、不允许小数点。0～9 之外，a～z 与 A～Z 按 10～35 计值，
-// 该值小于进制才算合法（进制在检查阶段已限定为 2、8、10、16 四个值，这里不再校验它）。
-//
-// 无法识别的形式一律抛 10012 号；超出 int 的值域抛 10013 号，与 text.to_int 同样是这两条。
-// 累加走无符号：上界是 (2^64-1)/base，乘之前比较一次、乘加之后再比较一次是否回绕；
-// 符号读完之后再比较有符号那一侧（负号最大到 2^63，那正是 int 的最小值）。
-//
-// en: @str_int_base (rcx = text, rdx = radix): returns rax = the 64 bits of that integer.
+// @str_int_base (rcx = text, rdx = radix): returns rax = the 64 bits of that integer.
 // The accepted form is text.to_int's with a radix added: an optional + or
 // -, then digits legal in that radix, with no whitespace, no 0x prefix and no decimal point.
 // Beyond 0-9, a-z and A-Z count as 10-35, and a digit is legal only if its value is below the
@@ -536,9 +493,9 @@ func strToIntBase(b *rt) {
 		zNeg  = 3
 		zAcc  = 4
 		zAny  = 5
-		zSrc  = 6 // 第一个数字的地址
+		zSrc  = 6 // address of the first digit
 		zLim  = 7 // (2^64-1)/base
-		zProd = 8 // 已乘、尚未加上本位的值
+		zProd = 8 // value multiplied so far, not yet including this digit
 	)
 	a := b.a
 	b.prologue()
@@ -553,11 +510,11 @@ func strToIntBase(b *rt) {
 	a.MovLoad(x64.RAX, x64.RCX, 0)
 	b.put(zLen, x64.RAX)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, bad) // 空文本无法转成数
+	a.Jcc(x64.E, bad) // empty text cannot be converted to a number
 	a.AddImm(x64.RCX, strHead)
 	b.put(zSrc, x64.RCX)
 
-	// 上界先算一次：(2^64-1)/base，rcx 是除数、rdx 先摆 0
+	// Compute the bound once: (2^64-1)/base, rcx is the divisor and rdx starts at 0
 	a.MovImm(x64.RAX, -1)
 	a.Xor(x64.RDX, x64.RDX)
 	b.get(x64.RCX, zBase)
@@ -570,7 +527,7 @@ func strToIntBase(b *rt) {
 	b.put(zAcc, x64.RAX)
 	b.put(zAny, x64.RAX)
 
-	// 可选的符号，与 text.to_int 同一条
+	// optional sign, same as text.to_int
 	b.get(x64.RSI, zSrc)
 	a.MovZX8(x64.RAX, x64.RSI, 0)
 	a.CmpImm(x64.RAX, '-')
@@ -597,13 +554,13 @@ func strToIntBase(b *rt) {
 	b.get(x64.RSI, zSrc)
 	b.get(x64.RDX, zI)
 	a.Add(x64.RSI, x64.RDX)
-	a.MovZX8(x64.R9, x64.RSI, 0) // 这一个字符
-	// 转成数值：'0'～'9' 减 '0'；不在这十个里就按字母处理，减 'a' 加 10，不是字母就报错
+	a.MovZX8(x64.R9, x64.RSI, 0) // this character
+	// Convert to a digit: '0'-'9' minus '0'; outside those ten treat as a letter, subtract 'a' and add 10; not a letter is an error
 	a.Mov(x64.RAX, x64.R9)
 	a.AddImm(x64.RAX, -'0')
 	a.CmpImm(x64.RAX, 9)
 	notDigit, haveValue := b.label(), b.label()
-	a.Jcc(x64.A, notDigit) // 无符号比较：不在 0～9 内的字符都落到上界之外
+	a.Jcc(x64.A, notDigit) // unsigned compare: any character outside 0-9 falls beyond the upper bound
 	a.Jmp(haveValue)
 	a.Mark(notDigit)
 	a.Mov(x64.RAX, x64.R9)
@@ -615,19 +572,19 @@ func strToIntBase(b *rt) {
 	a.Mark(haveValue)
 	b.get(x64.RDX, zBase)
 	a.Cmp(x64.RAX, x64.RDX)
-	a.Jcc(x64.AE, bad) // 这一位的数值不小于进制：整串到这儿就不合法了
-	// 乘之前比上界，乘加之后比绕回
+	a.Jcc(x64.AE, bad) // this digit is not less than the radix: the whole string is invalid from here
+	// compare with the bound before multiplying, check for wraparound after multiply-add
 	b.get(x64.R11, zAcc)
 	b.get(x64.RCX, zLim)
 	a.Cmp(x64.R11, x64.RCX)
 	a.Jcc(x64.A, over)
 	b.get(x64.RCX, zBase)
 	a.Imul(x64.R11, x64.RCX)
-	b.put(zProd, x64.R11) // 先把乘好的数放一边：加完要比一次，绕回就是变小了
+	b.put(zProd, x64.R11) // set the multiplied value aside first: one comparison is needed after the add, where wraparound shows up as a decrease
 	a.Add(x64.R11, x64.RAX)
 	b.get(x64.RCX, zProd)
 	a.Cmp(x64.R11, x64.RCX)
-	a.Jcc(x64.B, over) // 加完反而小了，是无符号绕回
+	a.Jcc(x64.B, over) // the sum got smaller: unsigned wraparound
 	b.put(zAcc, x64.R11)
 	a.MovImm(x64.RAX, 1)
 	b.put(zAny, x64.RAX)
@@ -639,18 +596,18 @@ func strToIntBase(b *rt) {
 	a.Mark(done)
 	b.get(x64.RAX, zAny)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, bad) // 空文本、只有一个符号
+	a.Jcc(x64.E, bad) // empty text, or only a sign
 	b.get(x64.RAX, zAcc)
 	b.get(x64.RDX, zNeg)
 	a.Test(x64.RDX, x64.RDX)
 	a.Jcc(x64.NE, minusWay)
-	// 正号一侧上界是 2^63-1
+	// on the positive side the bound is 2^63-1
 	a.MovImm(x64.RDX, int64(9223372036854775807))
 	a.Cmp(x64.RAX, x64.RDX)
 	a.Jcc(x64.A, over)
 	b.epilogue()
 	a.Mark(minusWay)
-	// 负号一侧到 2^63 为止，该数取负正好是 int 的最小值
+	// on the negative side it goes up to 2^63, whose negation is the smallest int
 	a.MovImm(x64.RDX, int64(-9223372036854775807-1))
 	a.Cmp(x64.RAX, x64.RDX)
 	a.Jcc(x64.A, over)
@@ -663,20 +620,7 @@ func strToIntBase(b *rt) {
 	b.throwWith(codeNotNum, "sNotNum")
 }
 
-// @str_to_float(rcx=文本对象)：返回 rax=那一个小数的 64 位位型。
-//
-// 接受的形式：可选正负号、一串十进制数字、中间最多一个小数点、末尾可以带 e/E
-// 加一个带符号的指数。其余形式一律抛 10012 号，与 `text.to_int` 同一条；首尾不跳过空白
-// （要去空白先调 `s.trim()`）。
-//
-// 有效数字最多取 17 位：double 装不下更多，超出的位数不参与运算。整数部分每丢掉一位
-// 就把指数加上一位，数量级因此不会偏移；小数部分丢掉的那几位本来就超出精度。
-// 大于 double 返回 ±无穷、小于最小规格化档返回 0，与 IEEE 一致，不抛错。
-//
-// 10 的幂用快速幂计算：k 次乘法降为 log(k) 次，每次乘法引入一次舍入。
-// 逐位相乘在 `1e300` 这类数上会累积出几百个 ulp，本版不采用那种做法。
-//
-// en: @str_to_float (rcx = text object): returns rax = the 64-bit pattern of that float.
+// @str_to_float (rcx = text object): returns rax = the 64-bit pattern of that float.
 // Accepted form: optional sign, a run of decimal digits, at most one decimal
 // point, and an optional trailing e/E with a signed exponent. Any other form is code 10012, as
 // in `text.to_int`, and whitespace is not skipped (call `s.trim()` first). Significant digits
@@ -690,18 +634,18 @@ func strToIntBase(b *rt) {
 // number like `1e300`, and this version does not do that.
 func strToFloat(b *rt) {
 	const (
-		fLen   = 0  // 文本的字节数
-		fBase  = 1  // 第一个字节的地址
-		fI     = 2  // 当前检查到第几个字节
-		fNeg   = 3  // 整个数的符号
-		fSig   = 4  // 已取的有效位数
-		fScale = 5  // 要乘上 10 的几次方（可正可负）
-		fDot   = 6  // 已经跨过小数点了
-		fExpV  = 7  // 指数部分累加出的值
-		fExpN  = 8  // 指数的符号
-		fExpS  = 9  // 指数部分是否出现过数字
-		fDir   = 10 // 数量级方向：0 乘、非 0 除
-		fAny   = 11 // 是否出现过数字（一个都没有是 10012 号）
+		fLen   = 0  // byte count of the text
+		fBase  = 1  // address of the first byte
+		fI     = 2  // which byte is being examined
+		fNeg   = 3  // sign of the whole number
+		fSig   = 4  // number of significant digits taken so far
+		fScale = 5  // power of ten to apply (may be positive or negative)
+		fDot   = 6  // the decimal point has been crossed
+		fExpV  = 7  // value accumulated from the exponent part
+		fExpN  = 8  // sign of the exponent
+		fExpS  = 9  // whether the exponent part saw any digit
+		fDir   = 10 // magnitude direction: 0 multiply, non-zero divide
+		fAny   = 11 // whether any digit appeared (none at all is code 10012)
 	)
 	a := b.a
 	b.prologue()
@@ -729,7 +673,7 @@ func strToFloat(b *rt) {
 	a.MovLoad(x64.RAX, x64.RCX, StrBytes)
 	b.put(fLen, x64.RAX)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, bad) // 空文本无法转成数
+	a.Jcc(x64.E, bad) // empty text cannot be converted to a number
 	a.AddImm(x64.RCX, strHead)
 	b.put(fBase, x64.RCX)
 	clear := func(n int) {
@@ -747,11 +691,11 @@ func strToFloat(b *rt) {
 	clear(fDir)
 	clear(fAny)
 
-	a.Xorpd(0, 0) // 累加的有效数字从 0.0 起
+	a.Xorpd(0, 0) // accumulated significand starts at 0.0
 	a.MovImm(x64.RCX, 0x4024000000000000)
-	a.MovsdFromGPR(2, x64.RCX) // 10.0，逐位乘加都用它
+	a.MovsdFromGPR(2, x64.RCX) // 10.0, used for every per-digit multiply and add
 
-	// 可选的符号
+	// optional sign
 	b.get(x64.RSI, fBase)
 	a.MovZX8(x64.RAX, x64.RSI, 0)
 	notNeg := b.label()
@@ -770,7 +714,7 @@ func strToFloat(b *rt) {
 	a.AddImm(x64.RAX, 1)
 	b.put(fI, x64.RAX)
 
-	// 尾数部分：数字、最多一个小数点，遇到 e/E 就切到指数部分
+	// Mantissa part: digits, at most one decimal point; switch to the exponent part at e/E
 	a.Mark(mant)
 	b.get(x64.RAX, fI)
 	b.get(x64.RDX, fLen)
@@ -786,17 +730,17 @@ func strToFloat(b *rt) {
 	a.Jcc(x64.E, expTop)
 	a.CmpImm(x64.RAX, 'E')
 	a.Jcc(x64.E, expTop)
-	a.AddImm(x64.RAX, -'0') // RAX 从这个位置起装的是这一位的值
+	a.AddImm(x64.RAX, -'0') // from this position RAX holds this digit's value
 	a.CmpImm(x64.RAX, 9)
-	a.Jcc(x64.A, bad) // 无符号比较：不在 0～9 内的字符都落到上界之外
-	// 前 17 位有效数字进累加值，之后的丢掉——整数部分每丢掉一位，数量级要补回来。
-	// 前导零不计入有效数字，否则 "0.000000000000000000001" 会在第一个 1 之前就到上限。
+	a.Jcc(x64.A, bad) // unsigned compare: any character outside 0-9 falls beyond the upper bound
+	// the first 17 significant digits enter the accumulator, later ones are dropped - each integer digit dropped must be added back to the magnitude.
+	// leading zeros do not count as significant, otherwise "0.000000000000000000001" would hit the limit before reaching the first 1.
 	b.get(x64.RCX, fSig)
 	a.CmpImm(x64.RCX, 17)
 	a.Jcc(x64.B, keepWay)
 	b.get(x64.RAX, fDot)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.NE, mantStep) // 小数那一段丢的位不影响数量级
+	a.Jcc(x64.NE, mantStep) // digits dropped in the fraction do not affect the magnitude
 	b.get(x64.RAX, fScale)
 	a.AddImm(x64.RAX, 1)
 	b.put(fScale, x64.RAX)
@@ -807,7 +751,7 @@ func strToFloat(b *rt) {
 	a.Mulsd(0, 2)
 	a.CvtSI2SD(1, x64.RAX)
 	a.Addsd(0, 1)
-	// 前导零不占有效位：还没有见到有效位时，0 这一位只把小数点后的数量级前移一位
+	// leading zeros take no significant slot: before any significant digit is seen, a 0 only shifts the post-decimal magnitude one place
 	countSig := b.label()
 	a.Test(x64.RCX, x64.RCX)
 	a.Jcc(x64.NE, countSig)
@@ -825,7 +769,7 @@ func strToFloat(b *rt) {
 	b.put(fScale, x64.RAX)
 	a.Jmp(mantStep)
 
-	// 小数点：只能有一个
+	// decimal point: at most one
 	a.Mark(dotWay)
 	b.get(x64.RAX, fDot)
 	a.Test(x64.RAX, x64.RAX)
@@ -838,7 +782,7 @@ func strToFloat(b *rt) {
 	b.put(fI, x64.RAX)
 	a.Jmp(mant)
 
-	// 指数那一段：e/E 后面必须有至少一位数字
+	// Exponent part: at least one digit must follow e/E
 	a.Mark(expTop)
 	b.get(x64.RAX, fI)
 	a.AddImm(x64.RAX, 1)
@@ -887,7 +831,7 @@ func strToFloat(b *rt) {
 	b.put(fExpS, x64.RDX)
 	b.get(x64.RDX, fExpV)
 	a.CmpImm(x64.RDX, 100000)
-	a.Jcc(x64.AE, expLoop) // 此时已超出 double 范围，继续累加没有意义，只需记录"见过数字"
+	a.Jcc(x64.AE, expLoop) // already beyond double range here; further accumulation is pointless, only record that a digit was seen
 	a.MovImm(x64.R8, 10)
 	a.Imul(x64.RDX, x64.R8)
 	a.Add(x64.RDX, x64.RAX)
@@ -897,21 +841,21 @@ func strToFloat(b *rt) {
 	a.Mark(expDone)
 	b.get(x64.RAX, fExpS)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, bad) // `1e` 这类写法：指数部分没有任何数字
+	a.Jcc(x64.E, bad) // spellings like 1e: no digit at all in the exponent part
 	a.Jmp(tail)
 
-	// 两段都读完了，游标必须正好停在串尾
+	// both parts read, the cursor must land exactly at the end of the string
 	a.Mark(tail)
 	b.get(x64.RAX, fAny)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, bad) // 没有任何数字（空文本、只有符号、只有小数点）
+	a.Jcc(x64.E, bad) // no digits at all (empty text, sign only, decimal point only)
 	b.get(x64.RAX, fI)
 	b.get(x64.RDX, fLen)
 	a.Cmp(x64.RAX, x64.RDX)
 	a.Jcc(x64.NE, bad)
 
 	a.Mark(finish)
-	// 小数点产生的负档与指数部分合并，得到 10 的幂次
+	// combine the negative power from the decimal point with the exponent part to get the power of ten
 	b.get(x64.RAX, fScale)
 	b.get(x64.RCX, fExpV)
 	b.get(x64.RDX, fExpN)
@@ -924,7 +868,7 @@ func strToFloat(b *rt) {
 	a.Sub(x64.RAX, x64.RCX)
 	b.put(fScale, x64.RAX)
 
-	// 取绝对值，同时记录是按乘处理还是按除处理
+	// take the absolute value and record at the same time whether to multiply or divide
 	a.Mark(absWay)
 	a.Mov(x64.RDX, x64.RAX)
 	a.SarImm(x64.RDX, 63)
@@ -934,9 +878,9 @@ func strToFloat(b *rt) {
 	a.Mov(x64.RDX, x64.RAX)
 
 	a.MovImm(x64.RAX, 0x3FF0000000000000)
-	a.MovsdFromGPR(2, x64.RAX) // 累积的幂从 1.0 起
+	a.MovsdFromGPR(2, x64.RAX) // accumulated power starts at 1.0
 	a.MovImm(x64.RCX, 0x4024000000000000)
-	a.MovsdFromGPR(1, x64.RCX) // 每次平方的是 10.0
+	a.MovsdFromGPR(1, x64.RCX) // each squaring is of 10.0
 
 	a.Mark(powLoop)
 	a.Test(x64.RDX, x64.RDX)
@@ -975,16 +919,7 @@ func strToFloat(b *rt) {
 	b.throwWith(codeNotNum, "sNotNum")
 }
 
-// decodeRune 从 [RAX] 起解一个码点：码点进 RSI，占几个字节进 RDI。
-//
-// 只看首字节的高几位定长度（`0xxxxxxx`＝1、`110xxxxx`＝2、`1110xxxx`＝3、`11110xxx`＝4），
-// 再把后续字节的低 6 位拼接上去。这里不再校验 UTF-8 的合法性：
-// 能走到这一步的文本，要么是字面量（构造时就是合法的），要么是 `@file_read` 校验过的一整块，
-// 要么是 `@str_split` 切出的片段（切点都在码点边界上）。
-//
-// 全程只用调用方的寄存器、不 call 任何东西，所以使用它的例程都不必先存槽位。
-//
-// en: decodeRune decodes one code point starting at [RAX]: the code point goes to RSI and its
+// decodeRune decodes one code point starting at [RAX]: the code point goes to RSI and its
 // byte width to RDI. Only the lead byte's high bits decide the length (`0xxxxxxx`=1,
 // `110xxxxx`=2, `1110xxxx`=3, `11110xxx`=4), and the low 6 bits of the following bytes are
 // appended. UTF-8 validity is not rechecked here: any text reaching this step was either a
@@ -1059,12 +994,7 @@ func decodeRune(b *rt) {
 	a.Mark(done)
 }
 
-// @str_at(rcx=文本, rdx=第几个码点)：返回 rax=那个码点。
-//
-// 文本按 UTF-8 存储，第 i 个码点没有现成的地址，只能从字节 0 起逐个跳过 i 个码点——
-// 这是 `O(位置)` 的操作。越界（含负数）当场抛 10031 号。
-//
-// en: @str_at (rcx = text, rdx = which code point): returns rax = that code point. Text is
+// @str_at (rcx = text, rdx = which code point): returns rax = that code point. Text is
 // stored as UTF-8 and the i-th code point has no ready address, so it can only be found by
 // skipping i code points from byte 0 - an O(index) operation. Out of range (negatives included)
 // throws code 10031 on the spot.
@@ -1084,7 +1014,7 @@ func strAt(b *rt) {
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.S, bad)
 	b.get(x64.RDI, xStr)
-	a.MovLoad(x64.R8, x64.RDI, 8) // 码点数
+	a.MovLoad(x64.R8, x64.RDI, 8) // code-point count
 	b.get(x64.RAX, xIdx)
 	a.Cmp(x64.RAX, x64.R8)
 	a.Jcc(x64.AE, bad)
@@ -1113,11 +1043,7 @@ func strAt(b *rt) {
 	b.epilogue()
 }
 
-// @str_dec(rcx=文本, rdx=字节偏移)：返回 rax=从那个位置起的那个码点。
-//
-// 遍历走的是这一条：游标本身就是字节偏移，不必每次都从头跳过去。
-//
-// en: @str_dec (rcx = text, rdx = byte offset): returns rax = the code point at that offset.
+// @str_dec (rcx = text, rdx = byte offset): returns rax = the code point at that offset.
 // Iteration goes through this routine: the cursor is already a byte offset, so there is no need
 // to skip from the start every time.
 func strDec(b *rt) {
@@ -1131,19 +1057,14 @@ func strDec(b *rt) {
 	b.epilogue()
 }
 
-// @str_adj(rcx=文本, rdx=当前字节偏移)：返回 rax=下一个位置的字节偏移。
-//
-// 与 @str_dec 拆成两条而不是打包一次返回，是因为一条中间码调用只返回一个值；
-// 两条都只读首字节那个位置，拆开不增加运行开销。
-//
-// en: @str_adj (rcx = text, rdx = current byte offset): returns rax = the byte offset of the
+// @str_adj (rcx = text, rdx = current byte offset): returns rax = the byte offset of the
 // next position. This and @str_dec are two instructions rather than one call returning a pair
 // because an intermediate-code call returns a single value; both only read the lead byte, so
 // splitting them adds no runtime cost.
 func strAdj(b *rt) {
 	a := b.a
 	b.prologue()
-	a.Mov(x64.R10, x64.RDX) // 保存传入的偏移
+	a.Mov(x64.R10, x64.RDX) // save the incoming offset
 	a.Mov(x64.RAX, x64.RCX)
 	a.AddImm(x64.RAX, strHead)
 	a.Add(x64.RAX, x64.RDX)

@@ -51,7 +51,7 @@ func PrepareRename(path, text string, at Position) *Range {
 func Rename(path, text string, at Position, newName string) (*WorkspaceEdit, string) {
 	sym, prog, facts, ok := symbolUnderCursor(path, text, at)
 	if !ok {
-		return nil, "这个名字没有写在源码里的声明，改不了"
+		return nil, "no source declaration for this name; rename refused"
 	}
 	if newName == sym.name {
 		return &WorkspaceEdit{Changes: map[string][]TextEdit{}}, ""
@@ -69,7 +69,7 @@ func Rename(path, text string, at Position, newName string) (*WorkspaceEdit, str
 		}
 	}
 
-	// 每一处排成一条改动。手上这一份用编辑器推过来的文本，别的那几份从盘上读。
+	// Each site becomes one edit. The current file uses the text pushed by the editor; other files are read from disk.
 	texts := map[string]string{path: text}
 	changes := map[string][]TextEdit{}
 	for _, site := range sites {
@@ -77,7 +77,7 @@ func Rename(path, text string, at Position, newName string) (*WorkspaceEdit, str
 		if !have {
 			s, ok := pkgload.New().ReadSource(site.file)
 			if !ok {
-				return nil, "读不到 " + site.file + "，没有改"
+				return nil, "cannot read " + site.file + "; nothing renamed"
 			}
 			texts[site.file] = s
 			src = s
@@ -114,41 +114,35 @@ func Rename(path, text string, at Position, newName string) (*WorkspaceEdit, str
 	return &WorkspaceEdit{Changes: changes}, ""
 }
 
-// checkNewName 拦不合法的新名字：形状、关键字与内建名字三关。重名与改完编译不过由
-// 改后校验拦住，不在这里另写一套作用域规则。
-//
-// en: checkNewName rejects an invalid new name at three gates: shape, keywords, built-in names.
+// checkNewName rejects invalid new names: three gates for shape, keywords and built-in names. Duplicate names and code that
+// checkNewName rejects an invalid new name at three gates: shape, keywords, built-in names.
 // Clashes and other compile breakage are caught by the after-check, not by a second set of
 // scope rules here.
 func checkNewName(name string) string {
 	if name == "" {
-		return "新名字是空的"
+		return "new name is empty"
 	}
 	for i := 0; i < len(name); i++ {
 		if !isNameByte(name[i]) || (i == 0 && name[i] >= '0' && name[i] <= '9') {
-			return fmt.Sprintf("%s 不是合法的名字：只能用字母、数字、下划线与 $，开头不能是数字", name)
+			return fmt.Sprintf("%s is not a valid name: use letters, digits, underscores and $; the first character cannot be a digit", name)
 		}
 	}
 	if lexer.Keywords[name] {
-		return name + " 是关键字，不能拿去做名字"
+		return name + " is a keyword and cannot be used as a name"
 	}
 	if lexer.Reserved[name] {
-		return name + " 是内建名字，不能拿去做名字"
+		return name + " is a built-in name and cannot be used as a name"
 	}
 	return ""
 }
 
-// renameCompiles 在内存里把改动落下去再编译一遍：原来编译得过而改完编译不过，就不返回改动。
-// 接口的方法改名时实现它的类要一起改（找引用那一家已经带上）；漏了哪一处、与哪一个名字重名，
-// 都由这一步改后校验现形。
-//
-// en: renameCompiles applies the edits in memory and compiles again: if the program compiled
+// renameCompiles applies the edits in memory and compiles again: if the program compiled
 // before and does not after, nothing is handed over. Renaming an interface method already
 // carries the implementing classes (the find-references family); this is the safety net - a
 // missed site or a clashed name shows up here.
 func renameCompiles(prog *check.Program, entry, text string, texts map[string]string, sites []refSite, newName string) string {
 	if errs, _ := check.RunWithFacts(prog, false); len(errs) > 0 {
-		return "" // 本来就编译不过：没有干净的基准，改后校验不做
+		return "" // the file already fails to compile: no clean baseline, so skip the post-rename check
 	}
 	edits := map[string][]refSite{}
 	for _, site := range sites {
@@ -163,7 +157,7 @@ func renameCompiles(prog *check.Program, entry, text string, texts map[string]st
 		if src == "" && f.Path != entry {
 			s, ok := pkgload.New().ReadSource(f.Path)
 			if !ok {
-				return "读不到 " + f.Path + "，没有改"
+				return "cannot read " + f.Path + "; nothing renamed"
 			}
 			src = s
 		}
@@ -178,23 +172,21 @@ func renameCompiles(prog *check.Program, entry, text string, texts map[string]st
 		renamed := applySiteEdits(src, list, newName)
 		toks, err := lexer.Lex(renamed)
 		if err != nil {
-			return "改成 " + newName + "之后程序编译不过，没有改"
+			return "renaming to " + newName + " would not compile; nothing renamed"
 		}
 		nf, err := parser.Parse(f.Path, toks)
 		if err != nil {
-			return "改成 " + newName + "之后程序编译不过，没有改"
+			return "renaming to " + newName + " would not compile; nothing renamed"
 		}
 		next.Files = append(next.Files, nf)
 	}
 	if errs, _ := check.RunWithFacts(next, false); len(errs) > 0 {
-		return "改成 " + newName + " 之后程序编译不过：" + errs[0].Error()
+		return "renaming to " + newName + " would not compile: " + errs[0].Error()
 	}
 	return ""
 }
 
-// applySiteEdits 把一处文件里的那几处名字换成新名字：按字节位置从后往前换，前面的位置不动。
-//
-// en: applySiteEdits replaces the name sites in one file with the new name: splicing back to
+// applySiteEdits replaces the name sites in one file with the new name: splicing back to
 // front by byte offset keeps the earlier positions still.
 func applySiteEdits(src string, sites []refSite, newName string) string {
 	sort.Slice(sites, func(i, j int) bool {

@@ -82,7 +82,7 @@ func TestDebugSitesAreRecorded(t *testing.T) {
 			t.Errorf("line %d has no checkpoint: %+v", line, got)
 		}
 	}
-	// 数据段只多那个位置宿主指针，一个位置 8 字节；不开 debug 时一个位置也不多。
+	// The data section gains only the host pointer for those slots, eight bytes each; with debug off not one slot is added.
 	if d.DbgHost != len(d.User)-8 {
 		t.Errorf("宿主指针那一格该在数据段最尾，得到 %d，数据段长 %d", d.DbgHost, len(d.User))
 	}
@@ -91,7 +91,8 @@ func TestDebugSitesAreRecorded(t *testing.T) {
 	}
 }
 
-// 同一份程序的检查点偏移要按代码里的先后排：断点与单步都拿这张表在两个方向上查。
+// Checkpoint offsets within one program must follow the order in the code: breakpoints and single
+// stepping look up this table in both directions.
 func TestDebugSiteOffsetsAscendWithinAFunction(t *testing.T) {
 	l, _, _ := emit(t, front(t, true))
 	var lastID, lastOff = 0, -1

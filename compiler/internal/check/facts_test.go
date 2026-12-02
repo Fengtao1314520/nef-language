@@ -107,12 +107,12 @@ console.print(call_it(limit), names[0])
 		t.Errorf("the width of the container handle is %d, want 8", got)
 	}
 
-	// ④枚举成员的值
+	// (4) the value of an enum member
 	if f.EnumVals["Err.bad_path"] != 100 || f.EnumVals["Err.empty"] != 101 {
 		t.Errorf("the enum values are recorded wrong: %v", f.EnumVals)
 	}
 
-	// ⑦名字是哪一类分得清
+	// (7) the kind of a name is distinguishable
 	if len(f.Binds) == 0 {
 		t.Fatal("一个名字都没记上")
 	}
@@ -132,13 +132,13 @@ console.print(call_it(limit), names[0])
 	if byName["up"].By != BindLocal || byName["up"].Global {
 		t.Errorf("块里的 let 认成了 %d（Global=%v）", byName["up"].By, byName["up"].Global)
 	}
-	// 顶层声明要能顺着 Decl 节点找到初值，静态槽编号靠它排
+	// A top-level declaration must let us find the initialiser through its Decl node; static slot numbers are assigned from it.
 	if byName["names"].Decl == nil {
 		t.Error("顶层 let 没带上它的 *ast.Decl 节点")
 	}
 }
 
-// ②规范名：`import { f as g }` 不该让同一个函数体拿到两个 IR 名字。
+// (2) canonical name: `import { f as g }` must not give one function body two IR names.
 func TestFactsCallUsesCanonicalName(t *testing.T) {
 	b := mustFile(t, "b.nf", "export method helper(n:int):int { return n }\n")
 	main := mustFile(t, "main.nf", "import { helper as h } from \"./b.nf\"\nconsole.print(h(1))\n")
@@ -153,7 +153,7 @@ func TestFactsCallUsesCanonicalName(t *testing.T) {
 	}
 }
 
-// 不开 Facts 时行为必须和原来一模一样——`nf check` 走的就是这条路。
+// With Facts disabled, behaviour must be exactly as before - that is the path `nf check` takes.
 func TestRunStillWorksWithoutFacts(t *testing.T) {
 	errs := Run(&Program{Files: []*ast.File{mustFile(t, "t.nf", "let x:int = \"甲\"\n")}, Entry: "t.nf"})
 	if len(errs) != 1 {

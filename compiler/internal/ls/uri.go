@@ -56,7 +56,7 @@ func uriFromPath(p string) string {
 			b.WriteByte(c)
 			continue
 		}
-		fmt.Fprintf(&b, "%%%02X", c) // 按 UTF-8 的字节编，中文名字才翻得回去
+		fmt.Fprintf(&b, "%%%02X", c) // encode UTF-8 bytes so non-ASCII file names round-trip
 	}
 	return b.String()
 }
@@ -65,9 +65,7 @@ func isASCIILetter(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-// isEOF 认读到尽头：编辑器关掉那一侧时 stdio 上是 unexpected EOF，不是干净的 io.EOF。
-//
-// en: isEOF recognises reaching the end: when the editor closes its side, stdio reports
+// isEOF recognises reaching the end: when the editor closes its side, stdio reports
 // unexpected EOF rather than a clean io.EOF.
 func isEOF(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)

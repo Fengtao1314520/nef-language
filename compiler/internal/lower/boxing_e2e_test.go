@@ -21,7 +21,7 @@ func TestContainerBoxingRefusedByFrontend(t *testing.T) {
 		t.Fatal("boxing a whole container should be caught")
 	}
 	got := err.Error()
-	if !strings.Contains(got, "does not fit in a box: a box only holds class, struct, and value types") {
+	if !strings.Contains(got, "cannot box list<int>: a box holds class, struct, or value types; store each value separately") {
 		t.Fatalf("error is not the frontend one: %v", got)
 	}
 	if strings.Contains(got, "backend has not implemented these") {
@@ -39,7 +39,7 @@ func TestBoxTwiceRefusedByFrontend(t *testing.T) {
 		t.Fatal("boxing a box again should be caught")
 	}
 	got := err.Error()
-	if !strings.Contains(got, "no need to box again") {
+	if !strings.Contains(got, "object is already boxed and does not need boxing again") {
 		t.Fatalf("error is not the frontend one: %v", got)
 	}
 	if strings.Contains(got, "backend has not implemented these") {

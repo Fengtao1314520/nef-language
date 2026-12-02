@@ -123,7 +123,7 @@ func TestRunInMemoryMatchesExe(t *testing.T) {
 	root := repoRoot(t)
 	src := filepath.Join(root, "samples", "shopping.nf")
 	jit, code := runNf(t, nf, src)
-	if jit != "共 3 件，字符数合计: 7\n算完了\n" || code != 0 {
+	if jit != "total  3  items, character count:  7\ndone\n" || code != 0 {
 		t.Fatalf("in-memory run got %q code %d", jit, code)
 	}
 	out := filepath.Join(t.TempDir(), "shopping.exe")
@@ -155,13 +155,13 @@ func TestRunPassesArgs(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("linecount.nf with args, exit code %d, output %q", code, got)
 	}
-	for _, w := range []string{"长 1 的行有 1 行", "长 2 的行有 1 行"} {
+	for _, w := range []string{"length  1 :  1  lines", "length  2 :  1  lines"} {
 		if !strings.Contains(got, w) {
 			t.Fatalf("output %q missing %q", got, w)
 		}
 	}
 	none, code := runNf(t, nf, src)
-	if code != 100 || !strings.Contains(none, "要给我一个文件路径") {
+	if code != 100 || !strings.Contains(none, "expected a file path") {
 		t.Fatalf("no args got %q code %d, want the reminder and code 100", none, code)
 	}
 }
@@ -226,8 +226,8 @@ func TestVersionRunsQuietly(t *testing.T) {
 	}
 }
 
-// TestIRSubcommandPrintsDump 钉 `nf ir` 这条命令行入口：`nf ir 文件.nf` 打印降级出来的中间码，
-// 与单测里 `ir.Dump` 那一份一字不差，不落任何文件；前端不过就是退出码 1，不给文件是 2。
+// TestIRSubcommandPrintsDump pins the `nf ir` command line entry: `nf ir file.nf` prints the lowered
+// intermediate code, byte-for-byte identical to `ir.Dump` in the unit tests, without writing any file; a front-end failure exits 1, a missing file 2.
 func TestIRSubcommandPrintsDump(t *testing.T) {
 	nf := nfExe(t)
 	dir := t.TempDir()
@@ -245,7 +245,7 @@ func TestIRSubcommandPrintsDump(t *testing.T) {
 	if !strings.Contains(got, "func nef.main (slots=") || !strings.HasPrefix(got, "globals=") {
 		t.Fatalf("印出来的不像中间码：\n%s", got)
 	}
-	// 一条读取命令，不该在原地留下产物
+	// A read-only command must not leave artifacts behind.
 	if b, err := os.ReadDir(dir); err == nil {
 		for _, one := range b {
 			if strings.HasSuffix(one.Name(), ".exe") {
@@ -265,8 +265,8 @@ func TestIRSubcommandPrintsDump(t *testing.T) {
 	}
 }
 
-// dumpInProcess 在测试进程里走同一条链（装载 → 检查 → 降级），返回 `ir.Dump` 那一份文本，
-// 用来核对命令行打印的是同一台机器算出来的东西，不是另写的一份打印实现。
+// dumpInProcess runs the same pipeline (load → check → lower) inside the test process and returns the `ir.Dump` text,
+// so the CLI output can be compared with what the same compiler computed, not a separate printing implementation.
 func dumpInProcess(t *testing.T, path string) string {
 	t.Helper()
 	entry := filepath.ToSlash(path)
@@ -282,12 +282,8 @@ func dumpInProcess(t *testing.T, path string) string {
 	return ir.Dump(p)
 }
 
-// TestTokensSubcommandPrintsStream 钉 `nf tokens 文件.nf` 这条命令行：站点的语法高亮检查
-// （site/tools-site/check-site.mjs）把它的输出当唯一参照。
-// 一行一个 `类型:文字`；行尾记号打印为 `nl:\n`；eof 不打印；不给文件是码 2；词法失败（字符串没闭合）
-// 是码 1，并且标准错误里要说清第几行第几列。
-//
-// en: TestTokensSubcommandPrintsStream pins `nf tokens file.nf` — the reference the site's
+// TestTokensSubcommandPrintsStream pins the `nf tokens file.nf` command used by the site's syntax-highlighting check
+// TestTokensSubcommandPrintsStream pins `nf tokens file.nf` — the reference the site's
 // highlight check reads. One "kind:text" per line, end-of-line tokens printed as `nl:\n`,
 // no eof line, exit 2 without a file, exit 1 with a line/column message on stderr when lexing fails.
 func TestTokensSubcommandPrintsStream(t *testing.T) {
@@ -326,11 +322,11 @@ func TestTokensSubcommandPrintsStream(t *testing.T) {
 	}
 }
 
-// TestDeepRecursionSameInBothModes 钉"栈用完了"那一句在直跑与产物两条路上一字不差。
-// 那条线按"这一段的栈基减去语言规定的 8 MiB"算，两边起栈的都读 `pe.StackReserve`
-// 那一个数：产物头里写它，直跑起线程也按它要栈。若不对齐，症状正是
-// 同一份程序一条路打印报错、另一条路被操作系统直接终止。
-// 那两份程序与 internal/lower 的栈测试共用 testdata/stack/。
+// TestDeepRecursionSameInBothModes pins that the "stack exhausted" message is byte-for-byte identical in direct execution and in a built binary.
+// The threshold is computed as "stack base for this segment minus the language-mandated 8 MiB", and both paths read the same
+// `pe.StackReserve` value: the binary header records it and direct execution requests that much stack for the thread. If they diverge, the symptom is
+// the same program printing a diagnostic on one path and being killed outright by the operating system on the other.
+// Both programs share testdata/stack/ with the stack tests in internal/lower.
 func TestDeepRecursionSameInBothModes(t *testing.T) {
 	nf := nfExe(t)
 	src := filepath.Join(moduleDir(t), "testdata", "stack", "deep.nf")
@@ -349,9 +345,9 @@ func TestDeepRecursionSameInBothModes(t *testing.T) {
 	}
 }
 
-// TestLSPSubcommandSpeaksProtocol 钉 `nf lsp` 这条路径：标准输出的第一个字节就是分帧头。
-// 启动时多打印任何一行（版本号、提示）都会让这一轮协议会话失效，而这种情况只有真起
-// 一个进程才看得见。exit 之后进程码要为 0，编辑器一侧才不报"服务器意外退出"。
+// TestLSPSubcommandSpeaksProtocol pins the `nf lsp` path: the first byte on standard output is the framing header.
+// Any extra line at startup (a version number or a banner) invalidates the protocol session, and only launching a real
+// process catches that. After exit the process code must be 0 so the editor does not report "server exited unexpectedly".
 func TestLSPSubcommandSpeaksProtocol(t *testing.T) {
 	nf := nfExe(t)
 	cmd := exec.Command(nf, "lsp")
@@ -398,9 +394,9 @@ func lspFrame(body string) string {
 	return "Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
 }
 
-// 两份文件各自把不同的东西引成同一个本地名字，互不覆盖：名字表的键收到
-// "这份文件 + 这个名字"上——`limit` 在 main 里指向 a.nf 那一份、在 mid 里指向 b.nf 那一份，
-// 若按全局名字登记，两处就会读到同一个静态槽。
+// Two files each import a different item under the same local name without overwriting each other: the name table keys on
+// "this file plus this name" - `limit` in main refers to a.nf's and in mid to b.nf's;
+// if names were registered globally, both sites would read the same static slot.
 func TestSameLocalNameInTwoFiles(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -422,10 +418,10 @@ console.print(limit, show())
 	}
 }
 
-// 在工程目录里运行（入口只给一个光文件名 `main.nf`）时，花括号伸进包里那一句要说准。
-// 包根那一条路径是从 "." 拼出来的（`./libs/greet/greet.nf`），那句 import 自己算出来的却是
-// `libs/greet/greet.nf`——只差一个 "./" 就成了两个不同的键：用户拿到"找不到 import 的文件"
-// 的报错，而那个文件就在盘上，用户却会去检查自己的路径写法。
+// When running inside the project directory (entry point given as a bare file name `main.nf`), the braced import into a package must be diagnosed correctly.
+// The package root is built from "." (`./libs/greet/greet.nf`), while the import computes its own key as
+// `libs/greet/greet.nf` - the missing "./" makes two distinct keys, so the user gets "imported file not found"
+// even though the file is on disk, and ends up checking their own path spelling.
 func TestBraceIntoPackageSaysSoFromARelativeEntry(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -444,13 +440,13 @@ import { Pair } from "./libs/greet/greet.nf"
 console.print(greet.make())
 `)
 	out, code := nfRunIn(t, root, exe, "check", "main.nf")
-	if code != 1 || !strings.Contains(out, "在包里面：引包要写 import 包名 from") {
+	if code != 1 || !strings.Contains(out, "belongs to a package; use 'import <alias> from") {
 		t.Errorf("这一句该说花括号伸不进包（%d）：%s", code, out)
 	}
 }
 
-// 花括号那一种的 `from` 路径必须以 ./ 或 ../ 开头。若放行到读盘，报回来的是
-// "libs/greet：读不到这个文件"——那是一条目录，不是文件，指不到根上：要改的是那个花括号。
+// The `from` path of a braced import must start with ./ or ../. If it reaches the file reader, the error is
+// "libs/greet: cannot read this file" - that is a directory, not a file, and it misses the root cause: the braces.
 func TestBraceImportPathMustStartWithDot(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -461,14 +457,14 @@ func TestBraceImportPathMustStartWithDot(t *testing.T) {
 console.print(twice(3))
 `)
 	out, code := nfRun(t, exe, "check", filepath.Join(root, "main.nf"))
-	if code != 1 || !strings.Contains(out, `花括号那一种引的是工程里的文件，路径要 ./ 或 ../ 开头`) {
+	if code != 1 || !strings.Contains(out, "named import path 'libs/greet' must start with './' or '../'") {
 		t.Errorf("该说路径要 ./ 或 ../ 开头（%d）：%s", code, out)
 	}
 }
 
-// 两个包做兄弟：`libs/greet` 引 `libs/shout`，查找路径要一直走到运行命令时所在的目录。
-// 入口只给一个光文件名（`nf main.nf`）时，包根是从 "." 起算的，往上走的最后一级就是那一个目录；
-// 少这一级报的是"这一句引的 libs/shout 无法识别"，而那一份包就在 main.nf 旁边。
+// Two packages are siblings: `libs/greet` imports `libs/shout`, and lookup must continue up to the directory the command was run from.
+// With a bare entry file name (`nf main.nf`) the package root starts at ".", so the last step up is that directory;
+// without it the diagnostic says "libs/shout in this import is unrecognised" even though the package sits next to main.nf.
 func TestSiblingPackageFoundFromARelativeEntry(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -489,9 +485,9 @@ console.print(greet.greet("甲"))
 	}
 }
 
-// 包里的文件只能引同一个包里的文件。装载一侧要把包引到的每一份文件都登记成"这个包的东西"，
-// 伸到包外面那一片不能跟着登记——否则真从命令行跑出"检查通过：3 个文件"，
-// 交出去的容器到使用方那儿编不过（包外面那一片没进容器）。
+// A file in a package may import only files in the same package. The loader must register every file a package reaches as
+// belonging to that package, but not files reached outside it - otherwise the CLI reports "check passed: 3 files"
+// and the delivered container fails to compile for the consumer (the files outside the package never entered it).
 func TestPackageFileReachingOutOfItsOwnDir(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -508,7 +504,7 @@ export method value():int {
 console.print(greet.value())
 `)
 	out, code := nfRunIn(t, root, exe, "check", "main.nf")
-	if code != 1 || !strings.Contains(out, "包里的文件只能引同一个包里的文件：../../util.nf 不在这个包里面") {
+	if code != 1 || !strings.Contains(out, "package file cannot import '../../util.nf' from outside its own package") {
 		t.Errorf("这一句该拦下来（%d）：%s", code, out)
 	}
 }

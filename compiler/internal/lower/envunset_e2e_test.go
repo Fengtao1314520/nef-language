@@ -40,7 +40,7 @@ try {
     console.print(c, m)
 }
 `)
-	want := "10060 环境这一处没办成\n"
+	want := "10060 environment operation failed\n"
 	if got != want || code != 0 {
 		t.Fatalf("bad name should throw 10060:\n got %q code %d\nwant %q", got, code, want)
 	}
@@ -71,7 +71,7 @@ console.print("跑完了")
 // fixing, changed to require 0; the remaining part of the same family (the `xs[0][0]` kind of
 // read) is still managed by the midread/heap groups of pins.
 //
-// en: The name is assembled on the spot (`"NF_UNSET" + number.to_string(...)`). A binary operator
+// The name is assembled on the spot (`"NF_UNSET" + number.to_string(...)`). A binary operator
 // reads both operands once and keeps neither, so the freshly assembled right-hand side is unknown
 // to anyone at the end of that layer and is returned there - no extra byte per round. This test
 // used to pin 32 bytes a round, the state before fresh operands were registered at the operator's
@@ -88,9 +88,9 @@ console.print("跑完了")
 	}
 }
 
-// TestEnvironmentNames 钉 environment.names()：返回当前进程所有环境变量的名字，
-// 一份 list<string>；只列名字不列值。用 set 放进去一个独有的名字，确认它出现在表里，
-// 每轮造的表到句子尽头就归还（两百轮与两千轮堆读数相同）。
+// TestEnvironmentNames pins environment.names(): it returns the names of all environment variables in
+// the current process as a `list<string>`, listing names only and no values. A unique name is added
+// with set to confirm it appears in the table, and each round's table is returned at end of statement (200 and 2,000 rounds measure the same heap).
 func TestEnvironmentNames(t *testing.T) {
 	got, code := run(t, `
 environment.set("NEF_ENV_NAMES_PROBE", "值甲")
@@ -103,7 +103,7 @@ console.print(found, length(xs) > 0)
 environment.unset("NEF_ENV_NAMES_PROBE")
 `)
 	if got != "true true\n" || code != 0 {
-		t.Fatalf("environment.names 不对：got %q 码 %d", got, code)
+		t.Fatalf("environment.names 不对: got %q 码 %d", got, code)
 	}
 	slope := heapSlope(t, `for (i:int from 0 until @N@) { let xs:list<string> = environment.names() }`)
 	if slope > 2 {

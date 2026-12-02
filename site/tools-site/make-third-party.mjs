@@ -1,11 +1,11 @@
-// make-third-party.mjs 生成 public/third-party-licenses.txt：站上发布物里那些第三方依赖各自的许可声明。
+// make-third-party.mjs generates public/third-party-licenses.txt: the license notices of third-party dependencies shipped on the site.
 //
-// 这份文件的理由：`npm run build` 把 VitePress、Vue、shiki 这些包的运行时代码打进 `dist`，
-// MIT 与 BSD 那几种都要求分发时把许可文本与版权行一起给出去。仓库根的 NOTICE 只管 `nf.exe`
-// 那一侧（Go 静态链接），网站这一侧的署名跟着站点走，所以落成这个文件。
+// Why this file exists: `npm run build` bundles the runtime code of VitePress, Vue, shiki, and
+// others into `dist`, and MIT and BSD require distributing license text with copyright lines. The root
+// NOTICE covers only `nf.exe` (statically linked Go); the site's attributions travel with the site, hence this file.
 //
-// 跑法：npm run third-party（依赖有变动之后重跑；不在 `npm run verify` 那七项里）
-// 输出：public/third-party-licenses.txt，vitepress 把 public/ 原样拷进产物，站上访问路径是 /third-party-licenses.txt
+// Run: npm run third-party (rerun after dependency changes; not one of the seven `npm run verify` checks)
+// Output: public/third-party-licenses.txt; vitepress copies public/ into the build unchanged, served at /third-party-licenses.txt
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +15,7 @@ const siteRoot = resolve(here, '..')
 const modulesRoot = join(siteRoot, 'node_modules')
 const out = join(siteRoot, 'public', 'third-party-licenses.txt')
 
-// 一个包目录：读 package.json 拿名字、版本、license 字段，再找许可文本文件与其中的版权行
+// One package directory: read package.json for name, version, and license field, then find the license file and its copyright line
 function readPackage(dir) {
   let meta
   try {
@@ -45,13 +45,13 @@ function readPackage(dir) {
     const line = text.split(/\r?\n/).find((l) => /copyright/i.test(l) && l.trim().length > 10)
     if (line) copyright = line.trim().replace(/\s+/g, ' ')
   }
-  // 没有 license 字段、文本写着 "SEE LICENSE IN ..." 的那一类，原样把那句话带出来，供人工核对
+  // Packages with no license field and text saying "SEE LICENSE IN ..." are carried over verbatim for manual checking
   if (!license && licenseFile) license = `见 ${licenseFile}`
   if (!license) license = '未标出'
   return { name: meta.name, version: meta.version, license, licenseFile, copyright }
 }
 
-// 走 node_modules，@scope 那一种要再下一层；包里的嵌套 node_modules 不算（站点产物用的是顶层提升后的那一份）
+// Walk node_modules; @scope packages need one more level; nested node_modules inside a package are ignored (the build uses the hoisted top level)
 function collect() {
   const found = []
   for (const entry of readdirSync(modulesRoot)) {

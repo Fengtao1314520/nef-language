@@ -67,8 +67,8 @@ func TestSampleEchoServesGoClient(t *testing.T) {
 		return ""
 	}
 
-	if got := next("waiting for port line"); got != "waiting for connection: "+strconv.Itoa(port) {
-		fail("first line should be \"waiting for connection: %d\", got %q", port, got)
+	if got := next("waiting for port line"); got != "waiting on port: "+strconv.Itoa(port) {
+		fail("first line should be \"waiting on port: %d\", got %q", port, got)
 	}
 
 	c, derr := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port))
@@ -93,17 +93,17 @@ func TestSampleEchoServesGoClient(t *testing.T) {
 			fail("回声不对：%q 要 %q", string(back), word)
 		}
 	}
-	if got := next("连进来一个"); strings.TrimSpace(got) != "连进来一个" {
+	if got := next("connection accepted"); strings.TrimSpace(got) != "connection accepted" {
 		_ = c.Close()
 		fail("连进来之后那一句不对：%q", got)
 	}
 	if err := c.Close(); err != nil {
 		fail("客户端这一头关不掉：%v", err)
 	}
-	if got := next("对方关了，收摊"); strings.TrimSpace(got) != "对方关了，收摊" {
+	if got := next("peer closed; shutting down"); strings.TrimSpace(got) != "peer closed; shutting down" {
 		fail("对方关了之后那一句不对：%q", got)
 	}
-	// 送出收尾那一行之后这一份就该自己退出，退出码 0。
+	// After sending the closing line this program should exit by itself with code 0.
 	select {
 	case extra := <-lines:
 		if strings.TrimSpace(extra) != "" {

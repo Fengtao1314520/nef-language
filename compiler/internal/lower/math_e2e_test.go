@@ -57,7 +57,7 @@ console.print(math.power_int(2, 10), math.power_int(-2, 3))
 	// The decimal path does not even accept integer float literals: giving 2 instead of 2.0 is
 	// refused on the spot.
 	if err := compileErr("console.print(math.power(2, 3.0))\n"); err == nil ||
-		!strings.Contains(err.Error(), "a float is required here") {
+		!strings.Contains(err.Error(), "expected float, got int") {
 		t.Fatalf("power accepting an integer base should be caught: err=%v", err)
 	}
 }
@@ -88,45 +88,45 @@ func TestMathGroupThrows(t *testing.T) {
 			t.Fatalf("%s: got %q code %d, want to contain %q code 1", one.name, got, c, one.want)
 		}
 	}
-	// -2^63 恰好是 int 的下界，floor 返回它自己，不越界
+	// -2^63 is exactly the lower bound of int; floor returns it unchanged and stays in range
 	got, c := run(t, "console.print(math.floor(-9223372036854775808.0))\n")
 	if c != 0 || got != "-9223372036854775808\n" {
-		t.Fatalf("floor 到 int 的下界不该抛：got %q 码 %d", got, c)
+		t.Fatalf("floor 到 int 的下界不该抛: got %q 码 %d", got, c)
 	}
 }
 
-// TestMathGroupRefuses 固定三类编译期拒绝：类型不一致、非数字的参数种类、以及此前未实现的那条。
+// TestMathGroupRefuses pins three check-time refusals: mismatched types, non-numeric argument kinds, and one previously unimplemented case.
 func TestMathGroupRefuses(t *testing.T) {
-	// minimum／maximum 两侧必须同型：混着写不会自动转换
+	// minimum/maximum require the same type on both sides: mixed types are not converted automatically
 	if err := compileErr("console.print(math.smaller(3, 3.5))\n"); err == nil ||
-		!strings.Contains(err.Error(), "必须同类型") {
-		t.Fatalf("minimum 两边不同型该拦：err=%v", err)
+		!strings.Contains(err.Error(), "math.smaller requires two values of the same type: got int and float") {
+		t.Fatalf("minimum 两边不同型该拦: err=%v", err)
 	}
-	// 布尔、码点、enum 取绝对值没有意义
+	// Taking the absolute value of a boolean, code point, or enum member has no meaning
 	if err := compileErr("console.print(math.absolute_value(true))\n"); err == nil ||
-		!strings.Contains(err.Error(), "收 int、float 或 byte") {
-		t.Fatalf("absolute_value 收布尔该拦：err=%v", err)
+		!strings.Contains(err.Error(), "math.absolute_value accepts int, float, or byte, got boolean") {
+		t.Fatalf("absolute_value 收布尔该拦: err=%v", err)
 	}
-	// floor／ceiling／round 只收小数：传整数进来不会自动补小数点
+	// floor/ceiling/round take fractions only: passing an integer does not add a decimal point
 	if err := compileErr("console.print(math.floor(3))\n"); err == nil ||
-		!strings.Contains(err.Error(), "这里要的是 float") {
-		t.Fatalf("floor 收整数该拦：err=%v", err)
+		!strings.Contains(err.Error(), "expected float, got int; types do not convert automatically") {
+		t.Fatalf("floor 收整数该拦: err=%v", err)
 	}
-	// random 已实现（种子与空范围的规则都已定）：整型两端通过检查，文本类型仍被拒绝
+	// random is implemented (its seed and empty-range rules are settled): integers pass the check at both ends, and text is still refused
 	if err := compileErr("console.print(math.random(1, 10))\n"); err != nil {
-		t.Fatalf("random 现在该过检查：err=%v", err)
+		t.Fatalf("random 现在该过检查: err=%v", err)
 	}
 	if err := compileErr("console.print(math.random(\"1\", 10))\n"); err == nil ||
-		!strings.Contains(err.Error(), "这里要的是 int") {
-		t.Fatalf("random 收文本该拦：err=%v", err)
+		!strings.Contains(err.Error(), "expected int, got string; types do not convert automatically") {
+		t.Fatalf("random 收文本该拦: err=%v", err)
 	}
 }
 
-// TestRandomRun 验证 `math.random(low, high)` 的区间规则：取到起、取不到止。
+// TestRandomRun checks the range rule of `math.random(low, high)`: the lower bound is included, the upper bound is not.
 //
-// 只有"范围内只有一个值"能把输出写死（`random(7, 8)` 只能是 7），所以它们排在首行；
-// 其余断言只能验证"是否落在区间内"与"两次是否不同"——种子取系统的高精度计数器，
-// 每次运行结果不同，写死任何中间值都会造成依赖环境的不稳定失败（`time.now()` 同一处理）。
+// Only a range with a single possible value can have a fixed expectation (`random(7, 8)` can only be 7), so those go on the first line;
+// other assertions can only check "inside the range" and "two results differ" - the seed comes from a high-resolution system counter,
+// so each run differs and fixing any middle value would make the test environment-dependent (`time.now()` is handled the same way).
 func TestRandomRun(t *testing.T) {
 	got, code := run(t, `console.print(math.random(7, 8), math.random(-3, -2), math.random(0, 1))
 let ok:boolean = true
@@ -156,8 +156,8 @@ console.print(ok, spread, around)
 	}
 }
 
-// TestRandomEmptyRangeThrows 验证空范围规则：上界取不到，所以 `起 == 止` 也是空范围；
-// 范围反写、跨过零往回写，三种都报数值组的默认错误码 10020 号。
+// TestRandomEmptyRangeThrows checks the empty-range rule: the upper bound is excluded, so `low == high` is also empty;
+// a reversed range and one written backwards across zero all report 10020, the default numeric-group error code.
 func TestRandomEmptyRangeThrows(t *testing.T) {
 	for _, src := range []string{
 		"console.print(math.random(5, 5))\n",
@@ -165,13 +165,13 @@ func TestRandomEmptyRangeThrows(t *testing.T) {
 		"console.print(math.random(0, -1))\n",
 	} {
 		got, code := run(t, src)
-		if code != 1 || !strings.Contains(got, "出错了（10020）") || !strings.Contains(got, "范围是空的") {
-			t.Fatalf("%s 该报 10020 号那一句：got %q 码 %d", src, got, code)
+		if code != 1 || !strings.Contains(got, "error (10020)") || !strings.Contains(got, "the random range is empty") {
+			t.Fatalf("%s should report code 10020: got %q 码 %d", src, got, code)
 		}
 	}
 }
 
-// TestRandomCatchSees20 是同一规则的另一面：random 无法算出结果的那种失败是可被接住的异常。
+// TestRandomCatchSees20 is the other side of the same rule: the failure when random has no result is a catchable exception.
 func TestRandomCatchSees20(t *testing.T) {
 	got, code := run(t, `let lo:int = 3
 try {

@@ -112,24 +112,24 @@ func (d *drv) putBool(v bool) {
 func (d *drv) nl()    { d.call("@put_nl") }
 func (d *drv) space() { d.call("@put_space") }
 
-// printOutLen 打印这一条线程的行缓冲里已经攒了几个字节（状态块里那个位置，不另起一行）。
-// 攒行那一条路要看得见长度才能钉住"没到换行就不写出去"。
+// printOutLen prints how many bytes this thread's line buffer has accumulated (the slot in the state block, without adding a new line).
+// The line-building path must expose its length to pin down "nothing is written out before a newline".
 func (d *drv) printOutLen() {
 	d.a.MovLoad(x64.RCX, x64.R12, runtime.StateAt("outLen"))
 	d.call("@put_int")
 }
 
-// alloc 要 @alloc：字节数与类型字进去，返回的地址在 rax。
+// alloc calls @alloc: byte count and runtime type tag go in, the returned address comes back in rax.
 func (d *drv) alloc(size, tag int64) {
 	d.a.MovImm(x64.RCX, size)
 	d.a.MovImm(x64.RDX, tag)
 	d.call("@alloc")
 }
 
-// save 把 rax 存进驱动帧的第 n 个局部槽，之后 call 别的例程也不会丢失。
+// save stores rax into the n-th local slot of the driver frame, so it survives calls to other routines.
 func (d *drv) save(n int) { d.a.MovStore(x64.RBP, int32(-8*(n+1)), x64.RAX) }
 
-// store 往 [obj(n)+disp] 写一个 8 字节值，obj(n) 是第 n 个槽里的地址。
+// store writes an 8-byte value to [obj(n)+disp], where obj(n) is the address in the n-th slot.
 func (d *drv) store(n int, disp int32, v int64) {
 	d.a.MovLoad(x64.RSI, x64.RBP, int32(-8*(n+1)))
 	d.a.MovImm(x64.RDX, v)
@@ -149,7 +149,7 @@ func (d *drv) loadAndPrint(n int, disp int32) {
 	d.nl()
 }
 
-// load8AndPrint 按一个字节读回，验证 store8 的按字节存储。
+// load8AndPrint reads back one byte at a time, verifying store8's byte-wise storage.
 func (d *drv) load8AndPrint(n int, disp int32) {
 	d.a.MovLoad(x64.RAX, x64.RBP, int32(-8*(n+1)))
 	d.a.MovZX8(x64.RCX, x64.RAX, disp)
@@ -157,7 +157,7 @@ func (d *drv) load8AndPrint(n int, disp int32) {
 	d.nl()
 }
 
-// headerAndPrint 读对象前面那 8 字节的块头：disp 是 -8 取类型字，-4 取尺寸。
+// headerAndPrint reads the 8-byte block header before the object: disp -8 gets the runtime type tag, -4 the size.
 func (d *drv) headerAndPrint(n int, disp int32) {
 	d.a.MovLoad(x64.RAX, x64.RBP, int32(-8*(n+1)))
 	d.a.MovZX32(x64.RCX, x64.RAX, disp)
@@ -165,21 +165,21 @@ func (d *drv) headerAndPrint(n int, disp int32) {
 	d.nl()
 }
 
-// free 释放第 n 个槽里的那一块（@free 收的是数据指针，槽里存放的正是它）。
+// free releases the block in the n-th slot (@free takes a data pointer, which is exactly what the slot holds).
 func (d *drv) free(n int) {
 	d.a.MovLoad(x64.RCX, x64.RBP, int32(-8*(n+1)))
 	d.call("@free")
 }
 
-// addrOf 把第 n 个槽里的地址取到 rax（紧接着用 sameAndPrint 比较）。
-// 取回的地址与 `save` 存入的是同一号动作的两个方向，槽里存放的就是那块数据指针。
+// addrOf loads the address in the n-th slot into rax (compared immediately afterwards with sameAndPrint).
+// Getting the address back and `save` storing it are two directions of the same operation; the slot holds that data pointer.
 func (d *drv) addrOf(n int) { d.a.MovLoad(x64.RAX, x64.RBP, int32(-8*(n+1))) }
 
-// sameAndPrint 比较"手上那个地址"（rax）与第 n 个槽里的地址是否同一个，输出 1 或 0。
+// sameAndPrint compares "the address in hand" (rax) with the address in the n-th slot and prints 1 or 0.
 //
-// 地址本身每次都变（VirtualAlloc 给出的位置不固定），所以这里比较的是相等与否而不是绝对值——
-// "释放复用"要验证的就是这个：释放回去的块必须能被下一次分配原样取回。
-// 先 xor 清零再 cmp 最后 setcc：这个顺序错一次就会把刚要检查的标志位冲掉。
+// The address itself changes on every run (VirtualAlloc does not pick a fixed location), so what is compared is equality, not an absolute value -
+// "reuse after free" is exactly what this verifies: a returned block must be taken back unchanged by the next allocation.
+// Clear with xor first, compare last, then setcc: getting this order wrong once wipes the flags just about to be checked.
 func (d *drv) sameAndPrint(n int) {
 	d.a.MovLoad(x64.RDX, x64.RBP, int32(-8*(n+1)))
 	d.a.Xor(x64.RCX, x64.RCX)
@@ -190,7 +190,7 @@ func (d *drv) sameAndPrint(n int) {
 	d.nl()
 }
 
-// ---- list 那四个例程的小包装：句柄一律存放在驱动帧的第 n 个局部槽里 ----
+// ---- small wrappers for the four list routines: handles are always kept in the n-th local slot of the driver frame ----
 
 func (d *drv) listNew(n, tag int64) {
 	d.a.MovImm(x64.RCX, n)
@@ -204,9 +204,9 @@ func (d *drv) listAdd(hn int, v int64) {
 	d.call("@list_add")
 }
 
-// listRemove 删除一个元素。r8 是"如何判定相等"的模式，与降级侧 `keyMode` 同一条规则：
-// 0 比较 64 位数值，1 比较文本内容。这个参数必须显式给出——沿用上一个例程的残值，
-// 走哪条路就不确定（@list_remove 早前判反方向时，这条测试也是靠 r8 的残值才碰对上的）。
+// listRemove deletes one element. r8 is the "how to compare for equality" mode, with the same rule as the lowering side's `keyMode`:
+// 0 compares 64-bit values, 1 compares text content. This argument must be explicit - reusing a leftover value
+// leaves the path taken undefined (@list_remove once compared the direction backwards, and this test only happened to pass because of a leftover r8).
 func (d *drv) listRemove(hn int, v int64, mode int64) {
 	d.a.MovLoad(x64.RCX, x64.RBP, int32(-8*(hn+1)))
 	d.a.MovImm(x64.RDX, v)
@@ -214,7 +214,7 @@ func (d *drv) listRemove(hn int, v int64, mode int64) {
 	d.call("@list_remove")
 }
 
-// listAt 取那个位置的地址，存入第 on 个局部槽——读、写、交出在中间码里都从这一个地址走。
+// listAt takes the address of that position and stores it in the on-th local slot - reads, writes and handovers in intermediate code all go through this one address.
 func (d *drv) listAt(hn int, idx int64, on int) {
 	d.a.MovLoad(x64.RCX, x64.RBP, int32(-8*(hn+1)))
 	d.a.MovImm(x64.RDX, idx)
@@ -235,7 +235,7 @@ func (d *drv) cellSet(on int, v int64) {
 	d.a.MovStore(x64.RAX, 0, x64.RDX)
 }
 
-// listLen 读容器的第一个槽：length(a) 在中间码里就是这一个 Load，不另设例程。
+// listLen reads the container's first slot: length(a) in intermediate code is exactly this Load, no separate routine.
 func (d *drv) listLen(hn int) {
 	d.a.MovLoad(x64.RAX, x64.RBP, int32(-8*(hn+1)))
 	d.a.MovLoad(x64.RCX, x64.RAX, 0)
@@ -243,7 +243,7 @@ func (d *drv) listLen(hn int) {
 	d.nl()
 }
 
-// finish 追加运行期那整块、翻译它内部的待回填点，然后装配成 PE。
+// finish appends the whole runtime blob, translates its internal fixups, then links it into a PE.
 func (d *drv) finish(t *testing.T, exitCode int64) []byte {
 	t.Helper()
 	d.a.MovImm(x64.RCX, exitCode)
@@ -296,7 +296,7 @@ func (d *drv) finish(t *testing.T, exitCode int64) []byte {
 	return exe
 }
 
-// run 实际运行产物，返回标准输出与退出码。装配与运行这段是共用的（internal/exetest）。
+// run actually executes the build and returns standard output and the exit code. The linking and running part is shared (internal/exetest).
 func run(t *testing.T, exe []byte) (string, int) {
 	t.Helper()
 	r := exetest.Run(t, exe, "rt.exe")
@@ -355,15 +355,15 @@ func TestPutBoolSpace(t *testing.T) {
 	}
 }
 
-// @throw 走的是"未被捕获"那条路：输出行、退出码 1。
-// try／catch 的帧链还没实现，所以抛出一律落到这里。
+// @throw takes the "uncaught" path: output line, exit code 1.
+// try/catch frame chains are not implemented yet, so every throw lands here.
 func TestThrow(t *testing.T) {
 	d := newDrv(t)
-	d.lea(d.addString("下标越界"), x64.RDX)
+	d.lea(d.addString("index out of bounds"), x64.RDX)
 	d.a.MovImm(x64.RCX, 10031)
 	d.call("@throw")
 	got, code := run(t, d.finish(t, 0))
-	if got != "出错了（10031）：下标越界\n" || code != 1 {
+	if got != "error (10031): index out of bounds\n" || code != 1 {
 		t.Fatalf("抛出的形状不对：out=%q code=%d", got, code)
 	}
 }
@@ -377,8 +377,8 @@ func TestExitCode(t *testing.T) {
 	}
 }
 
-// TestStdoutHandleCached 验证 @write 里的句柄缓存：连续写三次都要完整输出，
-// 缓存没生效或者被写坏，输出就会缺失后面几段。
+// TestStdoutHandleCached verifies the handle cache in @write: three consecutive writes must all come out in full,
+// if the cache did not take effect or got corrupted, the later segments would be missing from the output.
 func TestStdoutHandleCached(t *testing.T) {
 	d := newDrv(t)
 	for i := int64(1); i <= 3; i++ {
@@ -392,11 +392,11 @@ func TestStdoutHandleCached(t *testing.T) {
 	}
 }
 
-// TestAlloc 验证分配那一套：切一块、写进去、隔着别的例程读回、块头记录的类型字与尺寸对得上。
-// 三笔分别覆盖三条路径：第一笔撑开空堆（必然走 VirtualAlloc），第二笔在同一块里继续切，
-// 第三笔比一整块还大——换块之后前两笔的内容必须还在。
+// TestAlloc verifies the allocation set: carve a block, write into it, read it back across another routine, and check the runtime type tag and size in the header.
+// Three cases cover three paths: the first grows an empty heap (necessarily VirtualAlloc), the second keeps carving in the same block,
+// the third is bigger than a whole block - after switching blocks the contents of the first two must still be there.
 //
-// 10091 号的失败分支这里不覆盖：它要求 VirtualAlloc 真的一次都给不出来。
+// The failure branch for code 10091 is not covered here: it requires VirtualAlloc to actually refuse every time.
 func TestAlloc(t *testing.T) {
 	d := newDrv(t)
 	d.alloc(24, 7)
@@ -421,8 +421,8 @@ func TestAlloc(t *testing.T) {
 	d.loadAndPrint(1, 32)
 	d.loadAndPrint(2, 0)
 	d.load8AndPrint(2, 0x1FFFFF)
-	d.headerAndPrint(0, -8) // 类型字
-	d.headerAndPrint(0, -4) // 尺寸
+	d.headerAndPrint(0, -8) // runtime type tag
+	d.headerAndPrint(0, -4) // size
 	d.headerAndPrint(1, -4)
 	d.headerAndPrint(2, -8)
 	d.headerAndPrint(2, -4)
@@ -434,30 +434,22 @@ func TestAlloc(t *testing.T) {
 	}
 }
 
-// TestAllocOutOfMemory 验证 10091 号的失败分支：一次请求 2^62 字节，VirtualAlloc 必然给不出，
-// 当场就该按"未被捕获的异常"那个形状收场——输出行、退出码 1。
+// TestAllocOutOfMemory verifies the failure branch of code 10091: request 2^62 bytes at once, VirtualAlloc must refuse,
+// and the result should immediately end in the shape of an "uncaught exception" - output line, exit code 1.
 //
-// 选这个数值是为了不依赖本机条件：它远大于用户地址空间上界（128 TiB），
-// 所以不靠内存紧张、也不靠分页文件多大，任何一台机器上这都是一次必然失败的请求。
+// That value is chosen not to depend on the local machine: it is far above the user address-space limit (128 TiB),
+// so it relies neither on memory pressure nor on the page-file size; on any machine this is a request that must fail.
 func TestAllocOutOfMemory(t *testing.T) {
 	d := newDrv(t)
 	d.alloc(int64(1)<<62, 1)
 	d.save(0)
 	got, code := run(t, d.finish(t, 0))
-	if got != "出错了（10091）：向操作系统要不到内存\n" || code != 1 {
+	if got != "error (10091): cannot get memory from the operating system\n" || code != 1 {
 		t.Fatalf("要不到内存的形状不对：out=%q code=%d", got, code)
 	}
 }
 
-// TestFreeAboveTopBandKeepsHandlerChain 钉这一处：比最大那一档还大的块还回堆里之后，
-// 抛出那一路仍然走得通。
-//
-// 档号原先会排到 freeHeads 那一张之外（那张只有 73 格），而紧挨在它后面的静态格子就是
-// 处理器链的头（那时候它还在静态段里）：还一块 600 KiB 的文本就把链的头改写成那一个块地址，下一次没人接住的抛出
-// 照着这个头去跳，进程被操作系统终止、屏幕上一个字也不输出（2026-11-07 实测）。
-// 抛出那一句本身用 10031 号，与堆无关，只看它能不能正常打成那一行、给退出码 1。
-//
-// en: TestFreeAboveTopBandKeepsHandlerChain pins this: after a block larger than the biggest
+// TestFreeAboveTopBandKeepsHandlerChain pins this: after a block larger than the biggest
 // band is returned to the heap, a throw still works. The band number used to advance past the
 // freeHeads table, which has 73 slots, and the static cell right behind that table is the head
 // of the handler chain - returning a 600 KiB text block therefore rewrote the chain head with
@@ -469,20 +461,16 @@ func TestFreeAboveTopBandKeepsHandlerChain(t *testing.T) {
 	d.alloc(600*1024, 6)
 	d.save(0)
 	d.free(0)
-	d.lea(d.addString("下标越界"), x64.RDX)
+	d.lea(d.addString("index out of bounds"), x64.RDX)
 	d.a.MovImm(x64.RCX, 10031)
 	d.call("@throw")
 	got, code := run(t, d.finish(t, 0))
-	if got != "出错了（10031）：下标越界\n" || code != 1 {
+	if got != "error (10031): index out of bounds\n" || code != 1 {
 		t.Fatalf("还回大块的文本之后抛出不对：out=%q code=%d", got, code)
 	}
 }
 
-// TestAllocAboveHeaderSizeReportsOutOfMemory 钉进门那一判：块头记尺寸的那个位置只有四个字节，
-// 大过 4294967295 字节的这一笔记下来就是另一个数，往下每一步（挂链、拆两半、抹零）都按那个
-// 错的数走。这样的这一笔与 VirtualAlloc 给不出走同一个出口：报 10091，不依赖本机内存多大。
-//
-// en: TestAllocAboveHeaderSizeReportsOutOfMemory pins the check at the door: the header's size
+// TestAllocAboveHeaderSizeReportsOutOfMemory pins the check at the door: the header's size
 // field is four bytes, so a request above 4294967295 bytes is stored as some other number and
 // every step below it (chaining, splitting, wiping) follows that wrong figure. Such a request
 // leaves through the same exit as one VirtualAlloc cannot serve: code 10091, independent of how
@@ -492,20 +480,12 @@ func TestAllocAboveHeaderSizeReportsOutOfMemory(t *testing.T) {
 	d.alloc(4294967296, 6)
 	d.save(0)
 	got, code := run(t, d.finish(t, 0))
-	if got != "出错了（10091）：向操作系统要不到内存\n" || code != 1 {
+	if got != "error (10091): cannot get memory from the operating system\n" || code != 1 {
 		t.Fatalf("记不进块头那个位置的这一笔不对：out=%q code=%d", got, code)
 	}
 }
 
-// TestStateBlockPerThreadIsolation 钉这一段的核心：抛出、打印方向与栈底那一批位置现在住在
-// 每一条线程自己那一块里，两块之间互不影响。
-//
-// 今天程序只有一条线程，所以这里用同一份驱动代码连叫两次 @state_init 当两条线程各备一份：
-// 两次拿到的地址不一样（堆给的两块）；往手上那一份摆一个数，换回第一份读回来还是第一份自己的，
-// 反过来第二份读到的是开局那一个 0。段 6 真起第二条线程之后，这一条钉的就是第二条线程不该
-// 看见第一条线程那一份。这里直接读写块里的格子，不叫抛出那一路：那一路的测试已经有了。
-//
-// en: TestStateBlockPerThreadIsolation pins the core of this segment: the throw cells, the print
+// TestStateBlockPerThreadIsolation pins the core of this segment: the throw cells, the print
 // direction and the stack floor now live in each thread's own block, and the two blocks do not
 // reach each other. The program has one thread today, so this driver asks @state_init twice, the
 // way two threads would each prepare theirs: the two addresses differ; a number written into the
@@ -515,19 +495,19 @@ func TestAllocAboveHeaderSizeReportsOutOfMemory(t *testing.T) {
 // through a throw - the tests for that path already exist.
 func TestStateBlockPerThreadIsolation(t *testing.T) {
 	d := newDrv(t)
-	d.save(0) // newDrv 开头那一次 @state_init 的返回值：第一块的起点
+	d.save(0) // return value of the @state_init call at the start of newDrv: the start of the first block
 	d.a.MovImm(x64.RCX, 7)
-	d.a.MovStore(x64.R12, runtime.StThrowCode, x64.RCX) // 往第一块里摆一个码
+	d.a.MovStore(x64.R12, runtime.StThrowCode, x64.RCX) // place a marker in the first block
 	d.call("@state_init")
 	d.save(1)
-	d.sameAndPrint(0) // 1 = 两次拿到的是同一块，那就不叫每一条线程一份
+	d.sameAndPrint(0) // 1 = both calls got the same block, which would mean it is not one copy per thread
 	d.a.MovLoad(x64.RCX, x64.R12, runtime.StThrowCode)
-	d.call("@put_int") // 第二块是干净的：0
+	d.call("@put_int") // the second block is clean: 0
 	d.nl()
 	d.addrOf(0)
-	d.a.Mov(x64.R12, x64.RAX) // 把 R12 换回第一块
+	d.a.Mov(x64.R12, x64.RAX) // switch R12 back to the first block
 	d.a.MovLoad(x64.RCX, x64.R12, runtime.StThrowCode)
-	d.call("@put_int") // 第一块里那一个 7 还在
+	d.call("@put_int") // the 7 in the first block is still there
 	d.nl()
 	got, code := run(t, d.finish(t, 0))
 	if got != "0\n0\n7\n" || code != 0 {
@@ -535,11 +515,7 @@ func TestStateBlockPerThreadIsolation(t *testing.T) {
 	}
 }
 
-// TestStateBlockLayout 钉那张清单与 st* 那一组号一格格对上，块的大小进到 8 的倍数。
-// 清单是运行期与发射那一步共同的依据：号错了，抛出那一路读写的是别人的格子，
-// 而错的方式取决于排在前面的格子多大，编译与跑都不响。
-//
-// en: TestStateBlockLayout pins the list against the st* numbers, cell by cell, and the block's
+// TestStateBlockLayout pins the list against the st* numbers, cell by cell, and the block's
 // size to a multiple of 8. The list is what both the runtime and the emit step read, so a wrong
 // number makes the throw path touch someone else's cell - and how it goes wrong depends on the
 // sizes ahead of it, which neither compiling nor running would notice.
@@ -575,44 +551,44 @@ func TestStateBlockLayout(t *testing.T) {
 	}
 }
 
-// TestFreeReusesBlock 验证"释放复用"那三条硬性要求：释放回去的块必须能被下一次同档分配
-// 原样取回、取回时数据区是清零的（只涨不释放时这份干净是免费的，有了复用就必须自己抹）、
-// 释放第二次是空操作而不是把链表弄断。
+// TestFreeReusesBlock verifies the three hard requirements of "reuse after free": a returned block must be taken back unchanged by the next allocation in the same bin,
+// it must come back with its data area zeroed (that cleanliness is free in a bump-only heap, but with reuse we must wipe it ourselves),
+// and freeing it a second time is a no-op rather than a broken list.
 //
-// 最后一条是静态形状的：块头尺寸写成 0 的那一块，释放它必须什么都不做。静态文本池里每条
-// 字面量前面挂的正是这种全 0 的占位头——少这一道，将来析构一个指向字面量的名字就会去拆堆的记录表。
+// The last one is a static-shape rule: freeing a block whose header size is written as 0 must do nothing. Every literal in the static text pool
+// has exactly such an all-zero placeholder header in front of it - without this guard, destroying a name pointing at a literal would go and unpick the heap's record table.
 func TestFreeReusesBlock(t *testing.T) {
 	d := newDrv(t)
 	d.alloc(24, 7)
 	d.save(0)
 	d.store(0, 0, 111)
 	d.loadAndPrint(0, 0)    // 111
-	d.headerAndPrint(0, -4) // 24：块头记录的是数据尺寸
+	d.headerAndPrint(0, -4) // 24: the header records the data size
 	d.free(0)
 
 	d.alloc(24, 9)
 	d.save(1)
-	d.sameAndPrint(0)       // 1：同一块被下一次分配原样取回
-	d.loadAndPrint(1, 0)    // 0：返回之前已清零
-	d.headerAndPrint(1, -8) // 9：类型字跟着这一次走
-	d.headerAndPrint(1, -4) // 24：尺寸槽不动
+	d.sameAndPrint(0)       // 1: the same block was taken back by the next allocation
+	d.loadAndPrint(1, 0)    // 0: zeroed before return
+	d.headerAndPrint(1, -8) // 9: the runtime type tag follows this allocation
+	d.headerAndPrint(1, -4) // 24: the size slot unchanged
 
-	// 释放三次也只挂一份：块头里的记号能识别"已在链上"
+	// Three frees still leave one entry: the mark in the header recognises "already on the list"
 	d.free(1)
 	d.free(1)
 	d.free(1)
 	d.alloc(24, 1)
 	d.save(2)
-	d.sameAndPrint(1) // 1：取回的仍是同一块
+	d.sameAndPrint(1) // 1: the block taken back is still the same
 	d.alloc(24, 2)
 	d.save(3)
-	d.sameAndPrint(2) // 0：链空了，这一笔是新切的一块
+	d.sameAndPrint(2) // 0: the list is empty, this allocation carved a fresh block
 
-	d.store(2, -4, 0) // 尺寸槽写 0：视其为不在堆上
+	d.store(2, -4, 0) // write 0 into the size slot: treat it as not on the heap
 	d.free(2)
 	d.alloc(24, 3)
 	d.save(4)
-	d.sameAndPrint(2) // 0：没进链，所以取回的是别处的一块
+	d.sameAndPrint(2) // 0: it did not enter the list, so a different block was taken back
 
 	got, code := run(t, d.finish(t, 0))
 	want := "111\n24\n1\n0\n9\n24\n1\n0\n0\n"
@@ -621,21 +597,21 @@ func TestFreeReusesBlock(t *testing.T) {
 	}
 }
 
-// TestFreeListGrow 验证容器扩缩那一步确实把旧数据块归还了：撑破容量搬运完成后，
-// 旧块的地址必须原样出现在下一次同档的分配里。
+// TestFreeListGrow verifies that container growth really returns the old data block: after the capacity is exceeded and the data moved,
+// the old block's address must appear unchanged in the next allocation of the same bin.
 //
-// 选 minCap 那一档翻一次是最小的触发路径；五格数据必须都还在——归还旧块与搬运数据是同一段
-// 代码的两端，一端出错另一端就暴露出来。
+// Doubling once from the minCap bin is the smallest trigger; all five slots of data must still be there - returning the old block and moving the data are the two ends
+// of the same piece of code, so an error at one end shows up at the other.
 func TestFreeListGrow(t *testing.T) {
 	d := newDrv(t)
 	d.listNew(0, 7)
-	d.save(0) // 容器对象
+	d.save(0) // container object
 	d.addrOf(0)
 	d.a.MovLoad(x64.RAX, x64.RAX, runtime.CellData)
-	d.save(1) // 老的那一段数据块
+	d.save(1) // the old data block
 
 	for _, v := range []int64{11, 22, 33, 44, 55} {
-		d.listAdd(0, v) // 第五个撑破 minCap=4，翻倍搬一次
+		d.listAdd(0, v) // the fifth item breaks minCap=4, doubling and moving once
 	}
 	d.listLen(0)
 	for i := int64(0); i < 5; i++ {
@@ -643,9 +619,9 @@ func TestFreeListGrow(t *testing.T) {
 		d.cellPrint(2)
 	}
 
-	d.alloc(4*8, 0) // 与老块同档的一笔
+	d.alloc(4*8, 0) // an allocation in the same bin as the old block
 	d.save(3)
-	d.sameAndPrint(1) // 1：老数据块回到链上了
+	d.sameAndPrint(1) // 1: the old data block is back on the list
 
 	got, code := run(t, d.finish(t, 0))
 	want := "5\n11\n22\n33\n44\n55\n1\n"
@@ -654,9 +630,9 @@ func TestFreeListGrow(t *testing.T) {
 	}
 }
 
-// TestList 走一遍 list 的四个例程：创建空容器、添加、按下标读写、
-// 超过容量之后前面几样必须还在（翻倍搬运最容易丢东西）、删除中间一个把后面整体前移。
-// 元素一律用整数：这四个例程只搬运 8 字节，不识别里面装的是什么。
+// TestList walks through the four list routines: create an empty container, add, read and write by index,
+// keep the earlier items after capacity is exceeded (the doubling move is where things are most easily lost), and remove a middle item so everything after it shifts down.
+// All elements are integers: these four routines only move 8 bytes and do not inspect what is inside.
 func TestList(t *testing.T) {
 	d := newDrv(t)
 	d.listNew(0, 7)
@@ -670,7 +646,7 @@ func TestList(t *testing.T) {
 	d.cellSet(1, 99)
 	d.listAt(0, 1, 1)
 	d.cellPrint(1)
-	for _, v := range []int64{44, 55, 66, 77} { // 第 5 次添要把容量从 4 翻到 8
+	for _, v := range []int64{44, 55, 66, 77} { // the fifth add doubles capacity from 4 to 8
 		d.listAdd(0, v)
 	}
 	d.listLen(0)
@@ -678,7 +654,7 @@ func TestList(t *testing.T) {
 	d.cellPrint(1)
 	d.listAt(0, 6, 1)
 	d.cellPrint(1)
-	d.listRemove(0, 99, 0) // 装的是数值：比较那 64 位
+	d.listRemove(0, 99, 0) // holding a number: compare those 64 bits
 	d.listLen(0)
 	d.listAt(0, 1, 1)
 	d.cellPrint(1)
@@ -692,7 +668,7 @@ func TestList(t *testing.T) {
 	}
 }
 
-// TestListIndexThrows 验证 10031 号：超出长度与负下标都算越界，都是当场抛出。
+// TestListIndexThrows verifies code 10031: both an index past the length and a negative index are out of bounds and throw on the spot.
 func TestListIndexThrows(t *testing.T) {
 	for _, idx := range []int64{3, 99, -1} {
 		d := newDrv(t)
@@ -703,13 +679,13 @@ func TestListIndexThrows(t *testing.T) {
 		}
 		d.listAt(0, idx, 1)
 		got, code := run(t, d.finish(t, 0))
-		if got != "出错了（10031）：下标越界\n" || code != 1 {
+		if got != "error (10031): index out of bounds\n" || code != 1 {
 			t.Fatalf("下标 %d：out=%q code=%d", idx, got, code)
 		}
 	}
 }
 
-// ---- dict／hashset 的小包装：表句柄存放在第 n 个局部槽里 ----
+// ---- small wrappers for dict/hashset: the table handle is kept in the n-th local slot ----
 
 func (d *drv) mapNew(n, tag, mode int64) {
 	d.a.MovImm(x64.RCX, n)
@@ -718,7 +694,7 @@ func (d *drv) mapNew(n, tag, mode int64) {
 	d.call("@map_new")
 }
 
-// mapKey 把键放进 rdx：off 不是 -1 时键是一段文本对象的地址偏移，否则就是数值本身。
+// mapKey puts the key into rdx: when off is not -1 the key is the address offset of a text object, otherwise it is the number itself.
 func (d *drv) mapKey(key int64, off int) {
 	if off >= 0 {
 		d.lea(off, x64.RDX)
@@ -734,7 +710,7 @@ func (d *drv) mapPut(hn int, key int64, off int, val int64) {
 	d.call("@map_put")
 }
 
-// mapVal 查询一个键并把它的值输出：@map_at 返回的是值所在位置的地址。
+// mapVal looks up a key and prints its value: @map_at returns the address of the slot holding the value.
 func (d *drv) mapVal(hn int, key int64, off int) {
 	d.a.MovLoad(x64.RCX, x64.RBP, int32(-8*(hn+1)))
 	d.mapKey(key, off)
@@ -758,7 +734,7 @@ func (d *drv) mapRemove(hn int, key int64, off int) {
 	d.call("@map_remove")
 }
 
-// mapRemoved 删除一个键并把返回的值输出：返回被删那一条的值，没删成时是 0。
+// mapRemoved deletes a key and prints the returned value: the value of the removed entry, or 0 when nothing was removed.
 func (d *drv) mapRemoved(hn int, key int64, off int) {
 	d.mapRemove(hn, key, off)
 	d.a.Mov(x64.RCX, x64.RAX)
@@ -773,14 +749,14 @@ func (d *drv) mapLen(hn int) {
 	d.nl()
 }
 
-// TestDictIntKeys 走一遍整数键：添加、查询、修改、删除、判断存在，外加一个查不到的键。
+// TestDictIntKeys walks through integer keys: add, query, update, delete, existence check, plus one key that is not found.
 
-// TestFreeListKeepsUndersized 验证的规矩：档按 2 的幂上界划分，同档里的块可能比这一笔小。
-// 数据 1120 与 1920 同在上界 2048 那一档：@alloc 若只看档、不看块自己块头里记的尺寸，
-// 就会把小的那一块交给要大的一笔的人——尾巴写进隔壁块，再散列搬桶时读到一个
-// state=1、键是 106 的位置，@hash 把 106 当指针解，整条程序段错误。
-// **本测试的数值取在高段**：低段按 8 字节精确分档，每一档只剩一种尺寸，
-// "同档里出现更小的块"只在高段发生，所以必须用高段的尺寸才覆盖得到这条路径。
+// The rule TestFreeListKeepsUndersized verifies: bins are bounded by powers of two, and a block in a bin may be smaller than this request.
+// Data sizes 1120 and 1920 are both in the bin bounded by 2048: if @alloc looked only at the bin and not at the size recorded in the block's own header,
+// it would hand the smaller block to someone asking for more - the tail would be written into the neighbouring block, and later, while rehashing buckets, one would read a
+// position with state=1 and key 106; @hash would dereference 106 as a pointer and the whole program would fault.
+// **The values in this test are in the high range**: the low range is binned exactly by 8 bytes, leaving only one size per bin,
+// so "a smaller block in the same bin" only happens in the high range, and only high-range sizes can cover this path.
 func TestFreeListKeepsUndersized(t *testing.T) {
 	d := newDrv(t)
 	d.alloc(1120, 7)
@@ -790,11 +766,11 @@ func TestFreeListKeepsUndersized(t *testing.T) {
 	d.alloc(1920, 9)
 	d.save(1)
 	d.addrOf(1)
-	d.sameAndPrint(0)       // 0：小的那一块不顶替大的这一笔
-	d.headerAndPrint(1, -4) // 1920：返回的这一块自身够这一笔
-	d.headerAndPrint(1, -8) // 9：类型字跟着这一次走
+	d.sameAndPrint(0)       // 0: the smaller block does not stand in for the larger request
+	d.headerAndPrint(1, -4) // 1920: the returned block itself is big enough for this request
+	d.headerAndPrint(1, -8) // 9: the runtime type tag follows this allocation
 
-	// 那一块小的仍完整挂在链上：再要一笔一样大的，原样取回
+	// the smaller block is still fully on the list: ask for the same size again and get it back unchanged
 	d.alloc(1120, 5)
 	d.save(2)
 	d.addrOf(2)
@@ -807,32 +783,32 @@ func TestFreeListKeepsUndersized(t *testing.T) {
 	}
 }
 
-// TestFreeListSplitsBigBlock 验证大块切分规则：**从链上摘下来的块比这一笔大，就切两半**——
-// 用掉那一半的尺寸改写成本来要的那一笔，剩下那一节挂进它自己那一档。
-// 治的是"整块交出、尺寸不动"那一族问题：同一档里一大一小交替要块时，小的一笔占用掉大的那一块，
-// 下一笔要大的那一块时链上只剩小的 ⇒ 挂回去、走 bump ⇒ **每多一圈多要一整块**。
+// TestFreeListSplitsBigBlock verifies the large-block split rule: **if the block taken off the list is larger than the request, split it in two** -
+// rewrite the used half's size to the requested size and link the remainder into its own bin.
+// It cures the family of bugs where the whole block was handed out with its size unchanged: when a bin is asked alternately for a large and a small block, the small request takes the large block,
+// and the next large request finds only a small one on the list => link it back, bump => **one extra whole block per round**.
 //
-// 数值：数据 1920（总 1928）与数据 1120（总 1128）同在上界 2048 那一档 ⇒ 余量 800，
-// 切出来那一节总 800（新头 8 ＋ 数据 792），落在上界 1024 那一档；两块起点差 1128。
-// **本测试的数值取在高段**：低段按 8 字节精确分档之后每一档只剩一种尺寸，
-// "比这一笔大"在低段不会发生 ⇒ 切块与"切不动"两种情形都只能在用高段尺寸时覆盖到。
+// Numbers: data 1920 (total 1928) and data 1120 (total 1128) are in the same bin bounded by 2048 => remainder 800,
+// the split-off piece is 800 total (new header 8 + data 792), which lands in the bin bounded by 1024; the two block starts differ by 1128.
+// **The values in this test are in the high range**: after the low range is binned exactly by 8 bytes each bin has only one size,
+// so "larger than the request" cannot happen there => both the split case and the "cannot split" case can only be covered with high-range sizes.
 func TestFreeListSplitsBigBlock(t *testing.T) {
 	d := newDrv(t)
 	d.alloc(1920, 7)
 	d.save(0)
-	d.free(0) // 总 1928 那一块进链（上界 2048 那一档）
+	d.free(0) // the block of total 1928 enters the list (bin bounded by 2048)
 
-	d.alloc(1120, 9) // 同一档里小一点的分配：切一刀
+	d.alloc(1120, 9) // a smaller allocation in the same bin: one split
 	d.save(1)
 	d.addrOf(1)
-	d.sameAndPrint(0)       // 1：返回的仍是原块的起点（切走的是尾部那一节）
-	d.headerAndPrint(1, -4) // 1120：用掉那一半的尺寸跟着这一笔改小
-	d.headerAndPrint(1, -8) // 9：类型字跟着这一次走
+	d.sameAndPrint(0)       // 1: what comes back is still the original block start (the tail piece was cut off)
+	d.headerAndPrint(1, -4) // 1120: the used half's size is rewritten to match this request
+	d.headerAndPrint(1, -8) // 9: the runtime type tag follows this allocation
 
-	d.alloc(792, 5) // 剩下那一节（总 800）正好够这一笔
+	d.alloc(792, 5) // the remaining piece (800 total) is exactly enough for this request
 	d.save(2)
-	d.headerAndPrint(2, -4) // 792：它的尺寸是切出来时写入的那一个
-	// 两块之间的距离＝用掉那一半的总尺寸（数据 1120 ＋ 头 8）＝1128（地址每次都变，比较差值）
+	d.headerAndPrint(2, -4) // 792: its size is the one written when it was cut
+	// the distance between the two blocks = total size of the used half (data 1120 + header 8) = 1128 (addresses change each run, compare the difference)
 	d.a.MovLoad(x64.RAX, x64.RBP, -24)
 	d.a.MovLoad(x64.RCX, x64.RBP, -8)
 	d.a.Sub(x64.RAX, x64.RCX)
@@ -841,24 +817,24 @@ func TestFreeListSplitsBigBlock(t *testing.T) {
 	d.call("@put_int")
 	d.nl()
 
-	// 切出来的那一节不许被重复释放弄断链：释放两次（第二次认得类型字里的记号，即空操作），
-	// 再要一笔一样大的，拿回来的还是它。
+	// the split-off piece must not have its list broken by a double free: free it twice (the second recognises the mark in the runtime type tag, i.e. a no-op),
+	// then ask for the same size again and get that same piece back.
 	d.free(2)
 	d.free(2)
 	d.alloc(792, 6)
 	d.save(3)
 	d.addrOf(3)
-	d.sameAndPrint(2) // 1：链没断
+	d.sameAndPrint(2) // 1: the list is not broken
 
-	// "切不动"的那一档照旧整块给出、尺寸槽不动：余量 1920−1912＝8，装不下一颗头加 8 字节。
+	// The "cannot split" bin still hands out the whole block with the size slot unchanged: remainder 1920-1912 = 8, too small for a header plus 8 bytes.
 	d.alloc(1920, 3)
 	d.save(4)
 	d.free(4)
-	d.alloc(1912, 4) // 余量 8 < 16 ⇒ 不切
+	d.alloc(1912, 4) // remainder 8 < 16 => no split
 	d.save(5)
 	d.addrOf(5)
-	d.sameAndPrint(4)       // 1：整块交出
-	d.headerAndPrint(5, -4) // 1920：没切就不改尺寸
+	d.sameAndPrint(4)       // 1: the whole block handed out
+	d.headerAndPrint(5, -4) // 1920: no split, so the size is unchanged
 
 	got, code := run(t, d.finish(t, 0))
 	want := "1\n1120\n9\n792\n0\n1\n1\n1920\n"
@@ -867,11 +843,11 @@ func TestFreeListSplitsBigBlock(t *testing.T) {
 	}
 }
 
-// TestFreeListExactBins 验证低段分档规则换来的**不变量**：低段一档一种尺寸，
-// 于是只差 8 字节的两大一小不再互相占用——大块切分规则对这一对切不动（余量装不下一颗头），
-// 只有把档拆到 8 字节粒度才能解决（实测到的 32／64 字节／圈额外开销正是从这一对来的）。
+// TestFreeListExactBins pins the invariant bought by the low-range binning rule: one size per bin in the low range,
+// so a large and a small block differing by only 8 bytes no longer take each other's place - the large-block split rule cannot split this pair (the remainder cannot hold a header),
+// only bins at 8-byte granularity solve it (the measured extra 32/64 bytes per round came from exactly this pair).
 //
-// 数据 16（总 24）与数据 24（总 32）：在旧的 2 的幂分档下同在上界 32 那一档，小的一笔会占用大的那块。
+// Data 16 (total 24) and data 24 (total 32): under the old power-of-two bins they were both in the bin bounded by 32, so the smaller request would take the larger block.
 func TestFreeListExactBins(t *testing.T) {
 	d := newDrv(t)
 	d.alloc(16, 7)
@@ -879,18 +855,18 @@ func TestFreeListExactBins(t *testing.T) {
 	d.alloc(24, 8)
 	d.save(1)
 	d.addrOf(1)
-	d.sameAndPrint(0) // 0：各拿各的块
+	d.sameAndPrint(0) // 0: each gets its own block
 	d.free(0)
 	d.free(1)
 
-	// 各还各的档：先要大的那一笔，拿回的是大的那块，块头尺寸没有任何改动
+	// Each is returned to its own bin: ask for the larger one first, and the block that comes back is the larger one, with its header size untouched
 	d.alloc(24, 9)
 	d.save(2)
 	d.addrOf(2)
 	d.sameAndPrint(1)       // 1
 	d.headerAndPrint(2, -4) // 24
 
-	// 小的那块没被顶掉：它还在链上等同样大小的那一笔
+	// the smaller block was not taken over: it is still on the list waiting for a request of its own size
 	d.alloc(16, 5)
 	d.save(3)
 	d.addrOf(3)
@@ -911,15 +887,15 @@ func TestDictIntKeys(t *testing.T) {
 	d.mapPut(0, 6, -1, 88)
 	d.mapLen(0)
 	d.mapVal(0, 5, -1)
-	d.mapPut(0, 5, -1, 99) // 同一个键再添一次是改值，不能多出一条
+	d.mapPut(0, 5, -1, 99) // adding the same key again updates the value, it must not create a second entry
 	d.mapLen(0)
 	d.mapVal(0, 5, -1)
 	d.mapContains(0, 6, -1)
 	d.mapContains(0, 7, -1)
-	d.mapRemoved(0, 5, -1) // 删成的那一条把值带回来：99
+	d.mapRemoved(0, 5, -1) // the deleted entry brings its value back: 99
 	d.mapContains(0, 5, -1)
 	d.mapLen(0)
-	d.mapRemoved(0, 5, -1) // 同一个键再删一次：没删成就返回 0，值那个位置也早在上一条抹空了
+	d.mapRemoved(0, 5, -1) // deleting the same key again: nothing deleted returns 0, and the value slot was already cleared by the previous delete
 	got, code := run(t, d.finish(t, 0))
 	want := "2\n77\n2\n99\ntrue\nfalse\n99\nfalse\n1\n0\n"
 	if got != want {
@@ -927,14 +903,14 @@ func TestDictIntKeys(t *testing.T) {
 	}
 }
 
-// TestDictTextKeys 走文本键：两块*不同对象、同样内容*的文本必须算同一个键（判等比较内容）。
-// 只比较句柄的话这一条发现不了——那正是把内容比较错当成身份比较的情形。
+// TestDictTextKeys walks through text keys: two texts that are *different objects with the same content* must key the same (equality compares content).
+// Comparing handles only would not catch this - it is precisely the case where content comparison is wrongly treated as identity comparison.
 func TestDictTextKeys(t *testing.T) {
 	one := 0
 	two := 0
 	d := newDrv(t)
 	one = d.addString("书包")
-	two = d.addString("书包") // 同样内容，另一块对象
+	two = d.addString("书包") // same content, a different object
 	other := d.addString("雨伞")
 	if one == two {
 		t.Fatalf("测试自己没构造出两块对象：%d", one)
@@ -942,9 +918,9 @@ func TestDictTextKeys(t *testing.T) {
 	d.mapNew(0, 8, 1)
 	d.save(0)
 	d.mapPut(0, 0, one, 11)
-	d.mapVal(0, 0, two) // 拿另一块查：必须命中
+	d.mapVal(0, 0, two) // look up with the other one: must hit
 	d.mapContains(0, 0, other)
-	d.mapPut(0, 0, two, 22) // 同一个键再写一次：改值，不多出一条
+	d.mapPut(0, 0, two, 22) // write the same key once more: update the value, no extra entry
 	d.mapLen(0)
 	d.mapVal(0, 0, one)
 	got, _ := run(t, d.finish(t, 0))
@@ -954,7 +930,7 @@ func TestDictTextKeys(t *testing.T) {
 	}
 }
 
-// TestDictMissingKey 查询一个不存在的键要抛出 10032 号（语言规定：读要抛，写才是新增一条）。
+// TestDictMissingKey verifies that looking up a missing key throws code 10032 (the language says a read throws; a write is what creates an entry).
 func TestDictMissingKey(t *testing.T) {
 	d := newDrv(t)
 	d.mapNew(0, 8, 0)
@@ -962,13 +938,13 @@ func TestDictMissingKey(t *testing.T) {
 	d.mapPut(0, 1, -1, 5)
 	d.mapVal(0, 2, -1)
 	got, code := run(t, d.finish(t, 0))
-	if got != "出错了（10032）：没有这个键\n" || code != 1 {
+	if got != "error (10032): key not found\n" || code != 1 {
 		t.Fatalf("得到 %q 码 %d", got, code)
 	}
 }
 
-// TestDictGrow 添加超过四分之三容量要翻倍再散列：搬完之后一个不能少、一个不能多。
-// 表起步 8 格，添加到第 7 个就触发一次搬家。
+// TestDictGrow verifies that adding past three quarters of capacity doubles and rehashes: after the move nothing is missing and nothing is duplicated.
+// The table starts with 8 slots; adding the seventh triggers one move.
 func TestDictGrow(t *testing.T) {
 	d := newDrv(t)
 	d.mapNew(0, 8, 0)
@@ -989,29 +965,29 @@ func TestDictGrow(t *testing.T) {
 	}
 }
 
-// TestDictTombstonesCompact 验证删得多、留得少的表会把墓碑算进扩容判据：
-// 先塞到翻倍，再删到只剩一个，插入一个新键时那一次重摆会把墓碑清掉、表不再虚胖。
+// TestDictTombstonesCompact verifies that a table with many deletes and few survivors counts tombstones toward the growth test:
+// fill until it doubles, then delete down to one entry; inserting a new key then triggers a re-laying that clears tombstones so the table is no longer artificially fat.
 func TestDictTombstonesCompact(t *testing.T) {
 	d := newDrv(t)
 	d.mapNew(0, 8, 0)
 	d.save(0)
-	// 塞 24 个：桶数 8 → 16 → 32。
+	// Insert 24: bucket count 8 -> 16 -> 32.
 	for i := int64(1); i <= 24; i++ {
 		d.mapPut(0, i, -1, i*10)
 	}
 	d.loadAndPrint(0, runtime.CellCap) // 32
-	// 删掉 23 个，留下第 24 个：墓碑 23，活跃 1，合计已过四分之三（24）。
+	// Delete 23, leaving the 24th: 23 tombstones, 1 live, total already past three quarters (24).
 	for i := int64(1); i <= 23; i++ {
 		d.mapRemove(0, i, -1)
 	}
 	d.loadAndPrint(0, runtime.CellTomb) // 23
-	// 再插一个新键：判据 (1+23+1)*4 > 32*3 成立，重摆把墓碑清掉。
+	// Insert one more key: the test (1+23+1)*4 > 32*3 holds, and the re-laying clears the tombstones.
 	d.mapPut(0, 100, -1, 1000)
-	d.loadAndPrint(0, runtime.CellCap)  // 4：活跃只剩 2，重摆按活跃数把表缩回去
+	d.loadAndPrint(0, runtime.CellCap)  // 4: only 2 live left, the re-laying shrinks the table back to the live count
 	d.loadAndPrint(0, runtime.CellTomb) // 0
 	d.mapLen(0)                         // 2
-	d.mapVal(0, 24, -1)                 // 240：老键还在
-	d.mapVal(0, 100, -1)                // 1000：新键也在
+	d.mapVal(0, 24, -1)                 // 240: the old key is still there
+	d.mapVal(0, 100, -1)                // 1000: the new key is there too
 	want := "32\n23\n4\n0\n2\n240\n1000\n"
 	got, code := run(t, d.finish(t, 0))
 	if got != want || code != 0 {
@@ -1019,23 +995,23 @@ func TestDictTombstonesCompact(t *testing.T) {
 	}
 }
 
-// TestImportTableIsGroupedByModule 验证那张表的三条形状规矩：每个条目都要记录它属于哪个模块、
-// 同一个模块的名字要连续排列、一个条目也不许多登记。中间夹进别的模块的名字会切出两个指向同一个
-// 模块的描述符，加载器只认第一个，第二段的函数一个也进不了产物。
+// TestImportTableIsGroupedByModule verifies three shape rules of that table: every entry records which module it belongs to,
+// names of the same module must be contiguous, and no entry may be registered more than once. If a name from another module is interleaved, the table is cut into two descriptors for the same
+// module; the loader only recognises the first, so none of the functions in the second segment enter the build.
 //
-// 数量门槛是有意的检查项：多一个名字就是产物多一处要解析的东西；
-// 数量变化后要重新测四条负载的性能与六份示例程序的堆读数。
+// The count threshold is a deliberate check: one extra name is one more thing for the build to resolve;
+// when the count changes, rerun the performance of the four workloads and the heap readings of the six sample programs.
 func TestImportTableIsGroupedByModule(t *testing.T) {
 	const (
 		kernel32 = "kernel32.dll"
 		winsock  = "ws2_32.dll"
 		winhttp  = "winhttp.dll"
-		// 44 个 kernel32 的名字：文件、目录、环境、时间那一摊 31 个，加 `process` 那四个，
-		// 加每一条线程那一份状态块要的两个（要一个槽号、把块登记进那个槽），
-		// 再加堆锁与打印锁那两条（拿与放）、"只结束这一条线程"那一条，
-		// 再加起线程那两条（CreateThread 与归还那块状态块要用的 VirtualFree）与枚举环境那两条；
-		// 加 winsock 那 19 个：开机与收尾两个，加 `net` 那一组十七条（含 InetPtonW 与 getpeername）；
-		// 再加 winhttp 那 11 个（`http` 那一组：九条走一次请求，加追加请求头与设开关各一条）。
+		// 44 kernel32 names: 31 for files, directories, environment and time, plus the four for process,
+		// plus the two needed by each thread's state block (request a slot number, register the block in that slot),
+		// plus the two for the heap and print locks (acquire and release), the one for "end only this thread",
+		// plus the two for starting a thread (CreateThread and the VirtualFree used to return that state block) and the two for enumerating the environment;
+		// plus the 19 for winsock: startup and cleanup, plus the seventeen entries of the net group (including InetPtonW and getpeername);
+		// plus the 11 for winhttp (the http group: nine for one-shot requests, plus one for appending a request header and one for setting a switch).
 		namesBefore   = 75
 		kernel32Names = 45
 		winsockNames  = 19
@@ -1047,7 +1023,7 @@ func TestImportTableIsGroupedByModule(t *testing.T) {
 			len(imps), namesBefore)
 	}
 	seen := map[runtime.Import]bool{}
-	// runs 记录每个模块被排成了几段：多于一段就是中间夹进了别的模块的名字
+	// runs records how many segments each module was arranged into: more than one means a name from another module was interleaved
 	runs := map[string]int{}
 	for i, imp := range imps {
 		if imp.DLL == "" {
@@ -1069,8 +1045,8 @@ func TestImportTableIsGroupedByModule(t *testing.T) {
 			t.Fatalf("%s 的名字分成 %d 段排了：同一个 DLL 的要连着排", dll, n)
 		}
 	}
-	// 段与段的顺序也要固定：kernel32 那 31 格的格号是形状表与 `nf ir` 里输出的数，
-	// 新的一段只能排在后面，不能插在中间把它们往后挪。
+	// The order of the segments is also fixed: the slot numbers of the 31 kernel32 slots are the numbers printed in the runtime type descriptor table and in `nf ir`;
+	// a new segment may only be appended at the end, not inserted in the middle to shift them along.
 	if imps[0].DLL != kernel32 || imps[kernel32Names].DLL != winsock {
 		t.Fatalf("两段的位置变了：第 1 格是 %s，第 %d 格是 %s",
 			imps[0].DLL, kernel32Names+1, imps[kernel32Names].DLL)
@@ -1078,7 +1054,7 @@ func TestImportTableIsGroupedByModule(t *testing.T) {
 	if got := countOf(imps, winsock); got != winsockNames {
 		t.Fatalf("winsock 那一段是 %d 个名字，要的是 %d 个（开机与收尾两个 ＋ `net` 那一组十七条）", got, winsockNames)
 	}
-	// 第三段排在最后：前两段的格号是形状表与 `nf ir` 里打印出来的数，不能被插进来的名字挪走。
+	// The third segment goes last: the slot numbers of the first two are the ones printed in the runtime type descriptor table and `nf ir`, and must not be moved by an inserted name.
 	if imps[kernel32Names+winsockNames].DLL != winhttp {
 		t.Fatalf("winhttp 那一段没排在最后：第 %d 格是 %s",
 			kernel32Names+winsockNames+1, imps[kernel32Names+winsockNames].DLL)
@@ -1088,13 +1064,13 @@ func TestImportTableIsGroupedByModule(t *testing.T) {
 	}
 }
 
-// TestAllocFreeKeepLockRegisters 钉拿锁与放锁那一步不洗寄存器。
+// TestAllocFreeKeepLockRegisters pins that the lock/unlock steps do not clobber registers.
 //
-// 堆锁与打印锁那两条是系统调用，按调用约定要擦掉 caller-saved 那一组（rax／rcx／rdx 与 r8～r11）。
-// 运行期自己那一层把 rdx／r10／r11 当合法的过路值用：@alloc 与 @free 从头到尾不碰这三个，
-// 所以叫它们的那一条例程可以把一个地址留在 r10 里穿过这一次调用。早前没有护住的时候，
-// 归还两块文本之后 r10 里那一个句柄没了，进程被操作系统终止。
-// 做法是这三格在拿锁与放锁前后寄到 r13／r14／r15（被调方保存的那一组），叫完系统那一条再原样读回。
+// The heap lock and the print lock are system calls; by the calling convention they wipe the caller-saved group (rax/rcx/rdx and r8-r11).
+// The runtime's own layer uses rdx/r10/r11 as valid values in flight: @alloc and @free never touch these three from start to finish,
+// so the calling routine may keep an address in r10 across the call. Before this was protected,
+// after returning two texts the handle in r10 was gone and the OS terminated the process.
+// The fix is to park those three slots in r13/r14/r15 (the callee-saved group) around lock and unlock, and read them back unchanged after the system call.
 func TestAllocFreeKeepLockRegisters(t *testing.T) {
 	d := newDrv(t)
 	d.alloc(24, 7)
@@ -1102,8 +1078,8 @@ func TestAllocFreeKeepLockRegisters(t *testing.T) {
 	d.alloc(24, 7)
 	d.save(1)
 
-	// @free 那一路：三个哨兵摆进去，归还一块，再把三个值挪进驱动帧的局部槽。
-	// 必须先原样搬走再打印：打印那一条自己就用 r10／r11 做搬运，边打印边读会被它自己擦掉。
+	// The @free path: put three sentinels in, return one block, then move the three values into local slots of the driver frame.
+	// They must be moved out unchanged before printing: the print routine itself uses r10/r11 for its moves, so reading while printing would be wiped by itself.
 	d.a.MovImm(x64.RDX, 1000001)
 	d.a.MovImm(x64.R10, 2000002)
 	d.a.MovImm(x64.R11, 3000003)
@@ -1124,8 +1100,8 @@ func TestAllocFreeKeepLockRegisters(t *testing.T) {
 	printSlot(4)
 	printSlot(5)
 
-	// @alloc 那一路：只用 r10／r11 做哨兵。rdx 在那一条里是类型字的入参，按调用约定本来就是
-	// 叫完作废的，钉它等于把 @alloc 的内部写法冻住。
+	// The @alloc path: only r10/r11 are used as sentinels. rdx is an input for the runtime type tag in that routine and by convention is
+	// dead after the call, so pinning it would freeze @alloc's internal spelling.
 	d.a.MovImm(x64.R10, 4000004)
 	d.a.MovImm(x64.R11, 5000005)
 	d.a.MovImm(x64.RCX, 24)
@@ -1144,13 +1120,13 @@ func TestAllocFreeKeepLockRegisters(t *testing.T) {
 	}
 }
 
-// TestWriteKeepsLineUntilNewline 钉攒行那一条：不到换行不写出去，长度一直往上加；
-// 到了换行整行一次交出去，长度抹回 0。屏幕上出来的字与不攒行时一模一样。
+// TestWriteKeepsLineUntilNewline pins the line-buffering path: nothing is written before a newline, and the length keeps growing;
+// at a newline the whole line goes out at once and the length is reset to 0. The characters on screen are exactly the same as without buffering.
 func TestWriteKeepsLineUntilNewline(t *testing.T) {
 	d := newDrv(t)
-	d.putStr("ab") // 这一段还留在缓冲里，屏幕上暂时没有
+	d.putStr("ab") // this segment is still in the buffer, nothing on screen yet
 	d.printOutLen()
-	d.nl() // 一行到了尽头：整行一次交出去
+	d.nl() // end of line: the whole line goes out at once
 	d.printOutLen()
 	d.nl()
 	got, code := run(t, d.finish(t, 0))
@@ -1159,14 +1135,14 @@ func TestWriteKeepsLineUntilNewline(t *testing.T) {
 	}
 }
 
-// TestWriteOversizePieceBypassesBuffer 钉比整块行缓冲还长的那一笔：它不进缓冲，自己一次写出去。
-// 缓冲里先前攒着的那一截要先交出去，屏幕上先后照旧。
+// TestWriteOversizePieceBypassesBuffer pins the case of a piece longer than the whole line buffer: it does not enter the buffer and is written out in one go.
+// whatever was already accumulated in the buffer is handed over first, so screen order is unchanged.
 func TestWriteOversizePieceBypassesBuffer(t *testing.T) {
 	d := newDrv(t)
-	big := strings.Repeat("x", 70000) // 比 outBufCap（65536）还长
+	big := strings.Repeat("x", 70000) // longer than outBufCap (65536)
 	d.putStr("ab")
 	d.putStr(big)
-	d.printOutLen() // 那一笔没进缓冲：长度还是 0
+	d.printOutLen() // that piece did not enter the buffer: length is still 0
 	d.nl()
 	got, code := run(t, d.finish(t, 0))
 	if want := "ab" + big + "0\n"; got != want || code != 0 {
@@ -1174,15 +1150,15 @@ func TestWriteOversizePieceBypassesBuffer(t *testing.T) {
 	}
 }
 
-// TestWriteFlushesWhenLineDoesNotFit 钉接不上的那一种：一行还没写完但缓冲已经满了，
-// 先把已经攒着的那一截写出去，再接着攒后面。屏幕上出来的字与一次写完完全相同。
+// TestWriteFlushesWhenLineDoesNotFit pins the case where a line is not finished but the buffer is full:
+// write out the accumulated part first, then keep buffering the rest. The characters on screen are exactly the same as if written in one go.
 func TestWriteFlushesWhenLineDoesNotFit(t *testing.T) {
 	d := newDrv(t)
 	xs := strings.Repeat("x", 65000)
 	ys := strings.Repeat("y", 30000)
-	d.putStr(xs) // 装得下：65000 字节留在缓冲里
+	d.putStr(xs) // fits: 65000 bytes stay in the buffer
 	d.printOutLen()
-	d.putStr(ys) // 65000 + 5 + 30000 超过整块缓冲：前面那一截先出去
+	d.putStr(ys) // 65000 + 5 + 30000 exceeds the whole buffer: the earlier part goes out first
 	d.printOutLen()
 	d.nl()
 	got, code := run(t, d.finish(t, 0))
@@ -1191,31 +1167,31 @@ func TestWriteFlushesWhenLineDoesNotFit(t *testing.T) {
 	}
 }
 
-// TestWinsockStartRunsOnce 钉 winsock 那一次初始化的护栏：@winsock_start 叫第二遍不再叫系统那一条。
+// TestWinsockStartRunsOnce pins the guard around winsock initialisation: calling @winsock_start a second time no longer calls the system routine.
 //
-// 只看 wsaOnce 那个标志翻了没有钉不住"跳过"这一件事，所以这里读 WSADATA 的头一个字节：
-// 第一次叫过之后系统在那里写下了请求版本号的低字节 0x02；把它抹成一个哨兵再叫第二遍，
-// 真的又初始化一次就会被写回 0x02。段 5 与段 6 里第二条线程也要进门，这一条钉的就是那时候的形状。
+// Checking only whether wsaOnce flipped cannot pin the "skipped" behaviour, so here we read the first byte of WSADATA:
+// after the first call the system has written the low byte of the requested version there, 0x02; overwrite it with a sentinel and call again,
+// and a real second initialisation would write 0x02 back. Sections 5 and 6 also start a second thread, and this pins the shape at that time.
 func TestWinsockStartRunsOnce(t *testing.T) {
 	d := newDrv(t)
 	d.call("@winsock_start")
 	d.staticAddr(t, "wsadata", x64.RAX)
 	d.a.MovZX8(x64.RCX, x64.RAX, 0)
-	d.call("@put_int") // 2：系统真的初始化过一次
+	d.call("@put_int") // 2: the system really initialised once
 	d.nl()
 
 	d.a.MovImm(x64.RCX, 153)
 	d.staticAddr(t, "wsadata", x64.RAX)
-	d.a.MovStore8(x64.RAX, 0, x64.RCX) // 哨兵抹进去
+	d.a.MovStore8(x64.RAX, 0, x64.RCX) // sentinel written in
 	d.call("@winsock_start")
 	d.staticAddr(t, "wsadata", x64.RAX)
 	d.a.MovZX8(x64.RCX, x64.RAX, 0)
-	d.call("@put_int") // 还是 153：那一条系统调用没有再来第二遍
+	d.call("@put_int") // still 153: that system call did not come a second time
 	d.nl()
 
 	d.staticAddr(t, "wsaOnce", x64.RAX)
 	d.a.MovLoad(x64.RCX, x64.RAX, 0)
-	d.call("@put_int") // 护栏写着 1
+	d.call("@put_int") // the guard reads 1
 	d.nl()
 	got, code := run(t, d.finish(t, 0))
 	if want := "2\n153\n1\n"; got != want || code != 0 {
@@ -1223,39 +1199,39 @@ func TestWinsockStartRunsOnce(t *testing.T) {
 	}
 }
 
-// TestThreadExitLastThreadEndsProcess 钉那一步的"最后一条"分支：还有一条活着时叫 @thread_exit，
-// 数到 0 就把收尾整个交给 @exit，所以退出码就是传进去的那一个，屏幕上没有别的东西。
-// 今天程序只有一条线程，这一条钉的正是那条路现在走的形状。
+// TestThreadExitLastThreadEndsProcess pins the "last thread" branch of that step: call @thread_exit while another is alive,
+// and when the count reaches 0 the whole tail is handed to @exit, so the exit code is the one passed in and nothing else appears on screen.
+// Today the program has only one thread, and this pins the shape that path takes now.
 func TestThreadExitLastThreadEndsProcess(t *testing.T) {
-	d := newDrv(t) // 开局那一次 @state_init 已经把线程条数推成 1
+	d := newDrv(t) // the initial @state_init at startup already pushed the thread count to 1
 	d.a.MovImm(x64.RCX, 3)
-	d.a.MovImm(x64.RDX, 7) // 这一条线程自己的错误号
+	d.a.MovImm(x64.RDX, 7) // this thread's own error code
 	d.call("@thread_exit")
-	d.nl() // 走不到：那一条不返回
+	d.nl() // unreachable: that one does not return
 	got, code := run(t, d.finish(t, 0))
 	if got != "" || code != 3 {
 		t.Fatalf("最后一条线程结束要带走整个进程并留下退出码：\n got %q 码 %d\nwant 空输出 码 3", got, code)
 	}
 }
 
-// TestThreadExitFlushesWhenAnotherRemains 钉那一步的"还有别人"分支：退之前条数是 2，就不是最后一条，
-// 于是交出自己那一截行缓冲之后叫 ExitThread。这里没有真的第二条线程，用同一份驱动代码连叫两次
-// @state_init 当两条线程各备一份（与 TestStateBlockPerThreadIsolation 同一做法）：第二次把条数推成 2，
-// @thread_exit 数到 1 就走"还有别人"那一支。
+// TestThreadExitFlushesWhenAnotherRemains pins the "someone else remains" branch: the count is 2 on exit, so this is not the last thread,
+// and after handing over its own line-buffer segment it calls ExitThread. There is no real second thread here; the same driver code calls
+// @state_init twice to prepare two thread copies (same trick as TestStateBlockPerThreadIsolation): the second pushes the count to 2,
+// and @thread_exit counts down to 1 and takes the "someone else remains" branch.
 //
-// 两个读数钉两件事。屏幕上只有"还在"那两个字、后面没有堆用量那一行：那一截没到换行的字先交了
-// 出去，而收尾（`@heap_report` 与 `ExitProcess`）整个没有走——那一段是留给最后一条线程的。
-// 退出码不钉具体数值：进程由最后一条还在的线程叫 ExitThread 结束时，那一个数是操作系统给的，
-// 这里只钉它不是传进去的 9（那一个数只在"最后一条"那一支生效）。
+// Two readings pin two things. The screen has only the words "still here", with no heap usage line after it: the unterminated segment was handed
+// over first, while the tail (`@heap_report` and `ExitProcess`) was not run at all - that part is reserved for the last thread.
+// The exit code is not pinned to a specific value: when the process ends because the last remaining thread called ExitThread, that number comes from the OS,
+// so here we only pin that it is not the 9 passed in (that number only takes effect in the "last thread" branch).
 func TestThreadExitFlushesWhenAnotherRemains(t *testing.T) {
 	t.Setenv("NEF_HEAP", "1")
 	d := newDrv(t)
-	d.call("@state_init") // 第二条那份：线程条数成 2
-	d.putStr("还在")        // 没有换行：这一截还攒在缓冲里
+	d.call("@state_init") // second copy: thread count becomes 2
+	d.putStr("还在")        // no newline: this segment is still buffered
 	d.a.MovImm(x64.RCX, 9)
 	d.a.MovImm(x64.RDX, 0)
 	d.call("@thread_exit")
-	d.nl() // 走不到
+	d.nl() // unreachable
 	got, code := run(t, d.finish(t, 0))
 	if got != "还在" {
 		t.Fatalf("还有别人时收尾不该走 @exit，那一截字却要先交出去：\n got %q\nwant \"还在\"", got)
@@ -1265,39 +1241,33 @@ func TestThreadExitFlushesWhenAnotherRemains(t *testing.T) {
 	}
 }
 
-// TestReleaseBeginIsPerThread 钉释放那一道护栏按线程各一份：一条线程摆下"正在释放"之后，
-// 第二条线程读到的还是开局的 0——共用一格的后果是第二条线程跳过自己那一份顶层释放。
-// 三条读数分别是 0（第一份第一次）、0（第二份第一次）、1（换回第一份第二次）。
-// 换回第一份用的是先存下来的那一个起点，把 R12 摆回去；这一段仍然只有一条线程，
-// 所以两次备块当两条线程各备一份，与 TestStateBlockPerThreadIsolation 同一做法。
+// TestReleaseBeginIsPerThread pins that the release guard is per thread: once one thread has set "release in progress",
+// a second thread still reads the initial 0 - sharing one slot would make the second thread skip its own top-level release.
+// The three readings are 0 (first copy, first time), 0 (second copy, first time), 1 (back to the first copy, second time).
+// Switching back to the first copy uses the start address saved earlier, putting it back in R12; this section still has only one thread,
+// so the two prepared blocks stand in for two threads, same trick as TestStateBlockPerThreadIsolation.
 func TestReleaseBeginIsPerThread(t *testing.T) {
 	d := newDrv(t)
-	d.save(0) // 第一份的起点
+	d.save(0) // start of the first copy
 	printBegin := func() {
 		d.call("@release_begin")
 		d.a.Mov(x64.RCX, x64.RAX)
 		d.call("@put_int")
 		d.nl()
 	}
-	printBegin()          // 0：第一份的第一次
-	d.call("@state_init") // 第二份
-	printBegin()          // 0：第二份自己那个位置还没人摆过
+	printBegin()          // 0: first copy, first time
+	d.call("@state_init") // second copy
+	printBegin()          // 0: nobody has set this copy's slot yet
 	d.addrOf(0)
-	d.a.Mov(x64.R12, x64.RAX) // 换回第一份
-	printBegin()              // 1：那一份的护栏早在第一次就摆下了
+	d.a.Mov(x64.R12, x64.RAX) // switch back to the first copy
+	printBegin()              // 1: that copy's guard was set in the first round already
 	got, code := run(t, d.finish(t, 0))
 	if want := "0\n0\n1\n"; got != want || code != 0 {
 		t.Fatalf("释放那一道护栏没按线程各一份：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 }
 
-// TestWaitPathsReleaseStateBlock 钉等过之后的那两条收尾路都要归还那条线程的状态块。
-// 块是 252,256 字节一整块 `VirtualAlloc` 来的，不在堆的账里，所以 `NEF_HEAP` 那张每轮增长表
-// 看不见它：少了那一句归还，屏幕与退出码一字不变，只有长跑下来提交量一直涨。
-// 钉法取的是发出来的引用清单：`@thread_wait` 与 `@thread_join` 每一份的引用里必须有且只有一格
-// 指向导入表里的 `VirtualFree`。去掉 `threadTail` 里那一句 `impCall("VirtualFree")`，两处同时红。
-//
-// en: TestWaitPathsReleaseStateBlock pins that both waiting tails give that thread's state block
+// TestWaitPathsReleaseStateBlock pins that both waiting tails give that thread's state block
 // back. The block is one 252,248-byte VirtualAlloc, outside the heap's accounting, so the NEF_HEAP
 // per-round growth table cannot see it: drop the release and the screen, the exit code and every
 // heap reading stay identical while committed memory keeps climbing over a long run. The pin reads

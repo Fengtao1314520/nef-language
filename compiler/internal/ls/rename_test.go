@@ -74,7 +74,7 @@ func TestRenameRefusesWhenResultBreaks(t *testing.T) {
     console.print(a, b)
 }
 `
-	// 同一层里已经有 b：改完编译不过，一处也不交。
+	// b already exists in this scope: the rename would not compile, so nothing is returned.
 	if _, msg := Rename("p.nf", text, atToken(t, text, "a", 0), "b"); msg == "" {
 		t.Fatal("改成同层已有的名字该被改后校验拦住")
 	}

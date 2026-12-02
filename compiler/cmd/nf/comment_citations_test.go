@@ -139,7 +139,7 @@ func TestCommentsDoNotCiteSpecOrInternalDocs(t *testing.T) {
 	seen := map[string]bool{}
 	var uniq []string
 	for _, p := range files {
-		// 这一份文件自己写着那些被禁的写法（它就是靠这些写法做检查的），不参与扫描。
+		// This file itself contains the banned spellings (it uses them to perform the check), so it is excluded from the scan.
 		if filepath.Base(p) == "comment_citations_test.go" {
 			continue
 		}

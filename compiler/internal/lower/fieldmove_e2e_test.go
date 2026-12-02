@@ -77,8 +77,8 @@ console.print(a, n.name, n.name == null)
 		t.Fatalf("the text field read should still keep it: got %q code %d", text, tc)
 	}
 
-	// 每轮增长：一圈把字段读进名字、块尾由那个名字归还，不该留下东西。
-	// heapSlope 会把 NEF_HEAP 设进这一条测试的子进程，跑完再比对别的输出就多一行，所以放最后。
+	// Per-round growth: one round reads a field into a name and the name returns the block at the end of the
+	// body, so nothing should remain. heapSlope sets NEF_HEAP in this test's child process; comparing other output afterwards would add a line, so it runs last.
 	tmpl := `class Leaf {
     v:int
 }
@@ -98,8 +98,8 @@ console.print(total)
 	}
 }
 
-// TestFieldReadKeepsValueTypes 说明这条规则的另一半：值类型字段仍是普通拷贝，读几次都在。
-// struct 的字段也不在这条规则里——struct 是值类型，读它的位置是整份拷贝，不是那个位置交出。
+// TestFieldReadKeepsValueTypes checks the other half of the rule: value-type fields remain ordinary copies and survive repeated reads.
+// A struct field is outside this rule too - a struct is a value type, so reading its slot copies the whole value rather than handing over the slot.
 func TestFieldReadKeepsValueTypes(t *testing.T) {
 	got, code := run(t, `
 class Counter {
@@ -125,10 +125,10 @@ console.print(x, y, t.name)
 	}
 }
 
-// TestFieldOverwriteFreesOld 覆盖字段那一步照旧析构换下来的旧值：那一个位置是它那一块的
-// 唯一出处（读出来只是借看一眼，谁也带不走），所以当场拆掉不会拆到别人持有的内存块。
-//
-// en: overwriting a field still destroys the value it replaces: that position is the block's only
+// overwriting a field still destroys the value it replaces: that position is the block's only
+// source - a reading is only a look, nobody carries it away - so dismantling it on the spot cannot
+// touch a block somebody else holds.
+// overwriting a field still destroys the value it replaces: that position is the block's only
 // source - a reading is only a look, nobody carries it away - so dismantling it on the spot cannot
 // touch a block somebody else holds.
 func TestFieldOverwriteFreesOld(t *testing.T) {
@@ -152,12 +152,11 @@ console.print(b.inner.n, length(b.tag))
 	}
 }
 
-// TestFieldSelfAssignKeepsOneHolder 钉自赋值（`b.inner = b.inner`、方法体里 `inner = inner`）
-// 不多出一个持有者：等号右边那一次读记成交出，那一个位置当场抹空，读出来的那一份再写回同一个位置——
-// 一圈下来那一个位置仍只有一份持仓，块尾也只析构一次。
-// 从前这一句要在发码那一步比一次句柄才防得住；改之前它是"那一个位置与手里那一份各留一份"。
-//
-// en: self-assignment adds no holder. The read on the right is booked as the handover, so the
+// self-assignment adds no holder. The read on the right is booked as the handover, so the
+// position is written empty and what was read goes back into the same position - one holding
+// through the round, one destruction at the end. This used to need a handle comparison where the
+// code is emitted; before that, the position and the value read out each kept a copy.
+// self-assignment adds no holder. The read on the right is booked as the handover, so the
 // position is written empty and what was read goes back into the same position - one holding
 // through the round, one destruction at the end. This used to need a handle comparison where the
 // code is emitted; before that, the position and the value read out each kept a copy.

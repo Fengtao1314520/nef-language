@@ -57,7 +57,7 @@ struct Point {
     y:int
 }
 
-let p:Point = Point { x: 1 }    // 报：Point 的字段 y 没给值：字面量要把字段列全
+let p:Point = Point { x: 1 }    // 报：Point's field y was not given a value: a literal must list all fields
 ```
 
 字段顺序可以打乱，名称不匹配或者缺少任意一个都是编译错误。需要全零就自行给出 `Point { x: 0, y: 0 }`。
@@ -105,7 +105,7 @@ class Box {
 
 let p:Box = new Box(n: 1)
 let q:Box = p
-console.print(p.n)    // 报：p 已经交出去了，这个名字不能再写
+console.print(p.n)    // 报：p has already been handed out, this name cannot be written again
 ```
 
 `struct` 相反，`let b:Point = a` 得到的是第二份拷贝，两个名称都能继续使用。

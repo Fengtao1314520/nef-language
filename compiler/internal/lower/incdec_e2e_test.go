@@ -67,12 +67,12 @@ console.print(top)
 func TestDefaultsRefuseWhatTheyCannotDo(t *testing.T) {
 	// A const name cannot self-increment/decrement (checker rule)
 	if err := compileErr("const c:int = 1\nc++\nconsole.print(c)\n"); err == nil ||
-		!strings.Contains(err.Error(), "cannot self-increment or decrement") {
+		!strings.Contains(err.Error(), "cannot increment or decrement") {
 		t.Fatalf("const self-increment/decrement should be caught: err=%v", err)
 	}
 	// Missing an argument that has no default value
 	if err := compileErr("method f(a:int, b:int):int { return a + b }\nconsole.print(f(1))\n"); err == nil ||
-		!strings.Contains(err.Error(), "2 arguments required") {
+		!strings.Contains(err.Error(), "f requires 2 argument(s), got 1") {
 		t.Fatalf("missing argument should be caught: err=%v", err)
 	}
 	// What a default value can be written as: literals, const names, and arithmetic of the two are
@@ -80,12 +80,12 @@ func TestDefaultsRefuseWhatTheyCannotDo(t *testing.T) {
 	// let it through and only named it at code generation, stating a language rule as an
 	// implementation gap.
 	if err := compileErr("let floorValue:int = 3\nmethod f(a:int, b:int = floorValue):int { return a + b }\nconsole.print(f(1))\n"); err == nil ||
-		!strings.Contains(err.Error(), "is not const") {
+		!strings.Contains(err.Error(), "default parameter value must be a literal, const, or arithmetic expression") {
 		t.Fatalf("non-const default value should be caught at the declaration site: err=%v", err)
 	}
 	if err := compileErr("method g():int { return 3 }\nmethod f(a:int, b:int = g()):int { return a + b }\nconsole.print(f(1))\n"); err == nil ||
-		!strings.Contains(err.Error(), "默认值只准写字面量、const 名字和它们的算术") {
-		t.Fatalf("函数调用当默认值该被拦：err=%v", err)
+		!strings.Contains(err.Error(), "default parameter value must be a literal, const, or arithmetic expression") {
+		t.Fatalf("函数调用当默认值该被拦: err=%v", err)
 	}
 	got, code := run(t, `
 const STEP:int = 2
@@ -93,6 +93,6 @@ method page(n:int = 10, wide:int = STEP * 4):int { return n + wide }
 console.print(page(), page(1), page(1, 1))
 `)
 	if got != "18 9 2\n" || code != 0 {
-		t.Fatalf("const 名字与常量算术的默认值跑不对：got %q 码 %d", got, code)
+		t.Fatalf("const 名字与常量算术的默认值跑不对: got %q 码 %d", got, code)
 	}
 }

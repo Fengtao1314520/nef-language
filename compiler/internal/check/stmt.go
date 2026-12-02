@@ -358,7 +358,7 @@ func (c *Checker) forStmt(f *ast.For) {
 	want := c.resolveType(f.Var.Typ, f.Var.Where())
 	if !sameType(want, elem) {
 		w, g := typeMismatchNames(want, elem)
-		c.fail(f.Var.Where(), "type mismatch: expected %s, got %s", w, g)
+		c.fail(f.Var.Where(), "expected %s, got %s; types do not convert automatically", w, g)
 	}
 	c.checkTypeUsable(elem, f.Var.Where())
 	c.declareNode(f.Var.NameText, elem, f.Var.Where(), f.Var)

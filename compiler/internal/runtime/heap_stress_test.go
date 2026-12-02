@@ -104,7 +104,7 @@ func TestHeapStressOverwrite(t *testing.T) {
 		}
 	}
 
-	// grab 要一块新的、填上标记；放不进空位就先用着同一个槽（旧的已经还掉了）
+	// grab allocates a fresh block and fills it with a marker; if no free slot is available it reuses the same slot (the old block was already returned).
 	grab := func() {
 		size := stressSizes[rnd.Intn(len(stressSizes))]
 		h := &hold{id: blocks, words: int(size / 8)}
@@ -131,20 +131,20 @@ func TestHeapStressOverwrite(t *testing.T) {
 	const waves = 5
 	checked := 0
 	for w := 0; w < waves; w++ {
-		// 一轮：先补满在手的那几个槽
+		// One round: first top up the slots still held.
 		for free := 0; free < slotLive; free++ {
 			if inHand[free] == nil {
 				grab()
 			}
 		}
-		// 再从头验一遍所有在手的（这一块写到那一块，越界的写会在这里露出来）
+		// Then verify every held block again from the start (an out-of-bounds write into another block shows up here).
 		for i, h := range inHand {
 			if h != nil {
 				check(i, h)
 				checked += h.words
 			}
 		}
-		// 随机还掉三四成，把块放回空闲链表，下一轮才有"同档偏小"的料
+		// Return 30-40 percent at random, putting blocks back on the free list so the next round has smaller-than-bin material.
 		for i, h := range inHand {
 			if h != nil && rnd.Intn(100) < 35 {
 				d.free(i)
@@ -154,7 +154,7 @@ func TestHeapStressOverwrite(t *testing.T) {
 		}
 	}
 
-	// 收尾再全验一遍，然后把"验过的字数"与"对不上的笔数"打印出来
+	// Final full verification, then print the number of words checked and the number of mismatches.
 	for i, h := range inHand {
 		if h != nil {
 			check(i, h)
@@ -173,9 +173,9 @@ func TestHeapStressOverwrite(t *testing.T) {
 	if got != want || code != 0 {
 		t.Fatalf("堆上的块互相覆盖了：\n got %q 码 %d\nwant %q", got, code, want)
 	}
-	// 这一趟验了多少字要留个可见的实测数；改动测试之后这个数要重新跑一遍确认
+	// Keep a visible measurement of how many words this run checked; rerun to confirm it after changing the test.
 	t.Logf("这一趟验了 %d 个字，对不上 0（块 %d 笔）", checked, blocks)
-	// 自己也要证明这条测试不是空跑的：验过的字数得够多
+	// Prove the test is not a no-op: the number of checked words must be large enough.
 	if checked < 3000 {
 		t.Fatalf("这一趟只验了 %d 个字，量不够", checked)
 	}

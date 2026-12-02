@@ -1,9 +1,12 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// Terminology check for code comments. The other two checks cover citations in comments and the
-// prose of the published site; this one covers Go, Nef, TypeScript and JavaScript comments. Quoted
-// spans inside a comment (a compiler sentence, an identifier) are exempt, because that text is
-// program output and changing it is a language-visible decision.
+// comment_terms_test.go guards the pure-English comment vocabulary.
+//
+// Two kinds of text are rejected in comments: Han characters (a comment must stand on its own
+// as technical English) and the Chinglish / AI-jargon phrases listed below. Quoted spans inside
+// a comment are exempt, because they quote program output or an identifier and changing them is
+// a language-visible decision handled by other checks. The same exemption applies to compiler
+// input samples and test data, which are not source comments.
 package main
 
 import (
@@ -15,30 +18,40 @@ import (
 	"testing"
 )
 
-// bannedInComments lists the spellings that must not appear in comments; the key is the word to
-// find and the value is the replacement.
+// bannedInComments maps a Chinglish or AI-jargon phrase to the standard engineering term that
+// should replace it. Every entry comes from the audit of translated metaphors; none of them is
+// a normal technical expression.
 var bannedInComments = map[string]string{
-	"交回": "返回", "那一格": "那个位置", "这一格": "这个位置", "空出一格": "留出一个位置",
-	"真跑": "实际运行", "把手": "句柄", "每圈": "每轮", "拆盒": "拆箱", "答案卷": "对照表",
-	"对拍": "双向比对", "只借不交": "只读借用", "挂上": "附加", "挂到": "附加到",
-	"兜底": "默认处理", "口径": "计数范围", "落盘": "写入文件", "透传": "原样传给下游",
-	"链路": "这条路径", "水位": "实测水平", "打通": "放开", "联动": "一起触发",
-	"沉淀": "积累", "抓手": "关键措施", "闭环": "完整流程", "赋能": "提供", "收口": "结束",
-	"盖穿": "写坏", "操心": "另外照看",
-	"就红": "就失败", "门面交出的东西": "门面导出的类型",
-	// "交出" covers only ownership transfer; the `export` action is written as "导出". These old
-	// spellings must not return to comments.
-	"包交出来": "包导出", "对外交出": "导出", "挂 export": "写 export", "挂过包": "导入过",
-	"交出来的数": "导出的数", "交出来的类型别名": "导出的类型别名",
+	"answer boolean":      "returns a boolean value",
+	"top level's ledger":  "the top-level exception handler",
+	"turns the other red": "makes the other check fail",
+	"nobody to catch":     "with no matching handler",
+	"shape table":         "runtime type descriptor table",
+	"type word":           "runtime type tag",
 }
 
 var quotedSpan = regexp.MustCompile(`"[^"]*"|'[^']*'|` + "`[^`]*`")
 
 func commentTermsExemptPaths(rel string) bool {
 	// Compiler input samples and test data: the text there is input to other checks and does not
-	// participate in terminology unification.
-	return strings.Contains(rel, filepath.Join("testdata", "proj")) ||
-		strings.Contains(rel, "selftest"+string(os.PathSeparator)+"data")
+	// participate in comment unification. This matches the sibling guard, which skips every
+	// testdata directory regardless of file extension; .nf samples are compiler input just as
+	// much as .go samples are.
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for _, part := range parts {
+		if part == "testdata" || part == ".workbuddy" {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateCommentForReport(comment string) string {
+	text := []rune(strings.TrimSpace(comment))
+	if len(text) > 80 {
+		text = append(text[:80], []rune("…")...)
+	}
+	return string(text)
 }
 
 func TestCommentsUseTheAgreedTerms(t *testing.T) {
@@ -47,6 +60,7 @@ func TestCommentsUseTheAgreedTerms(t *testing.T) {
 	skipDirs := map[string]bool{"node_modules": true, ".git": true, "out": true, "dist": true,
 		"cache": true, "profiles": true, "release": true}
 	var hits []string
+	scanned := 0
 	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -72,18 +86,19 @@ func TestCommentsUseTheAgreedTerms(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		scanned++
 		for i, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
 			comment := quotedSpan.ReplaceAllString(commentPart(line), "")
 			if comment == "" {
 				continue
 			}
+			where := filepath.ToSlash(rel) + ":" + strconv.Itoa(i+1)
+			if hanRe.MatchString(comment) {
+				hits = append(hits, where+" Chinese comment  "+truncateCommentForReport(comment))
+			}
 			for word, want := range bannedInComments {
 				if strings.Contains(comment, word) {
-					text := []rune(strings.TrimSpace(comment))
-					if len(text) > 80 {
-						text = append(text[:80], []rune("…")...)
-					}
-					hits = append(hits, filepath.ToSlash(rel)+":"+strconv.Itoa(i+1)+" '""+word+"'" should be '""+want+"'"  "+string(text))
+					hits = append(hits, where+" '"+word+"' should be '"+want+"'  "+truncateCommentForReport(comment))
 				}
 			}
 		}
@@ -92,7 +107,6 @@ func TestCommentsUseTheAgreedTerms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cannot walk the repository: %v", err)
 	}
-	if len(hits) > 0 {
-		t.Errorf("%d comments use old terms or jargon:\n%s", len(hits), strings.Join(hits, "\n"))
-	}
+	reportFindings(t, "non-English comment wording", hits, 100)
+	t.Logf("scanned comments in %d source files", scanned)
 }

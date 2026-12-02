@@ -71,9 +71,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 下面七条是那七条"从接收者搬位置"的动作：搬过来的只有值类型那种（不欠析构），
-		// 文本那一种运行期各拷一份，所以新表还回 heap 不会碰到接收者的东西。
-		// 每一圈的量与接收者无关，都在这里各钉一条，改坏了当场红。
+		// The following seven entries are the seven "move a slot from the receiver" actions: only value-type
+		// values move over (they owe no destruction); text is copied by the runtime, so returning the new table to
+		// the heap never touches the receiver's data. Each round's usage is independent of the receiver and is pinned separately here, so a regression fails immediately.
 		{"切片切出来的一小段交进只读借用", true, `
 let xs:list<string> = ["甲乙", "丙丁", "戊己"]
 let total:int = 0
@@ -133,9 +133,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 下面三条是对照：那几块的持有者都不是这一句，改了释放判据也不许跟着变。
-		// 名字接住的那一份归名字（声明那一处登记）；读容器槽位得到的是那一个位置的一份只读借用；
-		// 拼出来的那一段是最外层的值，本来就有语句尽头那一条管着。
+		// The following three are controls: the blocks in question belong to something other than this
+		// slot; and a concatenation is the outermost value, already covered by the end-of-statement rule. The three controls must not change when the release rule changes.
+		// The concatenation is the outermost value, already covered by the end-of-statement rule.
 		{"名字接住现造的那一段（对照：该由名字还）", true, `
 let s:string = "  甲乙丙  "
 let total:int = 0
@@ -160,9 +160,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 拼接的**操作数**也是当场造出来的一段：运算符只读两个操作数、谁都不收留，
-		// 所以登记在运算符自己那一层窗口上，拼完就还。不登记的话每轮遗留一块，
-		// 大小跟着串长走（`"编号" + number.to_string(i)` 量到 32 字节／圈）。
+		// A concatenation's **operands** are also freshly created values: the operator only reads them and keeps
+		// neither, so they are registered in the operator's own window and released once the join is done. Without
+		// registration one block would be left per round, its size following the string length (32 bytes per round measured for `"id" + number.to_string(i)`).
 		{"拼接的右边是当场造出来的一段", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -190,11 +190,11 @@ console.print(total)
 	}
 }
 
-// TestArgTempFreeKeepsContainerValues 把"不许多还"钉成结果而不是字节数：每轮往清单里交两段
-// 当场造出来的文本，交完再逐格读回来。若释放判据错把住进槽位的那一块拆掉，这里读回来的就是
-// 空句柄或者乱码；字节数那几条反而看不出来。
-//
-// en: TestArgTempFreeKeepsContainerValues pins "never return one block too many" as an outcome rather
+// TestArgTempFreeKeepsContainerValues pins "never return one block too many" as an outcome rather
+// than a byte count: each round hands two freshly built texts into a list and every position is read
+// back afterwards. If the release rule dismantled the block living in the position, the read-back
+// shows an empty handle or garbage, which the byte-count rows would not reveal.
+// TestArgTempFreeKeepsContainerValues pins "never return one block too many" as an outcome rather
 // than a byte count: each round hands two freshly built texts into a list and every position is read
 // back afterwards. If the release rule dismantled the block living in the position, the read-back
 // shows an empty handle or garbage, which the byte-count rows would not reveal.
@@ -215,16 +215,16 @@ console.print(total, length(xs))
 	if code != 0 {
 		t.Fatalf("退出码 %d，要 0：\n%s", code, out)
 	}
-	// 每轮两段：3 个码点 ＋ 10 字节编成 base64 的 16 个码点，300 轮合计 5700
+	// Two segments per round: 3 code points plus 16 code points from base64-encoding 10 bytes, totaling 5,700 over 300 rounds
 	if strings.TrimSpace(out) != "5700 600" {
 		t.Fatalf("读回来的总长与格数 %q，要 \"5700 600\"", out)
 	}
 }
 
-// TestArgTempFreeAcrossRounds 是同一件事在字典那一侧：每轮读回上一轮存进去的那一份，
-// 内容必须还是当初交进去的那一段。圈数足够多，错误释放会在中途露出来。
-//
-// en: TestArgTempFreeAcrossRounds is the same guarantee on the dictionary side: each round reads back
+// TestArgTempFreeAcrossRounds is the same guarantee on the dictionary side: each round reads back
+// what the previous round stored, and it must still be the text that was handed in. Enough rounds
+// make a wrong release show up partway through.
+// TestArgTempFreeAcrossRounds is the same guarantee on the dictionary side: each round reads back
 // what the previous round stored, and it must still be the text that was handed in. Enough rounds
 // make a wrong release show up partway through.
 func TestArgTempFreeAcrossRounds(t *testing.T) {
@@ -251,10 +251,10 @@ console.print(wrong, length(d))
 	}
 }
 
-// TestArgTempFreePrintsRight 把最常用的一条路钉住：打印的实参位置现造一块，印出来的内容与
-// 圈数都要对。打印是只读借用里用得最多的一条，判据改错最先在这里露出来。
-//
-// en: TestArgTempFreePrintsRight pins the most travelled path: a block built on the spot in
+// TestArgTempFreePrintsRight pins the most travelled path: a block built on the spot in
+// console.print's argument position. The printed text and the round count must both be right -
+// printing is the most used read-only borrow, so a wrong rule shows there first.
+// TestArgTempFreePrintsRight pins the most travelled path: a block built on the spot in
 // console.print's argument position. The printed text and the round count must both be right -
 // printing is the most used read-only borrow, so a wrong rule shows there first.
 func TestArgTempFreePrintsRight(t *testing.T) {
@@ -275,10 +275,10 @@ console.print(total)
 	}
 }
 
-// 最后一条把现造的那一块交给两个会收留它的地方（容器的槽位与对象的一个字段），交完再从那个
-// 位置读回来用。数对说明归还那一刀没有落在收留方的块上。
-//
-// en: The last row hands a freshly built block to the two places that keep it - a container position
+// The last row hands a freshly built block to the two places that keep it - a container position
+// and an object field - then reads it back and uses it. A right count means the release never landed
+// on the keeping side's block.
+// The last row hands a freshly built block to the two places that keep it - a container position
 // and an object field - then reads it back and uses it. A right count means the release never landed
 // on the keeping side's block.
 func TestArgTempFreeIntoKeepingPlaces(t *testing.T) {
@@ -303,17 +303,18 @@ console.print(total)
 	if code != 0 {
 		t.Fatalf("退出码 %d，要 0：\n%s", code, out)
 	}
-	// 每轮两份「甲乙丙」：清单里那一份归那个槽位，字段里那一份归那个字段，各 3 个码点
+	// Two texts per round: the list copy belongs to its slot and the field copy belongs to its field, 3 code points each
 	if got := strings.TrimSpace(out); got != strconv.Itoa(rounds*6) {
 		t.Fatalf("读回来的总长 %q，要 %d", got, rounds*6)
 	}
 }
 
-// TestDerivedContainersKeepTheirSource 钉住那七条"从接收者搬位置"的动作：新表在只读借用那一步
-// 尽头还给 heap 之后，接收者那些位置必须还是原样。搬过来的只有值类型那一种（本来就不欠析构），
-// 文本那一种运行期各拷一份，所以两头指向的从来不是同一块。写坏任何一头，这里读回来的就不是那一段。
-//
-// en: TestDerivedContainersKeepTheirSource pins the seven actions that move positions out of the
+// TestDerivedContainersKeepTheirSource pins the seven actions that move positions out of the
+// receiver: after the new table goes back to the heap at the end of a read-only borrow, every
+// position on the receiving side must still be what it was. What can move is either a value type
+// (which owes no destruction) or text, and the runtime copies text element by element, so the two
+// sides never point at one block. Break either half and the read-back below stops matching.
+// TestDerivedContainersKeepTheirSource pins the seven actions that move positions out of the
 // receiver: after the new table goes back to the heap at the end of a read-only borrow, every
 // position on the receiving side must still be what it was. What can move is either a value type
 // (which owes no destruction) or text, and the runtime copies text element by element, so the two
@@ -335,7 +336,7 @@ console.print(total, back, length(xs), length(d), length(s), xs[0], d["乙"])
 	if code != 0 {
 		t.Fatalf("退出码 %d，要 0：\n%s", code, out)
 	}
-	// 每轮七条各返回 2、3、2、2、3、1、1 ⇒ 14；接收者那三样读回来一共 12 个码点
+	// Seven actions per round return 2, 3, 2, 2, 3, 1, 1 ⇒ 14; the three receiver values read back total 12 code points
 	want := "28000 12 3 2 2 甲乙 丁戊己"
 	if got := strings.TrimSpace(out); got != want {
 		t.Fatalf("读回来的不对：\n得到 %q\n要   %q", got, want)

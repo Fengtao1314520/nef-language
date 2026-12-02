@@ -1,6 +1,6 @@
 import { step, put, count } from "./dep.nf"
 
-// 函数体里用引来的 const：这一条以前过不去，登记的名字晚了一步才摆进作用域
+// Use an imported const inside a function body: this used to fail because the registered name reached scope one step too late
 method doubled():int {
     return step * 2
 }

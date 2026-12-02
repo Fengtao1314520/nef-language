@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// TestTimeGroupRun 运行两条时钟成员。
+// TestTimeGroupRun runs the two clock members.
 //
-// `time.now()` 只检查一个区间（1700000000 到 2000000000 之间）——它的值每次调用都变化，
-// 写死期望值的测试很快就会失败；区间的理由写在断言旁边，范围到期时更换这两个边界值即可。
-// `time.elapsed()` 验证时间真实推进：起始点之后取得的第二个读数不会小于起始点。
+// `time.now()` only checks a range (between 1700000000 and 2000000000) - its value changes on every call,
+// so a test with a fixed expectation fails quickly; the reason for the range sits next to the assertion, and the two bounds are replaced when they expire.
+// `time.elapsed()` checks that time really advances: a second reading taken after the start is no smaller than the start.
 func TestTimeGroupRun(t *testing.T) {
 	got, code := run(t, `let start:float = time.elapsed()
 let total:int = 0
@@ -32,12 +32,12 @@ console.print(time.elapsed() - start >= 0.0)
 	}
 }
 
-// TestTimeCalendar 验证 `time.calendar(seconds)`：按 UTC 把秒数拆成内建 `Calendar` 的各个字段。
+// TestTimeCalendar checks `time.calendar(seconds)`: seconds are split into the built-in `Calendar` fields in UTC.
 //
-// 期望串由另一套算法（通用的 UTC 拆解）算出，不是按本例程自身推导——
-// 两边对不上说明例程里的除法或减法有错。负秒数、1900 与 2100（百年不闰）、
-// 2000（四百年闰）特意留在用例里：向下取整与闰日最容易在这几处暴露错误。
-// `weekday` 以 0 表示星期一；1970-01-01 是星期四，所以返回 3。
+// Expected strings come from a separate algorithm (general UTC decomposition), not from this routine itself -
+// a mismatch means a division or subtraction in the routine is wrong. Negative seconds, 1900 and 2100 (century years that are not leap),
+// and 2000 (a leap century year) are kept in the cases: floor division and leap days are easiest to get wrong there.
+// `weekday` uses 0 for Monday; 1970-01-01 was a Thursday, so it returns 3.
 func TestTimeCalendar(t *testing.T) {
 	got, code := run(t, `
 let a:Calendar = time.calendar(0)
@@ -66,12 +66,12 @@ console.print(time.calendar(1762867925))
 	}
 }
 
-// TestTimeCalendarFreesIt 验证两块内存的释放：接住它的那个名字到作用域尽头释放；单独写成一句也要释放
-// （后者是"无人接住的值到语句尽头析构"的规则）。
+// TestTimeCalendarFreesIt checks that both blocks are released: the name catching the result releases it at end of scope, and a bare
+// statement must release it too (the latter follows the "uncaught value destroyed at end of statement" rule).
 //
-// 修复前接住那一侧每轮留 64 字节——降级为声明做值类型拷贝时，把例程刚造好的那一块又拷贝了一份，
-// 原来那一块从此无人析构；改成"初值本来就是当场新造的那一块就不再拷贝"之后归零。
-// 两万圈实测：修复前 1,280,256，现在 200；丢弃那一条一直是 200。
+// Before the fix the catching side leaked 64 bytes per round - lowering a declaration copied the block just built by the routine,
+// leaving the original with no destructor; skipping the copy when the initializer is already the freshly created block brings it to zero.
+// 20,000 rounds measured: 1,280,256 before the fix, 200 now; the discarded-statement path has always been 200.
 func TestTimeCalendarFreesIt(t *testing.T) {
 	for _, one := range []struct{ name, src string }{
 		{"名字接住", `
@@ -91,8 +91,8 @@ for (i:int from 0 until 20000) {
 	}
 }
 
-// TestTimeFormatUtc 钉 format_utc：字面量模式串在编译期展开，六个记号按 UTC 的
-// 1970 年起点取值，两位不足补前导 0，其余字节照抄。非字面量的模式串在检查阶段被拒。
+// TestTimeFormatUtc pins format_utc: a literal format string is expanded at check time, with six tokens taking their
+// values from the 1970 UTC epoch, two-digit fields padded with a leading 0, and all other bytes copied verbatim. Non-literal formats are refused by the checker.
 func TestTimeFormatUtc(t *testing.T) {
 	got, code := run(t, `
 console.print(time.format_utc(0, "yyyy-MM-dd HH:mm:ss"))
@@ -104,7 +104,7 @@ console.print(time.format_utc(0, "HH时mm分"))
 		t.Fatalf("format_utc 不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 	if err := compileErr("let pat:string = \"yyyy\"\nconsole.print(time.format_utc(0, pat))\n"); err == nil ||
-		!strings.Contains(err.Error(), "模式串要写死的一段文本") {
-		t.Fatalf("非字面量模式串该拦：err=%v", err)
+		!strings.Contains(err.Error(), "time.format_utc requires a string literal format") {
+		t.Fatalf("non-literal format should be rejected: err=%v", err)
 	}
 }

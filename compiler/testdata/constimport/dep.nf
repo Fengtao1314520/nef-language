@@ -1,4 +1,4 @@
-// 引来的名字要在**函数体里**也认得：`export const` 与 `export shared` 各一份。
+// Imported names must be recognized **inside function bodies** too: one `export const` and one `export shared`.
 export const step:int = 7
 
 export shared bag:list<int> = []

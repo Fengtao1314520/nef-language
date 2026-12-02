@@ -36,7 +36,7 @@ method show(m:string) {
     console.print(m)
 }
 
-console.print(show("甲"))   // 报：show 不返回值，那一个位置上没有值可用
+console.print(show("甲"))   // 报：show does not return a value, so there is no value at that position
 ```
 
 ## 传参
@@ -97,7 +97,7 @@ method pick(x:int):int {
     if (x > 0) {
         return x
     }
-}                     // 报：pick 标了返回类型 int，但有一条路没 return
+}                     // 报：missing return in 'pick' (expected int)
 ```
 
 交出在控制流里有两条推论：分支里任何一条路径把值交出，离开分支后这个值就视为已经不属于本地；循环体检查两遍。

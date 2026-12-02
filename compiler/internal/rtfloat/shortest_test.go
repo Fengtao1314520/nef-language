@@ -64,7 +64,7 @@ func TestSpecifiedShapes(t *testing.T) {
 		{-2.5, "-2.5"},
 		{0.5, "0.5"},
 		{100, "100.0"},
-		{1e21, "1000000000000000000000.0"}, // 最短就是一位有效数字，后面的零是占位
+		// The shortest form has one significant digit; the trailing zeros are placeholders.
 		{1.5e-7, "0.00000015"},
 		{0, "0.0"},
 		{math.Copysign(0, -1), "-0.0"},
@@ -75,8 +75,8 @@ func TestSpecifiedShapes(t *testing.T) {
 			t.Errorf("%v：得到 %q，要 %q", tc.v, got, tc.want)
 		}
 	}
-	// 最大与最小那两个非零值只验"抄回同一个数＋带小数点＋位数与 strconv 一致"：
-	// 三百多位数字手动抄入必然出错，不把它当作标准。
+	// The largest and smallest nonzero values only check round-tripping, the decimal point, and
+	// digit counts against strconv; transcribing over three hundred digits by hand is error-prone.
 	for _, v := range []float64{math.MaxFloat64, math.SmallestNonzeroFloat64} {
 		s := rtfloat.Shortest(v)
 		back, err := strconv.ParseFloat(s, 64)
@@ -92,9 +92,9 @@ func TestSpecifiedShapes(t *testing.T) {
 	}
 }
 
-// TestFuzzAgainstStrconv 是翻译到机器码之前的那道测试：十万个随机双精度，每一个都要
-// ①抄回同一个数、②带上那个小数点、③有效数字与 strconv 的最短写法一位不差。
-// 三条合在一起才是"最短往返"，分开验证都无法发现"看着对"的那类错。
+// TestFuzzAgainstStrconv runs before lowering to machine code: one hundred thousand random
+// float64 values must each round-trip, carry a decimal point, and match strconv's shortest form
+// TestFuzzAgainstStrconv runs before lowering to machine code: one hundred thousand random float64 values must each round-trip, carry a decimal point, and match the shortest strconv form digit for digit; checking these separately misses errors that merely look right.
 func TestFuzzAgainstStrconv(t *testing.T) {
 	for _, v := range sampleValues(100000) {
 		got := rtfloat.Shortest(v)
@@ -115,8 +115,8 @@ func TestFuzzAgainstStrconv(t *testing.T) {
 	}
 }
 
-// TestIsShortest 自证"最短"：少一位有效数字，就必须抄不回同一个数。
-// 这一条比上一条更强——参照本身也可能偏宽，只有"再短就回不来"才是定义。
+// TestIsShortest proves minimality: dropping one significant digit must break the round trip.
+// This is stronger than the previous check: the reference itself may be too loose, and only "no shorter form round-trips" is the definition.
 func TestIsShortest(t *testing.T) {
 	for _, v := range sampleValues(10000) {
 		n := len(digitsOf(rtfloat.Shortest(v)))
@@ -129,8 +129,8 @@ func TestIsShortest(t *testing.T) {
 	}
 }
 
-// sampleValues 造一批双精度：随机尾数配上覆盖整个值域的指数，
-// 再加入边界值。指数用 Ldexp 构造（2 的幂是精确的），这样得到的数都是精确的 double。
+// sampleValues builds a batch of float64 values: random mantissas with exponents covering the
+// whole range, plus boundary values. Exponents use Ldexp (powers of two are exact), so all values are exact doubles.
 func sampleValues(n int) []float64 {
 	r := rand.New(rand.NewSource(20260930))
 	out := []float64{

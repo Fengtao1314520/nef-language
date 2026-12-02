@@ -872,8 +872,8 @@ func httpInflate(b *rt) {
 	a.Mark(constructRet)
 	a.Ret()
 
-	// 扩容：rcx＝需要的总容量。够就直接回；不够取"翻倍"与"需要值"的较大者，
-	// 申请新缓冲、搬走已输出的字节、释放旧的。
+	// Growth: rcx = required total capacity. If it is enough, return at once; otherwise take the larger of "double" and the requested size,
+	// allocate a new buffer, copy over the bytes already emitted, and free the old one.
 	reserveCap, reserveRet := b.label(), b.label()
 	a.Mark(lReserve)
 	wl(x64.RAX, wOutCap)
@@ -901,7 +901,7 @@ func httpInflate(b *rt) {
 	a.Mark(reserveRet)
 	a.Ret()
 
-	// 输出一个字节：rcx＝值。先保证装得下，再写入、游标加一。
+	// Emit one byte: rcx = value. Ensure room first, then store it and advance the cursor.
 	a.Mark(lOutByte)
 	ws(wTmp, x64.RCX)
 	wl(x64.RCX, wOutPos)
@@ -917,8 +917,8 @@ func httpInflate(b *rt) {
 	ws(wOutPos, x64.RAX)
 	a.Ret()
 
-	// 共同失败收尾：子程序是 call 进去的，栈上留着返回地址，先把 rsp 拨回
-	// 帧底；输出缓冲若已申请就释放，工作区释放，返回 0。
+	// Shared failure exit: the subroutine was entered by call, so a return address remains on the stack; first move rsp back
+	// to the frame base; free the output buffer if allocated, free the workspace, and return 0.
 	failNoOut := b.label()
 	a.Mark(lFail)
 	a.Mov(x64.RSP, x64.RBP)
@@ -932,6 +932,6 @@ func httpInflate(b *rt) {
 	b.get(x64.RCX, fWs)
 	b.call("@free")
 	a.Xor(x64.RAX, x64.RAX)
-	b.get(x64.RBX, fRbx) // 归还调用方的 rbx
+	b.get(x64.RBX, fRbx) // restore the caller's rbx
 	b.epilogue()
 }

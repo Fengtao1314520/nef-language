@@ -77,13 +77,12 @@ console.print(b.v)
 	}
 }
 
-// TestTwoInstancesKeepTheirOwnFields 钉住两只实例在形状表与字段表上是两条：
-// 同一份声明、同一个字段名、两种类型，各自存各自的。
-// 实例的规范名里带上实参，`Box<int>` 与 `Box<string>` 就是两个键，
-// 形状表按那一个键去重（internal/lower/desc.go 的 descOf）。
-// 把那一段尖括号从键里去掉时，两条会挤进同一格，这一条与下一条都要失败。
-//
-// en: TestTwoInstancesKeepTheirOwnFields pins that two instances are two entries in the shape
+// TestTwoInstancesKeepTheirOwnFields pins that two instances are two entries in the shape
+// table and the field table: one declaration, the same field name, two types, each storing on
+// its own. An instance's canonical name carries its arguments, so `Box<int>` and `Box<string>`
+// are two keys, and descOf in internal/lower/desc.go deduplicates shapes by that key. Strip
+// the brackets from the key and the two crowd into one cell, failing this test and the next.
+// TestTwoInstancesKeepTheirOwnFields pins that two instances are two entries in the shape
 // table and the field table: one declaration, the same field name, two types, each storing on
 // its own. An instance's canonical name carries its arguments, so `Box<int>` and `Box<string>`
 // are two keys, and descOf in internal/lower/desc.go deduplicates shapes by that key. Strip
@@ -103,11 +102,11 @@ console.print(b)
 	}
 }
 
-// TestGenericInstanceFreesItsBlock 钉住实例那一块内存的归还：字段是文本时，析构要顺着
-// 实例那一条形状往下拆（internal/lower/destroy.go 的 walkFields 读的就是形状表里那一条）。
-// 每轮增量的判据与算法沿用 heapSlope 那一条说明（200 轮与 5000 轮取差值）。
-//
-// en: TestGenericInstanceFreesItsBlock pins releasing an instance's block: with a text field,
+// TestGenericInstanceFreesItsBlock pins releasing an instance's block: with a text field,
+// destruction must walk down the instance's own shape entry, which is exactly what walkFields
+// in internal/lower/destroy.go reads. The per-round test and its method follow heapSlope's note
+// (200 rounds against 5000).
+// TestGenericInstanceFreesItsBlock pins releasing an instance's block: with a text field,
 // destruction must walk down the instance's own shape entry, which is exactly what walkFields
 // in internal/lower/destroy.go reads. The per-round test and its method follow heapSlope's note
 // (200 rounds against 5000).
@@ -124,12 +123,11 @@ console.print(total)
 	}
 }
 
-// TestGenericInstanceNests 钉住实例套实例与实例进容器：`Holder<Item>` 的字段写的是
-// `Box<Item>`，`list<Box<int>>` 装的是同一只实例的两份对象，`Box<list<int>>` 里那一层实参
-// 自己又是一只容器。三条在这一层就能跑通，靠的是实参解出来的那一只类型直接进字段表，
-// 而不是另排一份形状。
-//
-// en: TestGenericInstanceNests pins instances inside instances and inside containers: Holder's
+// TestGenericInstanceNests pins instances inside instances and inside containers: Holder's
+// field names Box<Item>, list<Box<int>> holds two objects of one instance, and Box<list<int>>
+// takes a container as its own argument. All three work at this layer because a resolved
+// argument goes straight into the field table instead of a second shape being laid out.
+// TestGenericInstanceNests pins instances inside instances and inside containers: Holder's
 // field names Box<Item>, list<Box<int>> holds two objects of one instance, and Box<list<int>>
 // takes a container as its own argument. All three work at this layer because a resolved
 // argument goes straight into the field table instead of a second shape being laid out.
@@ -160,12 +158,13 @@ console.print(deep)
 	}
 }
 
-// TestGenericInstanceMethodsAreTwoIRFunctions 钉住两份实例发出来的是两个 IR 函数：
-// 名字里带上实参（`Stack<int>.push` 与 `Stack<float>.push`）是这一条的全部依据。
-// `internal/ir/ir.go` 的 `Prog.Func` 同名即复用、`internal/codegen/emit.go` 同名标号后写覆盖先写，
-// 两处都不会报错——所以这里直接看中间码里的函数名，而不是等运行结果出错。
-//
-// en: TestGenericInstanceMethodsAreTwoIRFunctions pins that two instances become two IR
+// TestGenericInstanceMethodsAreTwoIRFunctions pins that two instances become two IR
+// functions, which is exactly what the argument-bearing names (Stack<int>.push and
+// Stack<float>.push) provide. Prog.Func in internal/ir/ir.go reuses a name it has seen and
+// emit.go in internal/codegen lets the later label overwrite the earlier one, so neither
+// complains - hence this reads the function names out of the intermediate code instead of
+// waiting for a wrong runtime value.
+// TestGenericInstanceMethodsAreTwoIRFunctions pins that two instances become two IR
 // functions, which is exactly what the argument-bearing names (Stack<int>.push and
 // Stack<float>.push) provide. Prog.Func in internal/ir/ir.go reuses a name it has seen and
 // emit.go in internal/codegen lets the later label overwrite the earlier one, so neither
@@ -193,8 +192,8 @@ console.print(a.sp, b.sp)
 			t.Errorf("中间码里缺 %q：\n%s", want, dump)
 		}
 	}
-	// 模板那一个名字不能带着体出现在中间码里：`Stack.push` 与两只实例的三个名字并存，
-	// 说明有一处该跳过的没跳过。
+	// The template name must not appear with a body in the IR: `Stack.push` coexisting with three
+	// names for two instances means a skip that should have happened was missed.
 	// The template must not appear with a body: three names - Stack.push plus the two
 	// instances - would mean a pass that should have skipped it did not.
 	if strings.Contains(dump, "func Stack.push") {
@@ -202,13 +201,13 @@ console.print(a.sp, b.sp)
 	}
 }
 
-// TestGenericInstanceMethodsRunSeparately 钉住两份实例的方法各跑各的：同一份
-// `class Stack<Item>` 用 `int` 与 `float` 各实例化一次，压弹互不干扰。
-// 两份实例的方法名里带上实参（`Stack<int>.push` 与 `Stack<float>.push`）就是这一条的根据：
-// 名字不带实参时这里合成一个函数，浮点参数会按整数的形状落进通用寄存器，
-// 屏幕上得到的是 0.0 与一串极小的数（2026-11-06 实测过这一处）。
-//
-// en: TestGenericInstanceMethodsRunSeparately pins two instances running their own methods: the
+// TestGenericInstanceMethodsRunSeparately pins two instances running their own methods: the
+// same `class Stack<Item>` instantiated with int and float, pushing and popping without
+// interfering. The argument-bearing method names (`Stack<int>.push` and `Stack<float>.push`)
+// are why: without them this becomes one function, a float argument lands in a general-purpose
+// register following an integer shape, and the screen shows 0.0 plus a tiny meaningless number -
+// measured on 2026-11-06.
+// TestGenericInstanceMethodsRunSeparately pins two instances running their own methods: the
 // same `class Stack<Item>` instantiated with int and float, pushing and popping without
 // interfering. The argument-bearing method names (`Stack<int>.push` and `Stack<float>.push`)
 // are why: without them this becomes one function, a float argument lands in a general-purpose
@@ -250,13 +249,12 @@ console.print(b.pop(), b.pop(), b.size(), a.size())
 	}
 }
 
-// TestGenericInstanceStringFieldKeepsItsOwnShape 钉住同名字段与同名方法在两份实例里是两份形状：
-// `Box<int>.get()` 返回的是整数，`Box<string>.get()` 返回的是文本，各读各的偏移、各按各的种类。
-//
-// 那一句 `length(b.get())` 之后不再读 `b.v`：方法里 `return v` 是把字段那一份带走，
-// 普通类也是同一条规矩（实测：`class Plain { v:string }` 的 `get()` 之后 `b.v` 是空句柄）。
-//
-// en: TestGenericInstanceStringFieldKeepsItsOwnShape pins same-named fields and methods keeping
+// TestGenericInstanceStringFieldKeepsItsOwnShape pins same-named fields and methods keeping
+// separate shapes across instances: Box<int>.get() yields a number, Box<string>.get() yields
+// text, each reading its own offset with its own kind. Nothing reads b.v after length(b.get()):
+// a `return v` inside a method takes the field's value away, which is the same rule for an
+// ordinary class (measured: after Plain's get(), b.v is a null handle).
+// TestGenericInstanceStringFieldKeepsItsOwnShape pins same-named fields and methods keeping
 // separate shapes across instances: Box<int>.get() yields a number, Box<string>.get() yields
 // text, each reading its own offset with its own kind. Nothing reads b.v after length(b.get()):
 // a `return v` inside a method takes the field's value away, which is the same rule for an
@@ -290,11 +288,10 @@ console.print(a.get())
 	}
 }
 
-// TestGenericInstanceBodyMintsAnotherInstance 钉住体里再生成新实例那一条路：
-// `Maker<int>.make()` 造的是 `Box<string>`。排队那一处要接着把新生成的这一份查完、落完，
-// 不然它的方法体没人查、发码时报的是"这一处的类型没记上"。
-//
-// en: TestGenericInstanceBodyMintsAnotherInstance pins minting inside a body: Maker<int>.make()
+// TestGenericInstanceBodyMintsAnotherInstance pins minting inside a body: Maker<int>.make()
+// builds Box<string>. The queue has to keep draining until that one is checked and lowered too,
+// or nobody would have checked its body and lowering would report an unrecorded type.
+// TestGenericInstanceBodyMintsAnotherInstance pins minting inside a body: Maker<int>.make()
 // builds Box<string>. The queue has to keep draining until that one is checked and lowered too,
 // or nobody would have checked its body and lowering would report an unrecorded type.
 func TestGenericInstanceBodyMintsAnotherInstance(t *testing.T) {
@@ -329,11 +326,11 @@ console.print(b.get(), m.own())
 	}
 }
 
-// TestGenericInstanceMethodReleasesItsBlock 钉住方法体那一族的内存归还：
-// `Box<string>` 的一份对象在名字走到尽头时按实例那一条形状归还，方法调用本身不多留一块。
-// 判据与算法沿用 heapSlope 那一条说明（200 轮与 5000 轮取差值）。
-//
-// en: TestGenericInstanceMethodReleasesItsBlock pins releasing across method calls: a
+// TestGenericInstanceMethodReleasesItsBlock pins releasing across method calls: a
+// Box<string> object is freed along its instance's shape entry when the name reaches the end of
+// its stretch, and the call itself leaves no extra block. The per-round test follows
+// heapSlope's note (200 rounds against 5000).
+// TestGenericInstanceMethodReleasesItsBlock pins releasing across method calls: a
 // Box<string> object is freed along its instance's shape entry when the name reaches the end of
 // its stretch, and the call itself leaves no extra block. The per-round test follows
 // heapSlope's note (200 rounds against 5000).
@@ -358,13 +355,12 @@ console.print(total)
 	}
 }
 
-// TestGenericInstanceBoxAndUnbox 钉住实例能装箱、也能 `as Box<int>` 拆回来：
-// 块头本来就带一个类型字，这一层给每只实例排了一格，所以这一处现在就走通了
-// （`is` 与 `as` 带尖括号那两种写法都认，两份实例之间不自动转换；那一路另有
-// `TestIsAndAsPerInstanceRun` 钉着）。
-//
-// en: TestGenericInstanceBoxAndUnbox pins that an instance boxes and `as Box<int>` takes it
-// back: the block header already carries a type word and this layer gives each instance one, so
+// TestGenericInstanceBoxAndUnbox pins that an instance boxes and `as Box<int>` takes it
+// back: the block header already carries a runtime type tag and this layer gives each instance one, so
+// the path works today. Both `is` and `as` read the name with brackets, and no implicit
+// conversion runs between two instances - TestIsAndAsPerInstanceRun pins that side.
+// TestGenericInstanceBoxAndUnbox pins that an instance boxes and `as Box<int>` takes it
+// back: the block header already carries a runtime type tag and this layer gives each instance one, so
 // the path works today. Both `is` and `as` read the name with brackets, and no implicit
 // conversion runs between two instances - TestIsAndAsPerInstanceRun pins that side.
 func TestGenericInstanceBoxAndUnbox(t *testing.T) {
@@ -381,15 +377,14 @@ console.print(back.v)
 	}
 }
 
-// TestGenericFunctionInstancesAreSeparateCopies 钉住顶层泛型函数按实参各生成一份：
-// `twice(21)` 与 `twice("甲")` 是两个 IR 函数（`twice<int>`、`twice<string>`），
-// 中间码里也没有模板那一个名字带体的那份。
-// 泛型那一个参数收的是只读借用，所以 `Element` 这里只能配不参与归还的那几样：
-// 值类型与文本。可变的那一种（`class`、容器）交进去之后原样 `return` 出来会在检查那一处拒，
-// 这一族的形状由 `Holder<Item>` 那一条与下面 `TestGenericInstanceFreesItsBlock` 钉。
-//
-// en: TestGenericFunctionInstancesAreSeparateCopies pins one top-level generic function per
-// argument list: twice(21) and twice("甲") become two IR functions (twice<int>, twice<string>),
+// TestGenericFunctionInstancesAreSeparateCopies pins one top-level generic function per
+// argument list: twice(21) and twice("a") become two IR functions (twice<int>, twice<string>),
+// and the template's own name appears nowhere with a body. That generic parameter is a read-only
+// borrow (the read-only-argument rule), so Element only fits what takes no part in being returned - a value type
+// or text. Handing in something mutable and returning it unchanged is refused at the check, and
+// that shape is pinned by Holder<Item> below together with TestGenericInstanceFreesItsBlock.
+// TestGenericFunctionInstancesAreSeparateCopies pins one top-level generic function per
+// argument list: twice(21) and twice("a") become two IR functions (twice<int>, twice<string>),
 // and the template's own name appears nowhere with a body. That generic parameter is a read-only
 // borrow (the read-only-argument rule), so Element only fits what takes no part in being returned - a value type
 // or text. Handing in something mutable and returning it unchanged is refused at the check, and
@@ -429,11 +424,11 @@ console.print(a, b, c, d)
 	}
 }
 
-// TestGenericFunctionKeepsOwnership 钉住泛型函数那条路上的交出与归还：
-// 文本当实参交进去、原样返回，循环里每轮的块都要还掉。
-// 这里多算的那一遍表达式求值（推导要先知道实参的类型）不能把"交出去"记成两次。
-//
-// en: TestGenericFunctionKeepsOwnership pins hand-over and release along the generic function
+// TestGenericFunctionKeepsOwnership pins hand-over and release along the generic function
+// path: text handed in as an argument and returned unchanged must leave no block behind per
+// round. The extra evaluation inference needs (to learn each argument's type first) must not
+// count one hand-over twice.
+// TestGenericFunctionKeepsOwnership pins hand-over and release along the generic function
 // path: text handed in as an argument and returned unchanged must leave no block behind per
 // round. The extra evaluation inference needs (to learn each argument's type first) must not
 // count one hand-over twice.
@@ -454,11 +449,10 @@ console.print(total)
 	}
 }
 
-// TestMethodLevelTypeParamsRun 钉住方法自己带类型参数那一种：
-// 所属类那一层的实参与方法这一层的实参合在一张对照表里解参数类型，
-// 两种方法实参就是两个 IR 函数（`Cell<int>.take<string>` 与 `Cell<int>.take<int>`）。
-//
-// en: TestMethodLevelTypeParamsRun pins a method carrying its own type parameters: the class's
+// TestMethodLevelTypeParamsRun pins a method carrying its own type parameters: the class's
+// mapping and the method's own merge before parameters resolve, and two method arguments mean
+// two IR functions (Cell<int>.take<string> and Cell<int>.take<int>).
+// TestMethodLevelTypeParamsRun pins a method carrying its own type parameters: the class's
 // mapping and the method's own merge before parameters resolve, and two method arguments mean
 // two IR functions (Cell<int>.take<string> and Cell<int>.take<int>).
 func TestMethodLevelTypeParamsRun(t *testing.T) {
@@ -490,10 +484,9 @@ console.print(a.take("乙"), a.take(3), a.own())
 	}
 }
 
-// TestIsAndAsPerInstanceRun 钉住 `is` 与 `as` 认得出是哪一只实例：
-// 同一个盒子先问 `Box<int>` 得到真、再问 `Box<string>` 得到否，拆回来按实参那一只对得上。
-//
-// en: TestIsAndAsPerInstanceRun pins that is and as tell instances apart: the same box answers
+// TestIsAndAsPerInstanceRun pins that is and as tell instances apart: the same box answers
+// true to Box<int> and false to Box<string>, and the unbox follows the argument it actually is.
+// TestIsAndAsPerInstanceRun pins that is and as tell instances apart: the same box answers
 // true to Box<int> and false to Box<string>, and the unbox follows the argument it actually is.
 func TestIsAndAsPerInstanceRun(t *testing.T) {
 	src := `class Box<Content> {
@@ -511,7 +504,7 @@ let back:Box<string> = o as Box<string>
 console.print(back.get())
 `
 	got, code := run(t, src)
-	// 拆错那一只在运行期报 10011，那一行不会打出来。
+	// The wrongly split instance raises 10011 at run time, so that line is never printed.
 	// Unboxing the wrong instance throws 10011 at runtime, so that line never prints.
 	if !strings.HasPrefix(got, "true false\n") {
 		t.Fatalf("得到 %q 码 %d，要以 \"true false\n\" 开头", got, code)
@@ -521,12 +514,12 @@ console.print(back.get())
 	}
 }
 
-// TestGenericProductGrowthStaysLinear 钉住产物按实例份数长这件事是线性的：
-// 一份 `class Cell<T>` 带两个方法，声明不用、用一种实参、用三种实参，产物字节数一格一格加，
-// 三种实参那一份不超过"一种实参"那一档的四倍。
-// 这里比的是份数关系而不是绝对值：绝对数是产物按节对齐之后的读数，这一批里每一档恰好 512 字节。
-//
-// en: TestGenericProductGrowthStaysLinear pins that product size grows with the number of
+// TestGenericProductGrowthStaysLinear pins that product size grows with the number of
+// instances, linearly: one class Cell<T> with two methods, declared-but-unused, used with one
+// argument list, used with three - each step adds, and three stays under four times one. The
+// check compares the ratios, not absolute values: those are post-alignment figures, and in this
+// batch every step is exactly 512 bytes.
+// TestGenericProductGrowthStaysLinear pins that product size grows with the number of
 // instances, linearly: one class Cell<T> with two methods, declared-but-unused, used with one
 // argument list, used with three - each step adds, and three stays under four times one. The
 // check compares the ratios, not absolute values: those are post-alignment figures, and in this
@@ -563,8 +556,8 @@ console.print(a.get(), b.get(), c.get())
 	t.Logf("声明不用 %d 字节，一种实参 %d 字节，三种实参 %d 字节", zero, one, three)
 }
 
-// TestSampleGeneric 把整份 `samples/generic.nf` 编成真实产物跑一遍：一份声明按用到的类型各生成一份，
-// 屏幕上那五行就是两只实例、一只 struct、一次 `is` 与一次推出来的类型实参各答一次。
+// TestSampleGeneric compiles the whole `samples/generic.nf` into a real executable and runs it:
+// one declaration is generated per type used, and the five lines printed answer for two instances, one struct, one `is`, and one inferred type argument.
 func TestSampleGeneric(t *testing.T) {
 	const path = "../../../samples/generic.nf"
 	raw, err := os.ReadFile(path)

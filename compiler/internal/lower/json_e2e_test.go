@@ -78,7 +78,7 @@ for (i:int from 0 until length(lines)) {
     let line:string = lines[i] + ""
     let tree:Json = json.parse(line)
     if (tree == null) {
-        console.print("broken: " + json.explain(line))
+        console.print("bad:" + json.explain(line))
     } else {
         console.print(signature(tree))
     }
@@ -142,7 +142,7 @@ console.print(j)
 		{"the no-problem one is empty, the broken one states row and column clearly", `
 console.print(json.explain("[1, 2]"))
 console.print(json.explain("[1,"))
-`, "\n第 1 行第 4 列：这一片到这儿就断了，后头还差东西\n"},
+`, "\nline 1, column 4: input is truncated: the value is not finished\n"},
 		{"数组按下标摘一个，越界给 null", `
 let j:Json = json.parse("[10, 20, 30]")
 console.print(length(j))
@@ -174,7 +174,7 @@ console.print(j.to_text(), j["甲"].to_boolean(false))
 	}
 }
 
-// TestJSONHeapSlope 验证归属规则：解析一棵树且无人接住时，走完这一句一块内存也不留。
+// TestJSONHeapSlope checks ownership: parsing a tree with nobody catching it leaves no block behind at end of statement.
 func TestJSONHeapSlope(t *testing.T) {
 	cases := []struct {
 		name, tmpl string
@@ -222,7 +222,7 @@ console.print(total)
 	}
 }
 
-// TestJSONParseDeep 验证"深度嵌套不另设上限"：五百层嵌套数组能解析，最深一层能数出来。
+// TestJSONParseDeep checks "no separate limit for deep nesting": a 500-level nested array parses, and the deepest level can be counted.
 func TestJSONParseDeep(t *testing.T) {
 	got, code := run(t, `
 let deep:string = ""
@@ -240,7 +240,7 @@ while (length(inmost) == 1) {
 }
 console.print(inmost.kind(), length(inmost))
 `)
-	// 五百层每层只包含一个子层，所以最外层是 array 1，剥到尽头是空数组 array 0。
+	// Five hundred levels each contain one child, so the outermost is array 1 and the innermost is empty array 0.
 	if code != 0 || got != "array 1\narray 0\n" {
 		t.Fatalf("五百层套娃读不动：码 %d，输出 %q", code, got)
 	}

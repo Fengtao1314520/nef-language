@@ -2,15 +2,17 @@
 
 package check
 
-// 包导出的数（`export const`）在包外面按点号读得到。
+// A package-exported number (`export const`) is readable by dot outside the package.
 //
-// 先前只做了两样：`greet.make()` 是函数（check 侧 memberPkgFunc）、`greet.Pair` 是类型名
-// （resolveType 那一侧的双名分支），`greet.LIMIT` 这一种取一个数没有那条路，报的是
-// "这个包里没有导出 LIMIT"——名字明明写了 export。
+// Previously only two things were done: `greet.make()` is a function (check-side memberPkgFunc),
+// `greet.Pair` is a type name (the double-name branch on the resolveType side); `greet.LIMIT`,
+// which takes a number, had no such path and reported "this package does not export LIMIT" - the
+// name clearly had export written on it.
 //
-// 值类型这一侧没有归属问题：`const` 只能配值类型（检查在 def.go 的 hoistTopDecls），
-// 读出来就是一份数，不存在两个人拿着同一块。`export shared` 那一半定成不交给包外面，
-// 要交给外面就写一条函数。
+// The value-type side has no ownership problem: `const` can only pair with value types (checked
+// in def.go's hoistTopDecls), and reading it out is just a number, so there is no case of two
+// people holding the same block. The `export shared` half is defined as not handed to outside the
+// package; to hand it out, write a function.
 
 import "testing"
 
@@ -26,7 +28,8 @@ export method twice(n:int):int {
 }
 `
 
-// 正写的几种：直接读、参与算术、当实参、赋给一个名字。
+// Several correct spellings: read directly, participate in arithmetic, serve as an argument,
+// assign to a name.
 func TestPackageConstIsReadable(t *testing.T) {
 	errs := pkgRun(t, pkgConstSrc, `import greet from "libs/greet"
 
@@ -39,43 +42,43 @@ method later() {
 later()
 `)
 	if len(errs) > 0 {
-		t.Fatalf("包导出的数该读得到，实际报错：%v", msgs(errs))
+		t.Fatalf("a package-exported number should be readable, actual errors: %v", msgs(errs))
 	}
 }
 
-// 读出来的类型跟着走：把 int 那个数当文本用要拒绝。
+// The type read out follows: using the int number as text is rejected.
 func TestPackageConstKeepsItsType(t *testing.T) {
 	errs := pkgRun(t, pkgConstSrc, `import greet from "libs/greet"
 
 let s:string = greet.LIMIT
 console.print(s)
 `)
-	expectMsg(t, errs, "这里要的是 string，给的是 int；类型之间不自动转换")
+	expectMsg(t, errs, "expected string, got int; types do not convert automatically")
 }
 
 func TestPackageConstRefused(t *testing.T) {
-	t.Run("没写 export 的数", func(t *testing.T) {
+	t.Run("number without export", func(t *testing.T) {
 		errs := pkgRun(t, pkgConstSrc, `import greet from "libs/greet"
 
 console.print(greet.priv)
 `)
-		expectMsg(t, errs, "greet 里的 priv 没有写 export：包只把导出的东西给别人用")
+		expectMsg(t, errs, "greet member priv is not exported; packages only expose exported members")
 	})
 
-	t.Run("当函数叫", func(t *testing.T) {
+	t.Run("called as a function", func(t *testing.T) {
 		errs := pkgRun(t, pkgConstSrc, `import greet from "libs/greet"
 
 console.print(greet.LIMIT())
 `)
-		expectMsg(t, errs, "LIMIT 是包导出的数，不能加括号调用")
+		expectMsg(t, errs, "LIMIT is a package-exported number and cannot be called")
 	})
 
-	t.Run("shared 还读不到", func(t *testing.T) {
+	t.Run("shared still not readable", func(t *testing.T) {
 		errs := pkgRun(t, pkgConstSrc, `import greet from "libs/greet"
 
 console.print(greet.counter)
 `)
-		expectMsg(t, errs, "greet 里的 counter 是 export shared：它只在包里面共用，包外面读不到")
+		expectMsg(t, errs, "greet member counter is 'export shared': it is shared only inside the package and cannot be read outside")
 	})
 
 	t.Run("往它里面写", func(t *testing.T) {
@@ -84,7 +87,7 @@ console.print(greet.counter)
 greet.LIMIT = 3
 console.print(greet.LIMIT)
 `)
-		expectMsg(t, errs, "greet.LIMIT 是 const，声明之后不可改")
+		expectMsg(t, errs, "cannot assign to const 'greet.LIMIT'")
 	})
 
 	t.Run("自增减", func(t *testing.T) {
@@ -93,6 +96,6 @@ console.print(greet.LIMIT)
 greet.LIMIT++
 console.print(greet.LIMIT)
 `)
-		expectMsg(t, errs, "greet.LIMIT 是 const，不能自增减")
+		expectMsg(t, errs, "cannot increment or decrement const 'greet.LIMIT'")
 	})
 }

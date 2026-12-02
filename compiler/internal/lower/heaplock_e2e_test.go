@@ -1,11 +1,14 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// heaplock_e2e_test.go 钉堆锁那一条路走完了要放开。
+// heaplock_e2e_test.go pins that the heap lock path must be released after it finishes.
 //
-// 那一颗锁是不重入的：同一条线程拿着它再去拿就停在那里。@alloc 要不到内存的那一支因此必须
-// 先放开再走 @throw_walk——走路途中 @pop_handler 归还处理器记录要叫 @free，那一条也要拿锁。
-// 漏开放开的话，这一份程序不会报错，只会停住：接住块里再也分配不成，第二次的大请求也到不了
-// 抛出那一步。所以两条都用"接住之后还能继续分配"来钉，停住由 go test 的超时报出来。
+// That lock is non-reentrant: the same thread trying to take it again while holding it will stop
+// there. The @alloc branch that cannot get memory must therefore release first before walking
+// @throw_walk - during the walk, @pop_handler returning a handler record calls @free, which also
+// needs the lock.
+// If the release is missed, this program will not error, only stop: the catch block can no longer
+// allocate, and the second large request cannot even reach the throw step. So both are pinned
+// with "can still allocate after catching"; a stop is reported by go test's timeout.
 
 package lower_test
 
@@ -25,13 +28,14 @@ try {
 let xs:list<int> = [1, 2, 3]
 console.print(length(xs), xs[0])
 `)
-	want := "10091 向操作系统要不到内存\n3 1\n"
+	want := "10091 cannot get memory from the operating system\n3 1\n"
 	if got != want || code != 0 {
-		t.Fatalf("接住 10091 之后堆该照常用：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("after catching 10091, the heap should still work: \n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// 第二次同样太大的请求要再抛一次：锁若还握在手里，这一次连抛出都到不了。
+// A second equally too-large request must throw again: if the lock is still held, this time it
+// cannot even reach the throw.
 func TestOutOfMemoryTwiceThrowsTwice(t *testing.T) {
 	got, code := run(t, `
 let big:int = 4294967296
@@ -47,6 +51,6 @@ for (i:int from 0 until 2) {
 console.print(hits[0], hits[1], length(hits))
 `)
 	if want := "10091 10091 2\n"; got != want || code != 0 {
-		t.Fatalf("两次太大的请求要各抛一次：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("two too-large requests should each throw once: \n got %q code %d\nwant %q", got, code, want)
 	}
 }

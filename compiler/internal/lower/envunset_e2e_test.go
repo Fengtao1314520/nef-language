@@ -6,8 +6,9 @@ import (
 	"testing"
 )
 
-// TestUnsetEnvironmentVariable 覆盖这条规则的两头：删成之后 `get` 抛 10061 号，
-// 删一个本来就不存在的什么都不做、也不抛（与三个 remove 找不到目标时的形状一致）。
+// TestUnsetEnvironmentVariable covers both ends of this rule: after successful deletion, `get`
+// throws 10061; deleting one that does not exist does nothing and does not throw (consistent with
+// the shape when the three removes cannot find their target).
 func TestUnsetEnvironmentVariable(t *testing.T) {
 	got, code := run(t, `
 environment.set("NF_UNSET_DEMO", "1")
@@ -23,12 +24,13 @@ console.print("删第二次也没事")
 `)
 	want := "1\n10061\n删第二次也没事\n"
 	if got != want || code != 0 {
-		t.Fatalf("删环境变量不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("deleting environment variable is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestUnsetBadNameThrows 名字坏到系统调用不接受（`=` 是环境变量名的分隔符）时，走的仍是
-// environment 这一组共同的默认错误码 10060 号——同一组函数对坏名字的处理结果必须一致。
+// TestUnsetBadNameThrows: when the name is so bad the system call does not accept it (`=` is the
+// separator for environment variable names), it still goes through the environment group's common
+// default error code 10060 - the same group of functions must handle bad names consistently.
 func TestUnsetBadNameThrows(t *testing.T) {
 	got, code := run(t, `
 try {
@@ -38,14 +40,14 @@ try {
     console.print(c, m)
 }
 `)
-	want := "10060 环境这一处没办成\n"
+	want := "10060 environment operation failed\n"
 	if got != want || code != 0 {
-		t.Fatalf("坏名字该抛 10060：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("bad name should throw 10060:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestUnsetBorrowsItsName 名字按只读借用算：`unset` 不收留传进去的那一段文本，
-// 所以每一圈拿同一个名字去删，多跑一圈不多要一个字节。
+// TestUnsetBorrowsItsName: the name counts as a read-only borrow: `unset` does not keep the text
+// passed in, so each round deleting with the same name does not ask for one extra byte.
 func TestUnsetBorrowsItsName(t *testing.T) {
 	per := heapSlope(t, `
 for (i:int from 0 until @N@) {
@@ -54,19 +56,22 @@ for (i:int from 0 until @N@) {
 console.print("跑完了")
 `)
 	if per > 2 {
-		t.Fatalf("删环境变量每圈还留 %v 字节，参数那一头不该收留名字", per)
+		t.Fatalf("deleting environment variable still leaves %v bytes per round, the argument side should not keep the name", per)
 	}
 }
 
-// TestUnsetFreesTheAssembledName 名字是当场拼出来的那一种（`"NF_UNSET" + number.to_string(...)`）：
-// 运算符两个操作数只读一次、谁都不收留，所以右边那一段"这一轮才拼出来的"到这一层尽头就没有人
-// 认得了，当场归还。每轮不多要一个字节。
+// TestUnsetFreesTheAssembledName: the name is the kind assembled on the spot
+// (`"NF_UNSET" + number.to_string(...)`): the operator reads both operands once and keeps
+// neither, so the right-hand side "just assembled this round" is unknown to anyone at the end of
+// that layer and is returned there. No extra byte per round.
 //
-// 这一条原先固定的是"每轮 32 字节"——运算符那两个操作数落在"式子中间那一步"那一族之外
-// （登记只在标准库那几条只读借用的参数窗口上做），拼出来的那一段没人还。收掉之后改为要求 0；
-// 同一族剩下的部分（`xs[0][0]` 那一种读走）仍由 midread／heap 那两组钉子管着。
+// This test used to pin "32 bytes per round" - the operator's two operands fell outside the
+// "middle step of an expression" family (registration only happens in the standard library's
+// read-only borrow argument windows), and the assembled segment was not returned by anyone. After
+// fixing, changed to require 0; the remaining part of the same family (the `xs[0][0]` kind of
+// read) is still managed by the midread/heap groups of pins.
 //
-// en: The name is assembled on the spot (`"NF_UNSET" + number.to_string(...)`). A binary operator
+// The name is assembled on the spot (`"NF_UNSET" + number.to_string(...)`). A binary operator
 // reads both operands once and keeps neither, so the freshly assembled right-hand side is unknown
 // to anyone at the end of that layer and is returned there - no extra byte per round. This test
 // used to pin 32 bytes a round, the state before fresh operands were registered at the operator's
@@ -83,9 +88,9 @@ console.print("跑完了")
 	}
 }
 
-// TestEnvironmentNames 钉 environment.names()：返回当前进程所有环境变量的名字，
-// 一份 list<string>；只列名字不列值。用 set 放进去一个独有的名字，确认它出现在表里，
-// 每轮造的表到句子尽头就归还（两百轮与两千轮堆读数相同）。
+// TestEnvironmentNames pins environment.names(): it returns the names of all environment variables in
+// the current process as a `list<string>`, listing names only and no values. A unique name is added
+// with set to confirm it appears in the table, and each round's table is returned at end of statement (200 and 2,000 rounds measure the same heap).
 func TestEnvironmentNames(t *testing.T) {
 	got, code := run(t, `
 environment.set("NEF_ENV_NAMES_PROBE", "值甲")
@@ -98,7 +103,7 @@ console.print(found, length(xs) > 0)
 environment.unset("NEF_ENV_NAMES_PROBE")
 `)
 	if got != "true true\n" || code != 0 {
-		t.Fatalf("environment.names 不对：got %q 码 %d", got, code)
+		t.Fatalf("environment.names 不对: got %q 码 %d", got, code)
 	}
 	slope := heapSlope(t, `for (i:int from 0 until @N@) { let xs:list<string> = environment.names() }`)
 	if slope > 2 {

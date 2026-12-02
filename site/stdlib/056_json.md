@@ -93,7 +93,7 @@ console.print(json.explain("[1, 2]"))
 
 ```text
 true
-第 1 行第 15 列：这里该是一个值
+line 1, column 15: expected a value here
 
 ```
 

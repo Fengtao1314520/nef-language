@@ -4,14 +4,18 @@ package check
 
 import "testing"
 
-// 写入与自增的路径中间还要再下一层时，在检查阶段拒绝（判成不支持）。
+// When the path of a write or self-increment needs to go one level deeper in the middle, it is
+// rejected at the checker stage (judged as unsupported).
 //
-// 中间那一步读的是容器位置、而且那个位置装的是引用类型时才拒绝：`xs[0][0] = 7`、`xs[0][0]++`、
-// `a[0].v = 7`（`a:list<Row>`，`Row` 是 `class`）。那一份是只读借用，容器那个位置还是持有者，
-// 写落在它上面就是改一个不属于这个名字的值；要改内层就分三步：摘出来、改、再写回容器。
-// 元素是值类型时不在这一条里：`xs[0].n = 3`、`d["甲"].n = 4` 与一次字段读的 `b.kids[0] = 7` 都写得进去。
+// Rejection happens when the middle step reads a container position and that position holds a
+// reference type: `xs[0][0] = 7`, `xs[0][0]++`, `a[0].v = 7` (`a:list<Row>`, `Row` is a `class`).
+// That copy is a read-only borrow; the container position is still the owner, and writing on it
+// changes a value that does not belong to this name; to change the inner level, do it in three
+// steps: take it out, change it, write it back to the container.
+// When the element is a value type, it is not in this rule: `xs[0].n = 3`, `d["A"].n = 4`, and a
+// single field read `b.kids[0] = 7` can all be written.
 func TestNestedWritePathRefused(t *testing.T) {
-	const want = "中间那个位置读了不拿走，改不到它的下一层：要改就先把它从容器里摘出来"
+	const want = "cannot mutate nested reference through borrowed container element; extract it first"
 	for _, src := range []string{
 		`let xs:list<list<int>> = [[1, 2]]
 xs[0][0] = 7`,
@@ -60,7 +64,8 @@ xs[0].n = 3`,
 }
 let d:dict<string, Rec> = {"甲": Rec { n: 1 }}
 d["甲"].n = 4`,
-		// 中间那一步是字段读走：句柄指的就是对象本身那一块，写得进去，不在这一条里
+		// The middle step is a field read-away: the handle points to the object itself, so it can
+		// be written, not in this rule
 		`class Row {
     kids:list<int>
 }

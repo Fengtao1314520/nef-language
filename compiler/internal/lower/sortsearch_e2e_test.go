@@ -8,13 +8,15 @@ import (
 	"testing"
 )
 
-// sortsearch_e2e_test.go 覆盖排序与查找相关的成员：
-// list.sort、list.index_of、string.index_of、string.starts_with、string.ends_with、dict.keys 与 dict.values，
-// 外加 math.square_root。适用范围（哪些类型能排、keys 与 values 返回什么）由 internal/check 的
-// member_range_test.go 验证，这一份只核对实际运行结果。
+// sortsearch_e2e_test.go covers sorting and searching related members:
+// list.sort, list.index_of, string.index_of, string.starts_with, string.ends_with, dict.keys and
+// dict.values, plus math.square_root. The scope (which types can be sorted, what keys and values
+// return) is verified by internal/check's member_range_test.go; this file only checks actual run
+// results.
 
-// TestListSortByKind 五种可比较类型各一次，再加一个 20 个元素、逆序排列的 list：
-// 归并排序要跑多轮，宽度超过 n 才结束，逆序输入对它代价最大。
+// TestListSortByKind: one pass for each of the five comparable types, plus a list of 20 elements
+// in reverse order: merge sort runs multiple rounds, ending only when the width exceeds n; reverse
+// input is the most costly for it.
 func TestListSortByKind(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [5, 3, 9, 1, 7]
@@ -50,8 +52,8 @@ let none:list<int> = []
 none.sort()
 console.print(none)
 `)
-	// 文本按 UTF-8 字节排：苹果 E8 打头，比 桃(E6 A1) 与 梨(E6 A8) 都大；
-	// 码点那一列同理，丙 4E19 < 乙 4E59 < 甲 7532。
+	// Text is sorted by UTF-8 bytes: one character starts with E8, larger than others starting with E6
+	// A1 or E6 A8; the code-point column agrees: 0x4E19 < 0x4E59 < 0x7532.
 	want := "[1, 3, 5, 7, 9]\n" +
 		"[\"桃\", \"梨\", \"苹果\", \"苹果\"]\n" +
 		"[-1.25, 0.5, 2.5, 2.5]\n" +
@@ -61,12 +63,14 @@ console.print(none)
 		"[7] 1\n" +
 		"[]\n"
 	if got != want || code != 0 {
-		t.Fatalf("五种排序不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("the five sorts are wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestListSortNonDecreasing 排完后每个位置都不大于其后位置，这是排序的核心不变量。
-// 输入含"重复值与负数"，两者都容易触发归并的边界错误。
+// TestListSortNonDecreasing: after sorting, each position is not greater than the one after it;
+// this is the core invariant of sorting.
+// The input contains "duplicate values and negative numbers"; both easily trigger merge boundary
+// errors.
 func TestListSortNonDecreasing(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [3, -1, 3, 0, -7, 12, -1, 0]
@@ -80,11 +84,11 @@ for (i:int from 1 until length(xs)) {
 console.print(bad, length(xs))
 `)
 	if got != "0 8\n" || code != 0 {
-		t.Fatalf("排完还有逆序：got %q 码 %d", got, code)
+		t.Fatalf("排完还有逆序: got %q 码 %d", got, code)
 	}
 }
 
-// TestListSortBumpsVersion 排序一次就是就地修改，正在遍历这个容器的循环下一轮抛 10033 号。
+// TestListSortBumpsVersion: sorting is an in-place change, and a loop walking the container raises 10033 on its next round.
 func TestListSortBumpsVersion(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [3, 1, 2]
@@ -99,7 +103,7 @@ console.print("跑完了")
 	}
 }
 
-// TestIndexRuns 验证找位置：整数按 64 位比较、文本按内容比较（与 remove 同一规则），找不到都返回 -1。
+// TestIndexRuns checks searching: integers compare as 64 bits and text by content (same rule as remove), and a miss returns -1 in both cases.
 func TestIndexRuns(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [4, 8, 15, 16, 23, 42]
@@ -110,14 +114,14 @@ let s:string = "第一段/第二段"
 console.print(s.index_of("/"), s.index_of("没有"), s.index_of(""))
 console.print(s.index_of("第二"), s.index_of("段"))
 `)
-	// 计的是码点不是字节：第二段从第 4 个码点起；"段"第一次命中在第 2 个位置。
+	// Counts are code points, not bytes: the second segment starts at the fourth code point; the first match for "segment" is at position two.
 	want := "3 -1\n2 -1\n3 -1 0\n4 2\n"
 	if got != want || code != 0 {
 		t.Fatalf("找位置不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 }
 
-// TestStringEdges 验证前后缀判断：匹配为真、不匹配为假、空串在两端都算匹配。
+// TestStringEdges checks prefix and suffix tests: a match is true, a mismatch false, and empty text matches at both ends.
 func TestStringEdges(t *testing.T) {
 	got, code := run(t, `
 let s:string = "第一段/第二段"
@@ -134,8 +138,8 @@ console.print(s.starts_with(s), s.ends_with(s))
 	}
 }
 
-// TestDictKeysAndValues 键与值各返回一份 list。顺序本不保证，所以两份都排序后再比较；
-// keys 返回的是拷贝，对它排序不影响原来的 dict。
+// TestDictKeysAndValues checks that keys and values each return a list. Order is not guaranteed, so both are sorted before comparison;
+// keys returns copies, so sorting it does not affect the dict.
 func TestDictKeysAndValues(t *testing.T) {
 	got, code := run(t, `
 let d:dict<string, int> = {"b": 2, "a": 1, "c": 3}
@@ -160,7 +164,7 @@ console.print(ek, ev)
 let empty:dict<string, int> = {}
 console.print(length(empty.keys()), length(empty.values()))
 `)
-	// 值那一条：乙 E4 打头、甲 E7 打头，按字节排乙在前。
+	// For values: one starts with E4 and another with E7, so byte order puts the E4 value first.
 	want := "[\"a\", \"b\", \"c\"] [1, 2, 3]\n" +
 		"3 1 3\n" +
 		"[1, 2, 3]\n" +
@@ -171,8 +175,8 @@ console.print(length(empty.keys()), length(empty.values()))
 	}
 }
 
-// TestListIndexOnMovedSlot 把一个位置摘出来之后，原来的值在这条表里再也找不到（返回 -1），
-// 后面的元素依次顶上来。读一个位置不拿走值，所以这一条只有配合 `remove_at` 才谈得上。
+// TestListIndexOnMovedSlot checks that after a slot is taken out, the old value can no longer be found in this list (it returns -1),
+// while later elements shift up. Reading a slot does not take the value, so this only applies together with `remove_at`.
 func TestListIndexOnMovedSlot(t *testing.T) {
 	got, code := run(t, `
 let ws:list<string> = ["甲", "乙", "丙"]
@@ -185,7 +189,7 @@ console.print(ws.index_of("甲"), ws.index_of("乙"), first, length(ws))
 	}
 }
 
-// TestMathSquareRoot 开方：正数照 IEEE、零还是零、负数返回 NaN（不抛）。
+// TestMathSquareRoot checks square root: positive values follow IEEE, zero stays zero, and a negative value returns NaN (no raise).
 func TestMathSquareRoot(t *testing.T) {
 	got, code := run(t, `
 console.print(math.square_root(9.0), math.square_root(2.0))
@@ -200,8 +204,8 @@ console.print(side, math.square_root(side * side))
 	}
 }
 
-// TestKeysValuesOfBigDict 四十个键必然触发再散列搬家；搬完之后再取一次 keys，
-// 游标计算错误会在这里暴露。键按 UTF-8 字节排序，第一个是"键0"、最后一个是"键9"。
+// TestKeysValuesOfBigDict checks that forty keys necessarily trigger a rehash and move; taking keys again afterwards
+// exposes cursor bugs here. Keys are sorted by UTF-8 bytes, so the first is "key0" and the last is "key9".
 func TestKeysValuesOfBigDict(t *testing.T) {
 	var src strings.Builder
 	src.WriteString("let d:dict<string, int> = {}\n")

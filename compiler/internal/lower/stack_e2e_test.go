@@ -1,13 +1,13 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// stack_e2e_test.go 覆盖"调用嵌套过深"的行为：栈用完的退出码与对应提示。
+// stack_e2e_test.go covers "call nesting too deep": the exit code and message when the stack runs out.
 //
-// 这条检查的作用：它在每帧开头加了一段不到十个字节的比较，正常程序感知不到差别；
-// 只有把栈真正用完才能看到它是否生效。生效时的行为是"打印一条提示再退出码 1"，
-// 而不是让进程被操作系统崩溃终止——那正是加这道检查之前唯一会发生的事。
+// The guard adds a comparison under ten bytes at the start of each frame; normal programs cannot
+// tell the difference, and only real exhaustion shows whether it works. When it does, the process
+// prints one message and exits with code 1 instead of being killed by the operating system - the only outcome before the guard existed.
 //
-// 两份源文件放在 `testdata/stack/`，与 `cmd/nf` 共用：同一份源码在直跑与产物两条路径上
-// 必须输出同一条提示，分开编写就无法保证一致（两条路径的并排比较在 cmd/nf 的测试里）。
+// Both sources live in `testdata/stack/` and are shared with `cmd/nf`: the same source must print
+// the same message when run directly and when run as a built executable; writing them twice would break that (cmd/nf compares the two paths side by side).
 package lower_test
 
 import (
@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-const stackLine = "出错了（10093）：调用套得太深，栈用完了\n"
+const stackLine = "error (10093): call nesting too deep, stack exhausted\n"
 
 func stackFixture(t *testing.T, name string) string {
 	t.Helper()
@@ -27,7 +27,7 @@ func stackFixture(t *testing.T, name string) string {
 	return string(src)
 }
 
-// TestStackGuardPrintsOneLine 实际运行产物：栈用完之后打印的就是那条提示，退出码 1。
+// TestStackGuardPrintsOneLine runs the built executable: after stack exhaustion it prints exactly that message and exits 1.
 func TestStackGuardPrintsOneLine(t *testing.T) {
 	got, code := run(t, stackFixture(t, "deep.nf"))
 	if got != stackLine || code != 1 {
@@ -35,7 +35,7 @@ func TestStackGuardPrintsOneLine(t *testing.T) {
 	}
 }
 
-// TestStackGuardKeepsLegalDepth 验证"未到上限就不报错"：5000 层递归正常算完、正常退出码 0。
+// TestStackGuardKeepsLegalDepth checks "no error below the limit": 5,000 levels of recursion complete normally and exit 0.
 func TestStackGuardKeepsLegalDepth(t *testing.T) {
 	got, code := run(t, stackFixture(t, "legal.nf"))
 	if got != "10000\n" || code != 0 {

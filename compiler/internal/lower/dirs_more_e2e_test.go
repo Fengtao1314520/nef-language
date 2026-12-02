@@ -9,12 +9,14 @@ import (
 	"testing"
 )
 
-// dirs_more_e2e_test.go 覆盖两条目录与复制相关的成员：
-// file.copy 整份复制（目标存在则覆盖，与 file.write 处理一致），
-// file.ensure_directories 把缺失的几层一次建齐（只用 kernel32 的 CreateDirectoryW 一层一层建）。
-// 两条都在临时目录里真实创建和删除。
+// dirs_more_e2e_test.go covers two directory and copy-related members:
+// file.copy copies the whole file (overwrites if the target exists, consistent with file.write),
+// file.ensure_directories creates all missing levels at once (using only kernel32's
+// CreateDirectoryW, one level at a time).
+// Both actually create and delete in a temporary directory.
 
-// TestFileCopyOverwrites 复制一份、再复制一份覆盖；错误码分两头：源不存在是 10041，目标是目录是 10042。
+// TestFileCopyOverwrites: copy one, then copy again to overwrite; error codes split two ways:
+// source not existing is 10041, target being a directory is 10042.
 func TestFileCopyOverwrites(t *testing.T) {
 	dir := t.TempDir()
 	d := filepath.ToSlash(dir)
@@ -33,22 +35,22 @@ console.print(file.exists(src), file.exists(dst))
 `)
 	want := "一 3\n二二三 9\ntrue true\n"
 	if got != want || code != 0 {
-		t.Fatalf("复制那一条不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("the copy case is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 
 	got, code = run(t, `file.copy("`+d+`/没有这个文件.txt", "`+dst+`")`)
-	if code != 1 || !strings.Contains(got, "10041）：读不到这个文件") {
-		t.Fatalf("源不在得到 %q 码 %d，要 10041 那一句", got, code)
+	if code != 1 || !strings.Contains(got, "10041): cannot read this file") {
+		t.Fatalf("source not present got %q code %d, want the 10041 message", got, code)
 	}
-	// 目标是一个目录：CopyFileW 不接受这种输入，报"写不进去"
+	// Target is a directory: CopyFileW does not accept this input, reports "cannot write"
 	got, code = run(t, `file.copy("`+src+`", "`+d+`")`)
-	if code != 1 || !strings.Contains(got, "10042）：写不进去这个文件") {
-		t.Fatalf("目标是目录得到 %q 码 %d，要 10042 那一句", got, code)
+	if code != 1 || !strings.Contains(got, "10042): cannot write to this file") {
+		t.Fatalf("target is a directory got %q code %d, want the 10042 message", got, code)
 	}
-	// 复制按字节进行：二进制内容复制后不得改变
+	// Copy is byte-by-byte: binary content must not change after copying
 	bin := d + "/二进制.bin"
 	if err := os.WriteFile(bin, []byte{0xFF, 0xFE, 0x00, 0x41}, 0o644); err != nil {
-		t.Fatalf("备料失败：%v", err)
+		t.Fatalf("setup failed: %v", err)
 	}
 	got, code = run(t, `
 let a:string = "`+bin+`"
@@ -66,13 +68,15 @@ for (i:int from 0 until length(left)) {
 console.print(bad)
 `)
 	if got != "4 4\n0\n" || code != 0 {
-		t.Fatalf("按字节复制变了样：got %q 码 %d", got, code)
+		t.Fatalf("byte-by-byte copy changed: got %q code %d", got, code)
 	}
 }
 
-// TestFileCreateDirectories 一次建齐三层、已经齐了再调用一次、上一段是文件时返回 false。
-// 与单层版本的分别是判定语义：那一条判定"有没有新建成一层"（已存在算 false），
-// 这一条判定"这条路径上的目录齐了没有"（本来就齐的算 true）。
+// TestFileCreateDirectories: creates three levels at once, calls again when already complete,
+// returns false when the previous segment is a file.
+// The difference from the single-level version is the judgment semantics: that one judges "was a
+// new level created" (existing counts as false), this one judges "are the directories on this path
+// complete" (already complete counts as true).
 func TestFileCreateDirectories(t *testing.T) {
 	dir := t.TempDir()
 	d := filepath.ToSlash(dir)
@@ -96,7 +100,7 @@ console.print(file.ensure_directories("`+d+`/丁"))
 		t.Fatalf("程序说建齐了，磁盘上却没有：%v", err)
 	}
 
-	// 只传最后一层名字时，它建的是一层（与单层版本一致：已经存在算 true，因为判定的是"齐没齐"）
+	// existing directory answers true because the test is whether the chain is complete).
 	one := filepath.ToSlash(filepath.Join(dir, "单独一层"))
 	got, code = run(t, `
 let one:string = "`+one+`"
@@ -107,10 +111,10 @@ console.print(file.is_directory(one))
 		t.Fatalf("单层那一条走多层这条路得到 %q 码 %d", got, code)
 	}
 
-	// 路径长到无法转换成宽字符，抛 10051 那一句，与其余路径转换问题同一个号（不是"建不出来"）
+	// conversion problems (not "could not create").
 	long := strings.Repeat("很长", 4000)
 	got, code = run(t, `console.print(file.ensure_directories("`+long+`"))`)
-	if code != 1 || !strings.Contains(got, "10051）：") {
+	if code != 1 || !strings.Contains(got, "10051): ") {
 		t.Fatalf("长得离谱的路径得到 %q 码 %d，要 10051 那一句", got, code)
 	}
 }

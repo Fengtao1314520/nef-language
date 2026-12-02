@@ -41,7 +41,7 @@ const greeting:string = "你好"     // 可以：文本不可变，没有第二�
 ```
 
 ```nf-bad
-const items:list<string> = ["书包"]   // 报：const 只能配值类型，这里是 list<string>
+const items:list<string> = ["书包"]   // 报：'const' requires a value type or string, got list<string>
 ```
 
 `list` 属于引用类型，`const` 管不住它：名字不能改，指着的对象里面的内容照旧能改；再把它交出去一次（接给一个名字、写进容器或字段、装箱，都是交出），这个名字当场失效，`const` 反而名不副实。
@@ -102,8 +102,8 @@ if (maybe != null) {
 赋值和传参都不做隐式转换，类型不匹配就是错误，形式上再接近也不行：
 
 ```nf-bad
-let total:float = 3       // 报：这里要的是 float，给的是 int；类型之间不自动转换
-let ok:boolean = 1        // 报：这里要的是 boolean，给的是 int；类型之间不自动转换
+let total:float = 3       // 报：expected float, got int; types do not convert automatically
+let ok:boolean = 1        // 报：expected boolean, got int; types do not convert automatically
 ```
 
 需要转换就显式写出来：`3 as float`、`3.9 as int`。类型转换的规则在[数字与小数](/learn/024_numbers)里详细说明。

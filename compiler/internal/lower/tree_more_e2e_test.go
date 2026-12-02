@@ -9,22 +9,24 @@ import (
 	"testing"
 )
 
-// tree_more_e2e_test.go 覆盖遍历目录树的两个成员：
-// file.list_names_tree 返回整棵树的所有全路径（目录本身也计入一条），
-// file.remove_tree 递归删除目录及其内容。两个成员都在临时目录里真实创建和删除。
-// 同时固定枚举使用的模式串：`*` 后面必须紧跟一个 0，
-// 否则上一轮残留的名字尾巴会延续，第二次枚举会变成"按那个尾巴筛选"。
+// tree_more_e2e_test.go covers the two members for traversing directory trees:
+// file.list_names_tree returns all full paths of the entire tree (the directory itself also counts
+// as one entry), file.remove_tree recursively deletes a directory and its contents. Both members
+// actually create and delete in a temporary directory.
+// Also pins the pattern string used for enumeration: `*` must be immediately followed by a 0,
+// otherwise the leftover name tail from the previous round will continue, and the second
+// enumeration will become "filter by that tail".
 
-// buildTree 构造下面这棵目录树：
+// buildTree constructs the following directory tree:
 //
-//	根/甲.txt
-//	根/乙/丙.txt
-//	根/乙/丁/戊.txt
+//	root/a.txt
+//	root/b/c.txt
+//	root/b/d/e.txt
 func buildTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "乙", "丁"), 0o755); err != nil {
-		t.Fatalf("备料失败：%v", err)
+		t.Fatalf("setup failed: %v", err)
 	}
 	for name, body := range map[string]string{
 		"甲.txt":                          "一",
@@ -32,7 +34,7 @@ func buildTree(t *testing.T) string {
 		filepath.Join("乙", "丁", "戊.txt"): "三三三",
 	} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
-			t.Fatalf("备料失败：%v", err)
+			t.Fatalf("setup failed: %v", err)
 		}
 	}
 	return filepath.ToSlash(root)
@@ -40,7 +42,8 @@ func buildTree(t *testing.T) string {
 
 func TestFileWalkPathsTree(t *testing.T) {
 	d := buildTree(t)
-	// 根路径末尾带分隔符传入：返回的分隔符跟随它，期望串里不混用两种斜杠
+	// Root path passed in with a trailing separator: the returned separator follows it, no mixing
+	// of two kinds of slashes in the expected string
 	got, code := run(t, `
 let root:string = "`+d+`/"
 let xs:list<string> = file.list_names_tree(root)
@@ -50,8 +53,9 @@ for (i:int from 0 until length(xs)) {
     console.print(xs[i])
 }
 `)
-	// 根路径末尾带分隔符时，第一层就使用该分隔符；更深层的名字本身不再带分隔符，
-	// 补的是本机的 `\`——这两点遵循 file.list_names_paths 早已定下的写法。
+	// When the root path ends with a separator, the first level uses that separator; deeper level
+	// names themselves no longer carry a separator, what is added is the local `\` - these two
+	// points follow the convention already established by file.list_names_paths.
 	want := "5\n" +
 		d + "/乙\n" +
 		d + "/乙\\丁\n" +
@@ -59,26 +63,26 @@ for (i:int from 0 until length(xs)) {
 		d + "/乙\\丙.txt\n" +
 		d + "/甲.txt\n"
 	if got != want || code != 0 {
-		t.Fatalf("整棵树的全路径不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("full paths of the entire tree are wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 
-	// 根不存在与根是文件：两条都报 10043，与 file.list_names_paths 的答复一致
+	// Root does not exist and root is a file: both report 10043, consistent with file.list_names_paths' reply
 	for _, probe := range []string{d + "/没有这一层", d + "/甲.txt"} {
 		got, code = run(t, `console.print(length(file.list_names_tree("`+probe+`")))`)
-		if code != 1 || !strings.Contains(got, "10043）：打不开这个目录") {
-			t.Fatalf("%q 得到 %q 码 %d，要 10043 那一句", probe, got, code)
+		if code != 1 || !strings.Contains(got, "10043): cannot open this directory") {
+			t.Fatalf("%q got %q code %d, want the 10043 message", probe, got, code)
 		}
 	}
-	// 空目录：只含 . 与 ..，返回的是空列表
+	// Empty directory: contains only . and .., returns an empty list
 	empty := filepath.ToSlash(t.TempDir())
 	got, code = run(t, `console.print(length(file.list_names_tree("`+empty+`")))`)
 	if got != "0\n" || code != 0 {
-		t.Fatalf("空目录得到 %q 码 %d，要 0", got, code)
+		t.Fatalf("empty directory got %q code %d, want 0", got, code)
 	}
 }
 
-// TestFileWalkDepthCap 验证深度上限：七十层的链条若一次钻到底不会终止，第 64 层是刚设定的上限。
-// 触顶后返回已枚举的层级——既不挂住，也不抛出。
+// TestFileWalkDepthCap checks the depth limit: a seventy-level chain would never terminate if walked all at once, and level 64 is the newly set bound.
+// On reaching the cap it returns the levels already enumerated - neither hanging nor raising.
 func TestFileWalkDepthCap(t *testing.T) {
 	root := t.TempDir()
 	p := root
@@ -95,7 +99,7 @@ let xs:list<string> = file.list_names_tree(root)
 console.print(length(xs))
 console.print(file.is_directory("`+d+`/a/a"))
 `)
-	// 第 64 层的条目仍会被记入名单，只是不再继续递归，所以结果有 65 条而不是 70 条
+	// The entry at level 64 is still recorded in the list, only recursion stops there, so there are 65 entries rather than 70 in the result.
 	if got != "65\ntrue\n" || code != 0 {
 		t.Fatalf("七十层的链得到 %q 码 %d，要 65 条与上一层还在", got, code)
 	}
@@ -121,25 +125,25 @@ console.print(file.exists(root))
 		t.Fatalf("程序说根删掉了，磁盘上还在：%v", err)
 	}
 
-	// 根不存在：10043，与 file.list_names_tree 一致（它内部调用的就是同一条例程）
+	// A missing root: 10043, consistent with file.list_names_tree (it calls the same routine internally)
 	got, code = run(t, `file.remove_tree("`+d+`/没有这一层")`)
-	if code != 1 || !strings.Contains(got, "10043）：打不开这个目录") {
+	if code != 1 || !strings.Contains(got, "10043): cannot open this directory") {
 		t.Fatalf("根不在得到 %q 码 %d，要 10043 那一句", got, code)
 	}
-	// 根是一个文件：同样报 10043，它不是可遍历的目录
+	// A root that is a file: also 10043, since it is not a directory that can be walked
 	fileSide := filepath.ToSlash(t.TempDir())
 	if err := os.WriteFile(filepath.Join(fileSide, "乙.txt"), []byte("一"), 0o644); err != nil {
 		t.Fatalf("备料失败：%v", err)
 	}
 	got, code = run(t, `file.remove_tree("`+fileSide+`/乙.txt")`)
-	if code != 1 || !strings.Contains(got, "10043）：打不开这个目录") {
+	if code != 1 || !strings.Contains(got, "10043): cannot open this directory") {
 		t.Fatalf("根是文件得到 %q 码 %d，要 10043 那一句", got, code)
 	}
 }
 
-// TestEnumerationPatternNotSticky 固定模式串的结尾：`*` 后面的那个 0 必须写。
-// 对同一目录连续查询三次全路径，每次应返回同样的两条；查询过全路径形式之后
-// 再查询只含名字的形式，也仍是两条。v0.2.0 版本这里行为错误：第二次起只返回按残留尾巴筛选出的一条。
+// TestEnumerationPatternNotSticky pins the end of the pattern string: the trailing 0 after `*` must be written.
+// Querying the same directory three times in a row for full paths must return the same two entries each time; after a full-path
+// query, a name-only query must still return two. In v0.2.0 this was broken: from the second query on, only the one entry matching a leftover suffix was returned.
 func TestEnumerationPatternNotSticky(t *testing.T) {
 	d := buildTree(t)
 	got, code := run(t, `
@@ -161,7 +165,7 @@ console.print(length(again))
 		t.Fatalf("连着问三次全路径不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// 遍历完一棵树后再查询另一目录：模式串是同一块缓冲区，遍历期间写入过名字，这里仍应全量返回
+	// After walking one tree, querying another directory must still return everything: the pattern is one shared buffer that was filled with names during the walk.
 	other := filepath.ToSlash(t.TempDir())
 	if err := os.WriteFile(filepath.Join(other, "丙.txt"), []byte("一"), 0o644); err != nil {
 		t.Fatalf("备料失败：%v", err)
@@ -178,7 +182,7 @@ console.print(length(file.list_names_tree("`+other+`")))
 	}
 }
 
-// TestWalkHeap 两万圈各遍历一棵三个条目的树：list、其中每一份文本、栈上的节点都应完整释放。
+// TestWalkHeap walks a three-entry tree 20,000 times: the list, each text in it, and the stack nodes must all be released.
 func TestWalkHeap(t *testing.T) {
 	d := buildTree(t)
 	if used := heapAt(t, `

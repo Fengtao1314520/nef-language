@@ -1,18 +1,18 @@
-// web_test 这一层的实际运行检查：起一个浏览器、连上、发两条浏览器层的命令，
-// 再开一页并附加、读得出标题、截一张图落成文件。
+// Live check of the web_test layer: start a browser, connect, send two browser-level commands,
+// then open one page and attach, read the title, and save a screenshot.
 //
-// 跑法（在仓库根，浏览器路径、一只空的个人资料目录、那一页的网址从命令行进来）：
+// Run from the repository root with a browser path, an empty profile directory and the page URL:
 //
-//	./nf.exe webtest/selftest/live_check.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" /临时/profile file:///<仓库目录>/webtest/fixtures/form.html
+//	./nf.exe webtest/selftest/live_check.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" /tmp/profile file:///<repo>/webtest/fixtures/form.html
 //
-// 清理干净就返回退出码 0。这一项检查会真起浏览器，所以它不跟 socket_check.nf、page_check.nf 同一组：
-// 那一组不起浏览器、不联网。
+// Clean shutdown returns exit code 0. This check starts a real browser, so it is not grouped with
+// socket_check.nf and page_check.nf: those do not start a browser and use no network.
 //
-// 答复里字段的形状（sessionId 在 result 位置里、一条消息切成几段）的原文已经取过一次，
-// 存在 selftest/data 那四份文本里，不起浏览器的检查用那份数据做。
+// The shape of reply fields (sessionId under result, one message split into fragments) was captured once
+// in the four texts under selftest/data; checks that do not start a browser use that data.
 //
-// 这一份里那几个名字（exe、profile、start_url）要连着使用几回：库侧收参数的位置是只读借用，
-// 传进去的是只读借用，交完名字仍在调用方手上。
+// The names exe, profile and start_url are used several times in a row: library parameters are read-only
+// borrows, so the caller keeps its names after passing them in.
 
 import wt from "libs/web_test"
 
@@ -25,7 +25,7 @@ console.print("起这个浏览器:", exe)
 let browser:wt.Browser = wt.start(exe, profile, 8000, 5000)
 console.print("调试端口:", browser.port())
 
-// 一、浏览器层的一条命令：答复里 result 下面那个位置取得到
+// 1. a browser-level command: the field under result in its reply can be read
 let first:string = browser.call("Browser.getVersion", "{}")
 let product:string = wt.reply_field(first, "product")
 if (product == null) {
@@ -34,7 +34,7 @@ if (product == null) {
 }
 console.print(" Browser.getVersion 返回:", product)
 
-// 二、命令的号往后走了，答复按号认得对
+// 2. command ids advance and replies are matched by id
 let second:string = browser.call("Target.getTargets", "{}")
 if (!second.contains("\"id\":2")) {
     console.print("第二条答复认不出自己的号:", wt.first_chars(second, 120))
@@ -46,7 +46,7 @@ if (!second.contains("targetInfos")) {
 }
 console.print("过  两条命令都按号认出来了")
 
-// 三、开一页并附加：返回的是 Page，页号在库里记着，命令都还走这一条连接
+// 3. open one page and attach: a Page is returned, its index is recorded in the library, and commands still use this connection
 let page:wt.Page = browser.open_page(start_url)
 let session:string = page.session_id()
 if (length(session) != 32) {
@@ -55,7 +55,7 @@ if (length(session) != 32) {
 }
 console.print("通过  打开一页并附加到它，sessionId 是 32 个字符")
 
-// 四、页面层的命令走到了：标题是从那一页里读出来的
+// 4. a page-level command reached the page: the title came from it
 let title:string = page.read_title()
 if (title != "登录") {
     console.print("标题读成:", wt.first_chars(title + "|", 60))
@@ -63,9 +63,9 @@ if (title != "登录") {
 }
 console.print("过  页面层的命令走到了（读得出那一页的标题）")
 
-// 五、截一张图落成文件。
-// 导航的答复只说"开始导航"，立刻截图会报 {"error":{"code":-32000,"message":"Not attached to
-// an active page"}}（实测），所以 open_page 里面已经等到这一页报成 complete 才返回来。
+// 5. save a screenshot to a file
+// The navigation reply only says navigation started; an immediate screenshot reports
+// {"error":{"code":-32000,"message":"Not attached to an active page"}} (verified), so open_page waits for complete before returning.
 page.screenshot(shot)
 let head:Bytes = file.read_bytes(shot)
 if (head[0] as int != 137) {

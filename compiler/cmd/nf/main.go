@@ -14,17 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// nf 的命令行入口。
-//
-// check 走前端：词法、语法、静态检查。build 走完整条链，出独立可执行文件。
-// ir 走到中间码那一步就停，把降级出来的三地址码打到标准输出，不落文件。
-// fmt 把一份源文件按编辑器那套规则排好，打到标准输出或 -w 原地写回（fmt.go）。
-// pack 把一个包的源文件装进一份 .nfpack 容器，不产可执行。
-// `nf 文件.nf 甲 乙` 在内存里编译完直接执行，不落中间文件（run_windows.go）。
-// lsp 起语言服务器：标准输入接收编辑器送来的报文，标准输出回波浪线（internal/ls）。
-// dap 起调试器：不带文件时是与编辑器通信的一侧，带文件与 --debuggee 时是被调试的子进程（dap_windows.go）。
-//
-// en: The command-line entry point of nf. check runs the front end: lexer,
+// The command-line entry point of nf. check runs the front end: lexer,
 // parser, static checker. build runs the whole chain and emits a standalone executable. ir
 // stops at the intermediate code and prints the three-address code produced by lowering to
 // standard output, writing no file. fmt lays out one source file with the editor's own rules,
@@ -55,20 +45,13 @@ import (
 	"neflang.org/nf/internal/pkgload"
 )
 
-// version 是编译器自己的版本号。仓库里没有发布流水线来管这个数字，所以默认写 dev，
-// 发出去的那一份用 -ldflags "-X main.version=v0.4.0" 注入。
-// 没有它的话，"这份 nf.exe 是哪一版编的"只能从文件修改时间推断。
-//
-// en: version is the compiler's own version number. The repository has no release pipeline to
+// version is the compiler's own version number. The repository has no release pipeline to
 // manage this figure, so it defaults to dev and the shipped copy injects it with -ldflags "-X
 // main.version=v0.4.0".
 // Without it, "which build is this nf.exe" could only be inferred from the file's timestamp.
 var version = "dev"
 
-// targetTriple 是这套工具链产物的平台。1.0 只出 Windows x64，所以固定写这一个值；
-// 换平台的那天要把它与后端一起改。
-//
-// en: targetTriple is the platform the tool chain produces for. Only Windows x64 ships in 1.0,
+// targetTriple is the platform the tool chain produces for. Only Windows x64 ships in 1.0,
 // so the value is fixed here; changing platform means changing it together with the backend.
 const targetTriple = "windows-x64"
 
@@ -135,10 +118,7 @@ func cmdCheck(args []string) int {
 	return 0
 }
 
-// compileIR 走完前端到中间码那一段：检查 → 降级。`nf ir` 到这里就停，
-// compileChain 在它后面接发射。任何一步不过都把错误信息原样打出来。
-//
-// en: compileIR runs front end through intermediate code: check then lower. `nf ir` stops here
+// compileIR runs front end through intermediate code: check then lower. `nf ir` stops here
 // and compileChain appends the emit step after it. Whatever step fails, its message is printed
 // verbatim.
 func compileIR(prog *check.Program) (*ir.Prog, bool) {
@@ -162,11 +142,7 @@ func compileIR(prog *check.Program) (*ir.Prog, bool) {
 	return p, true
 }
 
-// compileChain 走完前端到机器码那一段：检查 → 中间码 → 发射。
-// 返回装配器、数据布局与入口在代码里的偏移——出 exe 与"在内存里直接跑"两条路
-// 都在它后面各接自己那一步。任何一步不过都把错误信息原样打出来。
-//
-// en: compileChain runs front end through machine code: check, intermediate code, emit. It
+// compileChain runs front end through machine code: check, intermediate code, emit. It
 // returns the assembler, the data layout and the entry offset inside the code, because the two
 // paths - producing an exe and running straight out of memory - each append their own last
 // step after it. Whatever step fails, its message is printed verbatim.
@@ -185,9 +161,7 @@ func compileChain(prog *check.Program) (*codegen.Linker, *codegen.DataLayout, in
 	return l, d, entry, true
 }
 
-// compileAll 走完前端再到产物：检查 → 中间码 → 机器码 → PE 字节。
-//
-// en: compileAll runs front end all the way to the product: check, intermediate code, machine
+// compileAll runs front end all the way to the product: check, intermediate code, machine
 // code, PE bytes.
 func compileAll(prog *check.Program) ([]byte, bool) {
 	l, d, entry, ok := compileChain(prog)
@@ -202,12 +176,7 @@ func compileAll(prog *check.Program) ([]byte, bool) {
 	return exe, true
 }
 
-// cmdBuild 出一个独立可执行文件：默认与源文件同名同目录、加本机后缀，
-// -o 给的名字当作基本名——没带本机后缀就补上，已经带了就不叠第二次。
-// 产物自己就能跑，这台机器上不需要 nf，也不需要任何运行时。
-// 补后缀的原因：Windows 上没有后缀的文件双击打不开，别的程序按 "名字.exe" 去找也是"文件不存在"。
-//
-// en: cmdBuild produces one standalone executable: by default next to the source file
+// cmdBuild produces one standalone executable: by default next to the source file
 // with the same name plus the local suffix, while a name given by -o is taken as the base name -
 // the local suffix is added when it is missing and never doubled. The product
 // runs by itself - this machine needs neither nf nor any runtime. The suffix is added because on
@@ -256,14 +225,10 @@ func cmdBuild(args []string) int {
 	return 0
 }
 
-// exeSuffix 是本机可执行文件的后缀。当前只出 Windows x64。
-//
-// en: exeSuffix is this machine's executable file suffix. Only Windows x64 is produced today.
+// exeSuffix is this machine's executable file suffix. Only Windows x64 is produced today.
 func exeSuffix() string { return ".exe" }
 
-// dropFlag 把 -o 与它的值一起去掉，让 check 也能吃 build 的参数形状。
-//
-// en: dropFlag removes -o together with its value so that check can also accept build's
+// dropFlag removes -o together with its value so that check can also accept build's
 // argument shape.
 func dropFlag(args []string, flag string) []string {
 	var out []string
@@ -277,11 +242,7 @@ func dropFlag(args []string, flag string) []string {
 	return out
 }
 
-// load 读一个文件并把它的 import 递归拉进来，任何一步不成都把错误信息打在标准错误上。
-// pk 登记这一次装载的状态（开过的容器、读过的 nf.json），root 是这一份文件所属的包根：
-// 工程自己的文件传空，包里的文件传它那个包根，包自己引的 `./` 文件同属这个包。
-//
-// en: load reads one file and pulls in its imports recursively; any step that fails prints its
+// load reads one file and pulls in its imports recursively; any step that fails prints its
 // message on standard error. pk records this pass's loading state (containers already opened,
 // nf.json files already read) and root is the package root this file belongs to: the project's
 // own files pass empty, a file inside a package passes that package's root, and a `./` file
@@ -298,9 +259,9 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 		fmt.Fprintln(os.Stderr, err)
 		return false
 	}
-	// 去重的键要先按磁盘上的真实写法规范化一次：`./A.nf` 与 `./a.nf` 在不区分大小写的
-	// 系统上是同一份文件，登记两份就把同一个定义登记了两遍；一个文件被多条路径引到时
-	// 只算一次。File.Path 仍用写出来的那一种，报错上的路径不跟着变长。
+	// Normalise deduplication keys to the spelling actually on disk first: `./A.nf` and `./a.nf` are the same file
+	// on a case-insensitive system, and registering both would define the same item twice; one file reached by several paths
+	// counts once. File.Path keeps the spelling as written, so paths in diagnostics do not grow longer.
 	key := filepath.ToSlash(pkgload.RealCase(abs))
 	if seen[key] {
 		return true
@@ -308,8 +269,8 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 	seen[key] = true
 	src, ok := pk.ReadSource(key)
 	if !ok {
-		// 不把系统的错误对象原样打印出去：那里面带着英文原文和整条绝对路径，
-		// 需要说的是"哪一句 import 找不到文件"。
+		// Do not print the system error object verbatim: it carries an English message and the full absolute path;
+		// what needs saying is "which import could not find its file".
 		fmt.Fprintf(os.Stderr, "%s：读不到这个文件\n", path)
 		return false
 	}
@@ -319,7 +280,7 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 		if errors.As(lerr, &le) {
 			fmt.Fprintf(os.Stderr, "%s 第 %d 行第 %d 列：%s\n", path, le.Line, le.Col, le.Msg)
 		} else {
-			fmt.Fprintf(os.Stderr, "%s：%v\n", path, lerr)
+			fmt.Fprintf(os.Stderr, "%s: %v\n", path, lerr)
 		}
 		return false
 	}
@@ -329,7 +290,7 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 		if errors.As(perr, &pe) {
 			fmt.Fprintf(os.Stderr, "%s 第 %d 行第 %d 列：%s\n", path, pe.Line, pe.Col, pe.Msg)
 		} else {
-			fmt.Fprintf(os.Stderr, "%s：%v\n", path, perr)
+			fmt.Fprintf(os.Stderr, "%s: %v\n", path, perr)
 		}
 		return false
 	}
@@ -340,7 +301,7 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 	p.Files = append(p.Files, f)
 	for _, imp := range f.Imports {
 		if imp.Package != "" {
-			// 整块挂名那一句：包根与门面文件由 pk 解析，门面照常递归进来。
+			// The whole-module import: pk resolves the package root and facade file, and the facade is then traversed recursively.
 			newRoot, facade, rerr := pk.Resolve(p, given, imp.Path, root)
 			if rerr != nil {
 				fmt.Fprintln(os.Stderr, rerr)
@@ -349,25 +310,25 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 			if p.Facades == nil {
 				p.Facades = map[string]bool{}
 			}
-			// 门面就是这一份：包对外的那一个文件。"门面不能交出依赖里的类型"这条检查
-			// 只针对它，包里的其余文件不受这一条限制。
+			// The facade is the package's outward-facing file. The check that a facade cannot export a dependency's types
+			// applies only to it; other files in the package are not subject to that rule.
 			p.Facades[filepath.ToSlash(facade)] = true
 			if !load(p, facade, seen, pk, newRoot) {
 				return false
 			}
 			continue
 		}
-		// 花括号那一种：路径必须以 ./ 或 ../ 开头，不是这种写法的句子不去盘上查找，
-		// 由检查一侧给出报错。
+		// The braced form: the path must start with ./ or ../. Statements with another spelling are not looked up on disk;
+		// the checker reports them instead.
 		if !check.IsLocalImportPath(imp.Path) {
 			continue
 		}
-		// 与检查器、降级同一份路径规则（check.ResolveImportPath）：命令行给的是带目录的路径时，
-		// 这里各算各的就会出现"检查识别、后端不识别"。
+		// Use the same path rules as the checker and the lowering pass (check.ResolveImportPath): when a path from the command line
+		// contains directories, computing it independently here yields "the checker accepts it, the back end does not".
 		target := check.ResolveImportPath(given, imp.Path)
-		// 包里的文件引包内另一片，那一片属于这一个包；伸到包外面去的不能顺手登记成这个包的东西
-		// ——否则"包里的文件只能引同一个包里的文件"这条检查就报不出来了，而那一份容器到使用方
-		// 那儿根本编不过（外面那一片没跟着进容器）。
+		// A file in a package reaching another part of that package belongs to the same package; files outside the package must not be
+		// registered as belonging to it - otherwise "a file in a package may import only files in the same package" cannot be diagnosed,
+		// and the container fails to compile for its consumer (the outside files never entered the container).
 		next := root
 		if root != "" && !strings.HasPrefix(target, root+"/") {
 			next = ""
@@ -379,12 +340,7 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 	return true
 }
 
-// cmdIR 把降级出来的中间码打到标准输出，一行一条指令。
-//
-// 走的是 `nf build` 的前半段：检查 → 降级，到中间码就停，不发机器码也不落任何文件。
-// 形状与单测里 `ir.Dump` 打出来的那份一字不差。
-//
-// en: cmdIR prints the lowered intermediate code to standard output, one instruction per line.
+// cmdIR prints the lowered intermediate code to standard output, one instruction per line.
 // It walks the first half of `nf build`: check then
 // lower, stopping at intermediate code with no machine code and no file written. The output is
 // identical, character for character, to what ir.Dump prints in the unit tests.
@@ -408,13 +364,9 @@ func cmdIR(args []string) int {
 	return 0
 }
 
-// cmdLSP 起语言服务器：标准输入接收编辑器送来的报文，标准输出回答复与波浪线。
+// cmdLSP starts the language server: it reads editor messages from standard input and writes replies and diagnostics to standard output.
 //
-// 这一条不读命令行给的文件名，读的是编辑器里那一份当前文本；报错的原文与行列与
-// `nf check` 同一份，只是换成编辑器能呈现的形状（internal/ls）。
-// 除了协议那几条报文，标准输出上不该有第二个字节。
-//
-// en: cmdLSP starts the language server: it takes the editor's messages on standard input and
+// cmdLSP starts the language server: it takes the editor's messages on standard input and
 // answers with responses and squiggles on standard output. This path does not read a
 // file name from the command line but the current text inside the editor; the error wording and
 // its line and column are the same ones `nf check` produces, only in a shape the editor can
@@ -429,21 +381,15 @@ func cmdLSP() int {
 	return 0
 }
 
-// cmdVersion 返回编译器自己是哪一版。不读任何输入，退出码恒 0——脚本用它检测编译器是否已安装。
-//
-// en: cmdVersion reports which version the compiler itself is. It reads nothing and always
+// cmdVersion reports which version the compiler itself is. It reads nothing and always
 // exits 0 - scripts use it to check whether the compiler is installed.
 func cmdVersion() int {
-	// 目标三元组跟在版本号后面：这一版只出 Windows x64，脚本据此确认手上的产物是给哪个平台的。
+	// The target triple follows the version number: this release ships only Windows x64, and scripts use it to confirm the platform of the binary.
 	fmt.Printf("nf %s %s\n", version, targetTriple)
 	return 0
 }
 
-// cmdTokens 把文件切成记号流打出来，一行一个：类型:文字。
-//
-// 站点的代码高亮以它为参照——高亮器与编译器必须识别同一套记号。
-//
-// en: cmdTokens cuts a file into its token stream and prints one token per line as kind:text.
+// cmdTokens cuts a file into its token stream and prints one token per line as kind:text.
 // The site's syntax highlighter uses it as the reference: highlighter and compiler must
 // recognise the same set of tokens.
 func cmdTokens(args []string) int {

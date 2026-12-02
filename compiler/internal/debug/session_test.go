@@ -1,6 +1,7 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// session_test.go 钉"停下来还是继续走"这个位置判断：断点、单步三种走法、一行钉不住要说钉不住。
+// session_test.go pins the "stop or keep going" position judgment: breakpoints, three step modes,
+// and a line that cannot be pinned must say it cannot be pinned.
 package debug_test
 
 import (
@@ -10,7 +11,8 @@ import (
 	"neflang.org/nf/internal/debug"
 )
 
-// 一份假检查点表：t.nf 第 2 行两条（函数体）、第 3 行一条、第 6 行一条；第 9 行没有语句。
+// A fake checkpoint table: t.nf line 2 has two (function body), line 3 has one, line 6 has one;
+// line 9 has no statement.
 var sites = []codegen.Site{
 	{ID: 1, Func: "twice", Offset: 0x10, File: "t.nf", Line: 2, Col: 5},
 	{ID: 2, Func: "twice", Offset: 0x40, File: "t.nf", Line: 2, Col: 20},
@@ -21,61 +23,63 @@ var sites = []codegen.Site{
 func TestBreakpointStopsOnlyOnThatLine(t *testing.T) {
 	s := debug.New(sites)
 	if got := s.SetBreakpoints("t.nf", []int{3}); len(got) != 1 || got[0] != 3 {
-		t.Fatalf("第 3 行该钉得住，交回 %v", got)
+		t.Fatalf("line 3 should be pinnable, got back %v", got)
 	}
 	if s.OnHit(1, 0x1000, 1) != debug.Run {
-		t.Error("第 2 行没打断点，不该停")
+		t.Error("line 2 has no breakpoint, should not stop")
 	}
 	if s.OnHit(3, 0x1000, 1) != debug.Stop {
-		t.Error("第 3 行的断点没停")
+		t.Error("line 3's breakpoint did not stop")
 	}
 	if !s.Stopped() {
-		t.Error("停住了就该说停住")
+		t.Error("stopped should say stopped")
 	}
 	at, ok := s.Site()
 	if !ok || at.Line != 3 || at.Func != "twice" {
-		t.Errorf("停住的位置不对：%+v", at)
+		t.Errorf("stopped position is wrong: %+v", at)
 	}
 }
 
-// 一行上没有语句（空行、只有右花括号）就别骗编辑器说钉上了。
+// A line with no statement (blank line, only a closing brace) should not lie to the editor that
+// it was pinned.
 func TestBreakpointOnALineWithNoStatement(t *testing.T) {
 	s := debug.New(sites)
 	if got := s.SetBreakpoints("t.nf", []int{9}); len(got) != 0 {
-		t.Errorf("第 9 行没有语句，该交回空，得到 %v", got)
+		t.Errorf("line 9 has no statement, should return empty, got %v", got)
 	}
 	for _, id := range []int{1, 2, 3, 4} {
 		if s.OnHit(id, 0x1000, 1) != debug.Run {
-			t.Errorf("一行钉不住却把 %d 号变成了断点", id)
+			t.Errorf("a line that cannot be pinned turned %d into a breakpoint", id)
 		}
 	}
 }
 
-// 协议里那一条 setBreakpoints 带的是"这一个文件的全部断点"，换一份文件不能把这一份的擦掉；
-// 反过来，同一份文件再设一次要把上一次的清干净。
+// The setBreakpoints in the protocol carries "all breakpoints for this file"; switching to a
+// different file must not erase this one's; conversely, setting the same file again must clear
+// the previous ones.
 func TestBreakpointsArePerFile(t *testing.T) {
 	s := debug.New(sites)
 	s.SetBreakpoints("t.nf", []int{3})
 	s.SetBreakpoints("other.nf", []int{7})
 	if s.OnHit(3, 0x1000, 1) != debug.Stop {
-		t.Error("给别的文件设断点，把 t.nf 那一条擦掉了")
+		t.Error("setting a breakpoint on another file erased t.nf's")
 	}
 	s.Continue()
 	s.SetBreakpoints("t.nf", []int{6})
 	if s.OnHit(3, 0x1000, 1) != debug.Run {
-		t.Error("同一份文件重设，上一条断点没清掉")
+		t.Error("re-setting the same file did not clear the previous breakpoint")
 	}
 	if s.OnHit(4, 0x1000, 1) != debug.Stop {
-		t.Error("新设的那一条没生效")
+		t.Error("the newly set one did not take effect")
 	}
 }
 
-// 一行里两条语句：钉这一行就该两条都算断点。
+// Two statements on one line: pinning this line should count both as breakpoints.
 func TestOneLineCanCarrySeveralSites(t *testing.T) {
 	s := debug.New(sites)
 	s.SetBreakpoints("t.nf", []int{2})
 	if s.OnHit(1, 0x1000, 1) != debug.Stop {
-		t.Error("第 2 行第一条没停")
+		t.Error("line 2's first did not stop")
 	}
 	s.Continue()
 	if s.OnHit(2, 0x1000, 1) != debug.Stop {
@@ -123,7 +127,7 @@ func TestStepOutWaitsForAShallowerFrame(t *testing.T) {
 	}
 }
 
-// 单步路上撞到断点也算停：over 本来不会在深一层停，断点说要停就得停。
+// Hitting a breakpoint while stepping counts as a stop: over would not stop in a deeper frame, but when a breakpoint says stop, it stops.
 func TestBreakpointWinsDuringAStep(t *testing.T) {
 	s := debug.New(sites)
 	s.SetBreakpoints("t.nf", []int{2})
@@ -138,8 +142,8 @@ func TestBreakpointWinsDuringAStep(t *testing.T) {
 	}
 }
 
-// 停在被调函数的 return 上再按下一句：函数返回，层数浅了一个位置，这一句要停在 caller 里。
-// 只认"同一层"的话这一条永远等不到，程序会一路跑完（端到端那一条测试就是这么红的）。
+// Stop at the callee's return, then step again: the function returns, the depth decreases by one, and the stop belongs in the caller.
+// Checking only "same depth" would never see this, and the program would run to completion (the end-to-end test is red for exactly that reason).
 func TestStepOverFromAReturnStopsInCaller(t *testing.T) {
 	s := debug.New(sites)
 	s.SetBreakpoints("t.nf", []int{3})
@@ -152,8 +156,8 @@ func TestStepOverFromAReturnStopsInCaller(t *testing.T) {
 	}
 }
 
-// 暂停：编辑器按下暂停键之后，下一条检查点就要停，理由报 pause。
-// 这一条能成立是因为跑的时候每句也回宿主问一次，只是平时答"走"。
+// Pause: after the editor presses pause, the next checkpoint stops with reason pause.
+// This works because every statement checks back with the host during execution, though normally the answer is "go".
 func TestPauseStopsAtTheNextStatement(t *testing.T) {
 	s := debug.New(sites)
 	s.Continue()
@@ -164,7 +168,7 @@ func TestPauseStopsAtTheNextStatement(t *testing.T) {
 	if s.Reason() != "pause" {
 		t.Errorf("停下来的理由该是 pause，得到 %q", s.Reason())
 	}
-	// 停过一次之后牌子要放下：再按继续就该一路跑，不该每句都停。
+	// After one stop the flag must be cleared: resuming should run to completion rather than stopping at every statement.
 	s.Continue()
 	if s.OnHit(2, 0x1000, 1) != debug.Run {
 		t.Error("暂停的牌子没放下")

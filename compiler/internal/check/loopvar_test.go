@@ -4,35 +4,38 @@ package check
 
 import "testing"
 
-// loopvar_test.go 覆盖 `for` 循环变量的类型标注真的算数：写出来的那一个类型必须就是
-// 被遍历对象自己的类型，不符就是编译错误。标注先前会被丢掉：
-// `for (x:string in xs)` 里 `xs` 是 `list<int>` 也过了检查，跑起来照印 1、22。
+// loopvar_test.go covers that the type annotation on a `for` loop variable really counts: the
+// type written must be the iterated object's own type, and a mismatch is a compile error.
+// Annotations were previously dropped: `for (x:string in xs)` with `xs` as `list<int>` passed
+// the checker and printed 1, 22 at run time.
 //
-// 报错复用"类型之间不自动转换"那一句，与赋值、实参、下标同一条规则；不另起一句新文案。
+// The error reuses the "types do not convert automatically" sentence, the same rule as
+// assignment, arguments, and indexing; no new message is added.
 
 func TestLoopVarTypeMustMatch(t *testing.T) {
-	// 四种能遍历的东西，标注对了照旧通过。
+	// Four iterable kinds, with the right annotation, still pass.
 	expectOK(t, "let xs:list<int> = []\nfor (x:int in xs) {\n    console.print(x)\n}\n")
 	expectOK(t, "let d:dict<string, int> = {}\nfor (k:string in d) {\n    console.print(k)\n}\n")
 	expectOK(t, "let s:string = \"甲乙\"\nfor (ch:unicode in s) {\n    console.print(ch)\n}\n")
 	expectOK(t, "let bs:list<byte> = []\nfor (b:byte in bs) {\n    console.print(b)\n}\n")
 	expectOK(t, "class P {\n    n:int\n}\nlet ps:list<P> = []\nfor (p:P in ps) {\n    console.print(p.n)\n}\n")
-	// 计数循环给出的是 int，标注也得是 int。
+	// A counting loop yields int, so the annotation must be int too.
 	expectOK(t, "for (i:int from 0 until 3) {\n    console.print(i)\n}\n")
 
-	// 标注不符：四种各覆盖一句。
+	// Annotation mismatch: one sentence per kind.
 	expectErr(t, "let xs:list<int> = []\nfor (x:string in xs) {\n    console.print(x)\n}\n",
-		"这里要的是 string，给的是 int；类型之间不自动转换")
+		"expected string, got int; types do not convert automatically")
 	expectErr(t, "let d:dict<string, int> = {}\nfor (v:int in d) {\n    console.print(v)\n}\n",
-		"这里要的是 int，给的是 string；类型之间不自动转换")
+		"expected int, got string; types do not convert automatically")
 	expectErr(t, "let s:string = \"甲乙\"\nfor (ch:int in s) {\n    console.print(ch)\n}\n",
-		"这里要的是 int，给的是 unicode；类型之间不自动转换")
+		"expected int, got unicode; types do not convert automatically")
 	expectErr(t, "class P {\n    n:int\n}\nclass Q {\n    m:int\n}\nlet ps:list<P> = []\nfor (q:Q in ps) {\n    console.print(q.m)\n}\n",
-		"这里要的是 Q，给的是 P；类型之间不自动转换")
-	// 盒子不是"什么都能装"的入口：容器里那一样不是 object，标注写 object 就是不符。
+		"expected Q, got P; types do not convert automatically")
+	// A box is not a "holds anything" entry: the item in the container is not object, so
+	// annotating it as object is a mismatch.
 	expectErr(t, "let xs:list<int> = []\nfor (x:object in xs) {\n    console.print(x)\n}\n",
-		"这里要的是 object，给的是 int；类型之间不自动转换")
-	// 计数循环用同一条规则。
+		"expected object, got int; types do not convert automatically")
+	// A counting loop uses the same rule.
 	expectErr(t, "for (i:string from 0 until 3) {\n    console.print(i)\n}\n",
-		"这里要的是 string，给的是 int；类型之间不自动转换")
+		"expected string, got int; types do not convert automatically")
 }

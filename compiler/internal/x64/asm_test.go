@@ -7,8 +7,9 @@ import (
 	"testing"
 )
 
-// 每条都写死期望字节。编码器最坏的一类错是"看着能跑"：寄存器字段写错，
-// 只有恰好操作 rax 的那几条对得上，其余静默错——所以这里刻意让每条都用非 rax 的寄存器。
+// Each case hard-codes the expected bytes. The worst kind of encoder error is "looks like it
+// runs": a register field is written wrong, and only the few that happen to operate on rax
+// match, the rest silently wrong - so here every case deliberately uses a non-rax register.
 func TestEncodings(t *testing.T) {
 	cases := []struct {
 		name string
@@ -25,8 +26,9 @@ func TestEncodings(t *testing.T) {
 		{"mov qword [rbp-8],0", "48c745f800000000", func(a *Asm) { a.MovImmMem(RBP, -8, 0) }},
 		{"mov qword [rbp-0xE0],-1", "48c78520ffffffffffffff", func(a *Asm) { a.MovImmMem(RBP, -0xE0, -1) }},
 		{"mov rdx,[rax]", "488b10", func(a *Asm) { a.MovLoad(RDX, RAX, 0) }},
-		// rsp／r12 当基址的那一组要 SIB：modrm 的 rm 给 100，SIB 里 index 给"没有"（100）、
-		// base 给这一组自己（100）。位移为 0 也不能省那一段，所以 8 也照 disp8 摆。
+		// The group with rsp/r12 as base needs SIB: modrm's rm is 100, SIB's index is "none"
+		// (100), base is this group itself (100). Even a displacement of 0 cannot skip that
+		// segment, so 8 is also placed as disp8.
 		{"mov rax,[r12+8]", "498b442408", func(a *Asm) { a.MovLoad(RAX, R12, 8) }},
 		{"mov rax,[rsp+8]", "488b442408", func(a *Asm) { a.MovLoad(RAX, RSP, 8) }},
 		{"mov [r12+0x58],rcx", "49894c2458", func(a *Asm) { a.MovStore(R12, 0x58, RCX) }},
@@ -37,8 +39,9 @@ func TestEncodings(t *testing.T) {
 		{"movzx rax,eax", "480fb7c0", func(a *Asm) { a.MovZX32Reg(RAX) }},
 		{"mov [rdi],dl", "8817", func(a *Asm) { a.MovStore8(RDI, 0, RDX) }},
 		{"movzx rsi,byte[rdi]", "480fb637", func(a *Asm) { a.MovZX8(RSI, RDI, 0) }},
-		// 原子加一：容器那个"改过几次"用的就是这一条。lock 前缀在最前面，操作码 0F C1，
-		// modrm 里 reg 给那个源寄存器（r9 的低三位是 001，上面那一位由 REX.R 给）。
+		// Atomic increment: the container's "how many times modified" uses exactly this one.
+		// The lock prefix is at the front, opcode 0F C1, modrm's reg is that source register
+		// (r9's low three bits are 001, the bit above is given by REX.R).
 		{"lock xadd [rdi+24],r9", "f04c0fc14f18", func(a *Asm) { a.LockXadd(RDI, 24, R9) }},
 		{"lock xadd [r12+0x1234],r8", "f04d0fc1842434120000", func(a *Asm) { a.LockXadd(R12, 0x1234, R8) }},
 		{"mov rdx,[rbp-0xE0]", "48899520ffffff", func(a *Asm) { a.MovStore(RBP, -0xE0, RDX) }},
@@ -71,7 +74,7 @@ func TestEncodings(t *testing.T) {
 		{"movq rax,xmm1", "66480f7ec8", func(a *Asm) { a.MovsdToGPR(RAX, 1) }},
 		{"movq r8,xmm3", "66490f7ed8", func(a *Asm) { a.MovsdToGPR(R8, 3) }},
 		{"movq xmm2,rcx", "66480f6ed1", func(a *Asm) { a.MovsdFromGPR(2, RCX) }},
-		// 栈那一检查用的两条。gs 那条的位移用真正会读的那个号：NT_TIB 里的栈基 0x08。
+		// Two instructions for the stack guard. The gs-based one uses the offset actually read: stack base 0x08 in NT_TIB.
 		{"mov rax,gs:[0x8]", "65488b042508000000", func(a *Asm) { a.MovFromTeb(RAX, 8) }},
 		{"cmp rsp,[rip]", "483b2500000000", func(a *Asm) { a.CmpRspRIP() }},
 	}
@@ -84,9 +87,9 @@ func TestEncodings(t *testing.T) {
 	}
 }
 
-// 跳转与取地址的相对位移要在 Finish 里回填，这里验的是回填算得对不对。
-// 条件码抄错的后果是"边界偏一格"，最能骗过粗看的一种错。这里把 16 个条件的
-// 指令字节逐个固定住——低四位必须等于条件码本身。
+// Relative displacements for jumps and address loads are patched in Finish; this checks the patch arithmetic.
+// Copying a condition code wrong shifts the boundary by one slot, the kind of error a quick
+// glance misses. All sixteen condition instruction bytes are pinned here - the low nibble must equal the condition code.
 func TestConditionEncodings(t *testing.T) {
 	cases := []struct {
 		c    Cond
@@ -121,15 +124,15 @@ func TestConditionEncodings(t *testing.T) {
 
 func TestFixups(t *testing.T) {
 	a := New()
-	a.Jmp(7)         // 5 字节，disp 在 1
-	a.Nop()          // 占一字节，让目标不在紧邻位置
-	a.Mark(7)        // 位置 6
-	a.MovImm(RAX, 1) // disp 之后
+	a.Jmp(7)         // 5 bytes, disp at 1
+	a.Nop()          // one byte so the target is not adjacent
+	a.Mark(7)        // position 6
+	a.MovImm(RAX, 1) // after disp
 	got, err := a.Finish()
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 目标 6 减去下一条指令起点 5 等于 1
+	// target 6 minus the next instruction start 5 equals 1
 	if hex.EncodeToString(got[1:5]) != "01000000" {
 		t.Fatalf("jmp 回填错：%s", hex.EncodeToString(got))
 	}

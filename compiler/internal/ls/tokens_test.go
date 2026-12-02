@@ -1,9 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// tokens_test.go 钉语义着色那一条：声明出来的名字、参数、字段、调用点与读到的字段各报哪一档，
-// 关键字与内建名字一律不报（那一档由语法文件负责），以及 initialize 的图例与序号是不是同一份约定。
-//
-// en: tokens_test.go pins semantic colours: which kind a declared name, a parameter, a field, a
+// tokens_test.go pins semantic colours: which kind a declared name, a parameter, a field, a
 // call site and a field read each report, that keywords and built-in names are never reported (the
 // grammar owns those), and that initialize's legend and the numbers sent share one convention.
 package ls
@@ -28,19 +25,17 @@ let rows:list<int> = [1]
 console.print(twice(1), rows)
 `
 
-// oneToken 是一条解码后的记号：位置、长度、种类与附加属性。
+// oneToken is one decoded token: position, length, kind and modifiers.
 type oneToken struct {
 	line, char, length, kind, modifiers int
 }
 
-// decodeTokens 把协议里的差值串还原成绝对位置，方便一条条比对。
-//
-// en: decodeTokens turns the protocol's deltas back into absolute positions so each token can be
+// decodeTokens turns the protocol's deltas back into absolute positions so each token can be
 // compared one by one.
 func decodeTokens(t *testing.T, data []int) []oneToken {
 	t.Helper()
 	if len(data)%5 != 0 {
-		t.Fatalf("语义着色的数据不是五个数一组：%d 个数", len(data))
+		t.Fatalf("the semantic tokens data is not in groups of five: %d numbers", len(data))
 	}
 	out := make([]oneToken, 0, len(data)/5)
 	line, char := 0, 0
@@ -67,12 +62,12 @@ func TestSemanticTokensClassifyNames(t *testing.T) {
 		line, char, kind   int
 		wantDeclarationMod bool
 	}{
-		{"class 的名字", 0, 6, tokType.class, true},
-		{"字段的名字", 1, 4, tokType.property, true},
-		{"方法的名字", 2, 11, tokType.method, true},
-		{"函数名", 7, 7, tokType.function, true},
-		{"参数名", 7, 13, tokType.parameter, true},
-		{"顶层 let 的名字", 11, 4, tokType.variable, true},
+		{"the class name", 0, 6, tokType.class, true},
+		{"the field name", 1, 4, tokType.property, true},
+		{"the method name", 2, 11, tokType.method, true},
+		{"the function name", 7, 7, tokType.function, true},
+		{"the parameter name", 7, 13, tokType.parameter, true},
+		{"the top-level let name", 11, 4, tokType.variable, true},
 	}
 	for _, w := range wants {
 		var hit *oneToken
@@ -87,14 +82,14 @@ func TestSemanticTokensClassifyNames(t *testing.T) {
 		}
 		declared := hit.modifiers&modDeclaration != 0
 		if declared != w.wantDeclarationMod {
-			t.Errorf("%s 的 declaration 属性不对：%+v", w.what, hit)
+			t.Errorf("the declaration modifier of %s is wrong: %+v", w.what, hit)
 		}
 	}
 }
 
 func TestSemanticTokensClassifyUses(t *testing.T) {
 	list := decodeTokens(t, SemanticTokens("p.nf", tokensSample))
-	// 调用点上被叫的名字：第 12 行 `twice(1)` 里那一个，从第 14 列起。
+	// The callee at a call site: the `twice` in `twice(1)` on line 12, starting at column 14.
 	var callHit *oneToken
 	for i := range list {
 		if list[i].at(12, 14, tokType.function) {
@@ -107,7 +102,7 @@ func TestSemanticTokensClassifyUses(t *testing.T) {
 	if callHit.modifiers&modDeclaration != 0 {
 		t.Errorf("调用点不是声明，不该带 declaration：%+v", callHit)
 	}
-	// `this.body` 里读到的字段：第 4 行 `        return this.body` 里 body 从第 21 列起。
+	// A field read in `this.body`: in line 4 (`        return this.body`) `body` starts at column 21.
 	var fieldHit *oneToken
 	for i := range list {
 		if list[i].at(3, 20, tokType.property) {
@@ -117,7 +112,7 @@ func TestSemanticTokensClassifyUses(t *testing.T) {
 	if fieldHit == nil {
 		t.Fatalf("this.body 里的 body 没报成 property：%+v", list)
 	}
-	// `console.print(` 里的那个动作：点号后面接括号，报 method（第 13 行第 9 列起）。
+	// The action in `console.print(`: a dot followed by an opening parenthesis, reported as method (line 13, column 9).
 	var printHit *oneToken
 	for i := range list {
 		if list[i].at(12, 8, tokType.method) {
@@ -129,12 +124,8 @@ func TestSemanticTokensClassifyUses(t *testing.T) {
 	}
 }
 
-// TestSemanticTokensAskTheCheckerForMembers 钉"点号后面那一个名字问检查器"：方法就是方法、
-// 字段就是字段，形状不参与判断。`p.body("乙")` 那一句编译不过（字段不能加括号调用），
-// 检查器认出来的仍然是字段，屏幕上也就是字段那一档——形状判法在这里会判错。
-//
-// en: the name after a dot comes from the checker: a method is a method, a field is a field, and
-// appearance plays no part. The line p.body("乙") does not compile (a field cannot be called), yet
+// the name after a dot comes from the checker: a method is a method, a field is a field, and
+// appearance plays no part. The line p.body("item") does not compile (a field cannot be called), yet
 // the checker still resolves body as a field, so the editor paints a field - the case where
 // classifying by shape gets it wrong.
 func TestSemanticTokensAskTheCheckerForMembers(t *testing.T) {
@@ -179,21 +170,21 @@ console.print(p.shout(), p.body, c)
 func TestSemanticTokensLeaveBuiltinsToTheGrammar(t *testing.T) {
 	list := decodeTokens(t, SemanticTokens("p.nf", tokensSample))
 	for _, o := range list {
-		if o.line == 11 && o.char == 9 { // `list` 那一个内建类型名（第 12 行 `let rows:list<int>`）
+		if o.line == 11 && o.char == 9 { // the built-in type name `list` (line 12: `let rows:list<int>`)
 			t.Errorf("内建类型名该由语法文件着色，语义着色多报了一处：%+v", o)
 		}
-		if o.line == 12 && o.char == 0 { // 组名 console：语法文件那一档管它
+		if o.line == 12 && o.char == 0 { // group name console: handled by the grammar-based highlighting
 			t.Errorf("组名 console 不该被报成函数：%+v", o)
 		}
 	}
 }
 
 func TestSemanticTokensOnUnfinishedText(t *testing.T) {
-	// 括号没闭合：补上右括号照样报已经写下来的那一些名字。
+	// Unclosed parenthesis: adding the closing bracket should still report the names already written.
 	if data := SemanticTokens("p.nf", "class Note {\n"); len(data) != 5 {
 		t.Errorf("没闭合的 class 也该报出 Note 这一档，得到 %+v", data)
 	}
-	// 字符串没有收尾：补不出来，整片不报，由语法文件那一套颜色负责。
+	// Unterminated string: nothing is reported here, and the grammar-based colouring takes over.
 	if data := SemanticTokens("p.nf", "let a:string = \"甲\n"); data != nil {
 		t.Errorf("字符串没收尾就该答空，得到 %+v", data)
 	}

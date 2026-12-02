@@ -1,8 +1,10 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// jsonrpc_test.go 固定 stdio 上那一层分帧：LSP 的报文是"Content-Length: 字节数"加一个空行
-// 再加一段 JSON。一条报文可能拆在好几次 read 里到达，也可能两条挤在一次到达。
-// 这一层的对错决定编辑器那边收得到收不到答复，所以先把它单独固定。
+// jsonrpc_test.go pins the framing layer on stdio: an LSP message is "Content-Length: byte
+// count" plus a blank line plus a JSON segment. One message may arrive split across several
+// reads, or two may arrive squeezed into one read.
+// The correctness of this layer determines whether the editor side receives replies, so it is
+// pinned separately first.
 package ls
 
 import (
@@ -20,10 +22,10 @@ func TestReadOneFrame(t *testing.T) {
 	c := NewConn(strings.NewReader(in), &bytes.Buffer{})
 	got, err := c.Read()
 	if err != nil {
-		t.Fatalf("读一条报文失败：%v", err)
+		t.Fatalf("failed to read one message: %v", err)
 	}
 	if string(got) != body {
-		t.Errorf("报文内容不对\n想要：%s\n得到：%s", body, string(got))
+		t.Errorf("message content is wrong\nwant: %s\ngot: %s", body, string(got))
 	}
 }
 
@@ -36,18 +38,19 @@ func TestReadTwoFramesBackToBack(t *testing.T) {
 	c := NewConn(strings.NewReader(in), &bytes.Buffer{})
 	first, err := c.Read()
 	if err != nil {
-		t.Fatalf("读第一条失败：%v", err)
+		t.Fatalf("failed to read the first one: %v", err)
 	}
 	second, err := c.Read()
 	if err != nil {
-		t.Fatalf("读第二条失败：%v", err)
+		t.Fatalf("failed to read the second one: %v", err)
 	}
 	if string(first) != a || string(second) != b {
-		t.Errorf("两条报文串了位\n想要：%s / %s\n得到：%s / %s", a, b, first, second)
+		t.Errorf("the two messages got mixed up\nwant: %s / %s\ngot: %s / %s", a, b, first, second)
 	}
 }
 
-// 头字段的名字大小写不算，且允许带 Content-Type（有的客户端会带）。
+// The case of the header field name does not matter, and Content-Type is allowed (some clients
+// include it).
 func TestReadFrameHeaderVariants(t *testing.T) {
 	body := `{"id":3}`
 	in := "content-length: 8\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n" + body
@@ -58,21 +61,22 @@ func TestReadFrameHeaderVariants(t *testing.T) {
 		t.Fatalf("读报文失败：%v", err)
 	}
 	if string(got) != body {
-		t.Errorf("报文体不对：想要 %s，得到 %s", body, string(got))
+		t.Errorf("message body is wrong: want %s, got %s", body, string(got))
 	}
 }
 
-// 没有 Content-Length 就不知道一条报文到哪儿结束，这时候不能闷着等下去。
+// Without Content-Length, there is no way to know where a message ends; at this point it must
+// not silently wait.
 func TestReadFrameNeedsContentLength(t *testing.T) {
 	in := "Content-Type: application/vscode-jsonrpc\r\n\r\n{}"
 
 	c := NewConn(strings.NewReader(in), &bytes.Buffer{})
 	if _, err := c.Read(); err == nil {
-		t.Fatal("缺 Content-Length 这一条报文本该读不出来")
+		t.Fatal("a message missing Content-Length should not be readable")
 	}
 }
 
-// 报文体里是 UTF-8 的中文时，Content-Length 数的是字节数不是字数。
+// When a message body contains UTF-8 CJK text, Content-Length counts bytes rather than characters.
 func TestReadFrameCountsBytesNotRunes(t *testing.T) {
 	body := `{"message":"这里要一个表达式"}`
 	in := "Content-Length: " + strconv.Itoa(len([]byte(body))) + "\r\n\r\n" + body
@@ -126,7 +130,7 @@ func TestWriteNotification(t *testing.T) {
 	}
 }
 
-// 答复要把 id 原样返回：客户端靠它对上号，id 是数字还是字符串都不能改。
+// A reply must echo the id unchanged: clients use it to pair responses, and it may be a number or a string.
 func TestReplyEchoesID(t *testing.T) {
 	var out bytes.Buffer
 	c := NewConn(strings.NewReader(""), &out)
@@ -146,7 +150,7 @@ func TestReplyEchoesID(t *testing.T) {
 	}
 }
 
-// 方法认不出时回的是 JSON-RPC 的 -32601，编辑器靠这个号决定要不要报错给用户。
+// An unrecognised method replies with JSON-RPC -32601; the editor uses that code to decide whether to report an error to the user.
 func TestReplyErrorUsesMethodNotFoundCode(t *testing.T) {
 	var out bytes.Buffer
 	c := NewConn(strings.NewReader(""), &out)

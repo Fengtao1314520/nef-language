@@ -112,7 +112,7 @@ try {
 ```
 
 ```text
-接住了: 10031 下标越界
+接住了: 10031 index out of bounds
 ```
 
 ## 异常传播与资源清理
@@ -138,7 +138,7 @@ try {
 ```
 
 ```text
-接住了: 下标越界
+接住了: index out of bounds
 ```
 
 每一条出口都要跑到的那一段，写在 `finally` 里。

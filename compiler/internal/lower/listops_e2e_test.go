@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// listops_e2e_test.go 覆盖六个 list 成员：反转、按下标插入、按下标移除、整只追加、取片段、
-// 去重成 hashset。每一条都是实际运行：编译、启动子进程、比对打印出的文本。
-// 哪类元素不被这些成员支持（句柄型元素）由 internal/check 的范围测试验证，这一份不覆盖。
+// listops_e2e_test.go covers six list members: reverse, insert at an index, remove at an index,
+// append a whole list, take a slice, and deduplicate into a hashset. Each is run for real:
+// compile the program, start a child process, and compare the printed text. Unsupported element kinds (handle elements) are covered by the range tests in internal/check, not here.
 
 func TestListReverse(t *testing.T) {
 	got, code := run(t, `
@@ -31,14 +31,14 @@ console.print(one[0])
 		t.Fatalf("list 翻个儿不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// 反转是一次整体修改：正在遍历这个容器的循环，下一轮抛出 10033
+	// Reversal is a whole-container change: a loop walking this container raises 10033 on the next
 	got, code = run(t, `
 let xs:list<int> = [1, 2, 3]
 for (v:int in xs) {
     xs.reverse()
 }
 `)
-	if code != 1 || !strings.Contains(got, "10033）：遍历途中改了容器") {
+	if code != 1 || !strings.Contains(got, "10033): collection modified during iteration") {
 		t.Fatalf("遍历途中翻个儿得到 %q 码 %d，要 10033 那一句", got, code)
 	}
 }
@@ -67,12 +67,12 @@ console.print(es)
 let xs:list<int> = [1, 2, 3]
 xs.insert_at(`+which+`, 9)
 `)
-		if code != 1 || !strings.Contains(got, "10031）：下标越界") {
+		if code != 1 || !strings.Contains(got, "10031): index out of bounds") {
 			t.Fatalf("插到 %s 得到 %q 码 %d，要 10031 那一句", which, got, code)
 		}
 	}
 
-	// 插进去的元素归那只 list：两万圈各插一头一尾峰值不增长，才能说明容量翻倍搬走的旧块也被释放
+	// Inserted elements belong to the list: 20,000 rounds inserting at each end never grow the peak, proving the old block freed when capacity doubles is released.
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
     let xs:list<string> = []
@@ -105,12 +105,12 @@ console.print(last, length(ss))
 let xs:list<int> = [1, 2, 3]
 console.print(xs.remove_at(`+which+`))
 `)
-		if code != 1 || !strings.Contains(got, "10031）：下标越界") {
+		if code != 1 || !strings.Contains(got, "10031): index out of bounds") {
 			t.Fatalf("删掉 %s 得到 %q 码 %d，要 10031 那一句", which, got, code)
 		}
 	}
 
-	// 删走的那个位置归调用方、后面的元素前移；两万圈峰值不涨才说明前移这一步没有丢失归属
+	// The removed position goes to the caller and later elements shift down; 20,000 rounds with no peak growth prove the shift does not lose ownership.
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
     let xs:list<string> = []
@@ -143,7 +143,7 @@ console.print(xs[0])
 		t.Fatalf("整只接到尾巴不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// 来源容器一个位置都不改动，接过来的每个位置是自己的拷贝：两万圈各追加一次峰值不增长
+	// The source container is untouched and each appended position is its own copy: 20,000 rounds never grow the peak.
 	if used := heapAt(t, `
 let src:list<string> = []
 src.add("甲" + "乙")
@@ -176,12 +176,12 @@ console.print(tail)
 let xs:list<int> = [1, 2, 3]
 console.print(xs.slice(`+pair[0]+`, `+pair[1]+`))
 `)
-		if code != 1 || !strings.Contains(got, "10031）：下标越界") {
+		if code != 1 || !strings.Contains(got, "10031): index out of bounds") {
 			t.Fatalf("切 %s 到 %s 得到 %q 码 %d，要 10031 那一句", pair[0], pair[1], got, code)
 		}
 	}
 
-	// 切出来的每个位置是自己的拷贝：源与结果各析构一次，两万圈峰值不增长
+	// Each sliced position is its own copy: source and result are each destroyed once, and 20,000 rounds never grow the peak.
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
     let xs:list<string> = []
@@ -210,7 +210,7 @@ console.print(length(es.to_set()))
 		t.Fatalf("去重成一只表不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// 重复的键检测到一次就跳过：那个位置不必拷出来；两万圈自己拷自己峰值不增长
+	// A duplicate key is detected and skipped without copying that position; 20,000 self-copying rounds never grow the peak.
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
     let xs:list<string> = []

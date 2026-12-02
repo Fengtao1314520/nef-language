@@ -1,31 +1,31 @@
-// example-groups.mjs 是站上示例的分组规则，唯一定义处。
+// example-groups.mjs defines the grouping rules for site examples; this is the single source of truth.
 //
-// 单独成一份的理由：`check-site.mjs`（代码过不过编译器）与 `make-ledger.mjs`（声称的输出
-// 是不是实际运行出来的）都得先把围栏块还原成"一篇独立的例子"或"一个多文件工程"。同一件事写两份
-// 会不一致：台账一度把带 import 的例子一律记成"跨文件的例子，单独一段跑不了"，
-// 而检查那一头已经在合成工程里跑。
+// It lives on its own because `check-site.mjs` (whether code passes the compiler) and `make-ledger.mjs` (whether the claimed output
+// matches a real run) both need to reconstruct fenced blocks as either "a standalone example" or "a multi-file project". Writing the rule twice
+// would drift: the ledger once recorded every example with an import as "a cross-file example that cannot run alone",
+// while the checker was already running it in a synthesized project.
 //
-// 规则（与站上写多文件例子的约定配合：`import` 只认 / 且大小写敏感）：
-// - 块顶部写 `// xxx.nf` 的，是某个工程的一片；
-// - 连着排的几个具名块算同一个工程；**名字相同就在此处另起一个工程**——站上两份连着排的工程
-//   常常都拿 `main.nf` 当主文件，不切开就会让后一份的 `main.nf` 盖掉前一份的；
-// - 具名块后面紧跟的那一个无名块，是这个工程的主文件，也是这一组的收尾；
-// - 其余每个块自己是一篇；
-// - 收尾之后再来具名块是下一份工程开始了，但它 `import` 的名字若在前一份里出现过，
-//   就把那一片**借**过来一起写进这一份工程（只借不走，两份例子都要能各自跑）。
+// Rules (matching the site's convention for multi-file examples: `import` uses / and is case-sensitive):
+// - A block with `// xxx.nf` at the top is one piece of a project;
+// - Consecutive named blocks belong to the same project; **a repeated name starts a new project here**—two consecutive projects on the site
+//   often both use `main.nf` as the entry file, and without splitting them the later `main.nf` would overwrite the earlier one;
+// - The unnamed block immediately after named blocks is that project's entry file and closes the group;
+// - Every other block is a standalone example;
+// - A named block after a closed group starts the next project, but if its `import` name appeared in the previous group,
+//   that piece is **borrowed** into the new project (copied, not moved; both examples must still run on their own).
 //
-// 带包的那种例子多一条：`nf.json` 里不许写注释（读它的是 json.Unmarshal），所以那一片的名字
-// 不能像 `.nf` 那样写在块顶上，只能挂在围栏上——围栏写 `json libs/greet/nf.json`，高亮识别的
-// 语言还是 `json`，名字是第二个记号，渲染出来看不见。它跟着前面那一片落进同一个工程；
-// 排在最前（先展示清单再展示代码）时自成一组，后面那一片代码并入这一组，这一组是"通过检查"
-// 还是"被拒绝"由那一片代码决定。
+// Package examples add one case: `nf.json` cannot contain comments (it is read by json.Unmarshal), so that piece's name
+// cannot be written at the top of the block as in `.nf`; it must go on the fence instead—write `json libs/greet/nf.json`, the highlighter still
+// recognizes the language as `json`, and the name is the second token, invisible when rendered. It joins the preceding piece in the same project;
+// when placed first (showing the manifest before the code) it forms its own group, with the following code block merged into that group, and that code
+// decides whether the group passes the check or is rejected.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-// blocks 切出一篇 markdown 里所有围栏块：lang 是围栏上那个记号，file 是它后面第二个记号
-// （只有 `json libs/greet/nf.json` 这一种用到它），line/end 是行号（一号起）。
-// body 尾巴上那个换行原样留着——高亮对照那一条比的就是带换行的那一份。
+// blocks extracts every fenced block from a markdown file: lang is the fence token, file is the second token after it
+// (only `json libs/greet/nf.json` uses file), and line/end are 1-based line numbers.
+// The trailing newline of body is preserved—the highlight comparison uses the version with that newline.
 export function blocks(md) {
   const out = []
   const lines = md.split('\n')
@@ -41,7 +41,7 @@ export function blocks(md) {
   return out
 }
 
-// importsOf 返回这个块 import 了哪些文件名（`import { a } from "./x.nf"` 里那个 x.nf）。
+// importsOf returns the file names imported by a block (the x.nf in `import { a } from "./x.nf"`).
 function importsOf(body) {
   const out = []
   for (const m of body.matchAll(/^\s*import\s[^\n]*?from\s+"([^"]+)"/gm)) {
@@ -78,7 +78,7 @@ export function groupsOf(md) {
       }
       continue
     }
-    if (/^\s*\/\/\s*$/.test(b.body)) continue // 空例子不参与
+    if (/^\s*\/\/\s*$/.test(b.body)) continue // Empty examples are skipped.
     if (open && !open.closed && open.items.length > 0 && (open.bad === null || open.bad === bad)) {
       if (open.bad === null) open.bad = bad
       open.closed = true
@@ -88,8 +88,8 @@ export function groupsOf(md) {
     groups.push({ bad, closed: true, items: [{ name: null, body: b.body, line: b.line }] })
   }
 
-  // 借：这一组 import 了某个名字，而这个名字在其他组里出现过，就把那一片复制进来。
-  // 复制不搬走——两边各跑各的。反复补齐直到不再新增（借来的那一片自己也可能 import）。
+  // Borrowing: if this group imports a name that appeared in another group, copy that piece in.
+  // Copy, do not move—each side runs independently. Repeat until no new pieces are added (a borrowed piece may import another one).
   for (const g of groups) {
     for (let pass = 0; pass < 4; pass++) {
       const missing = []
@@ -113,9 +113,9 @@ export function groupsOf(md) {
   return groups
 }
 
-// isEntry 识别主文件：目录里其他源文件都没有 import 它，它才是入口。
-// 逐层都看（包那种例子里 `libs/greet/greet.nf` 会引自己包内的另一片），只比 `.nf`——
-// `nf.json` 是清单，不引用任何文件。
+// isEntry identifies the entry file: it is an entry only when no other source file in the directory imports it.
+// Check every level (in package examples `libs/greet/greet.nf` imports another piece inside its own package), comparing only `.nf`—
+// `nf.json` is a manifest and imports nothing.
 export function isEntry(dir, name) {
   for (const rel of sources(dir)) {
     if (rel === name) continue
@@ -134,7 +134,7 @@ function sources(dir, prefix = '') {
   return out
 }
 
-// walk 收站点目录里所有 markdown，跳过依赖与隐藏目录。
+// walk collects all markdown files under the site directory, skipping dependencies and hidden directories.
 export function* walk(dir) {
   for (const name of readdirSync(dir)) {
     if (name === 'node_modules' || name === '.vitepress' || name.startsWith('.')) continue

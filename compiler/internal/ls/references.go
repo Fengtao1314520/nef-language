@@ -1,14 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// references.go 是"找引用"那一条：编辑器把光标停在一个名字上问"这个名字都在哪儿写过"。
-// 认名字与认声明都读检查器留下的那几份结论（Facts），这一份不另定一套规则：
-// 名字绑到哪儿问 Binds，调用落到哪儿问 Calls，点号后面是什么问 Members，
-// 函数当值交出去问 FuncRefs。声明那一行上的名字按语法节点的位置认。
-//
-// 泛型的模板与实例算同一个符号：实例的节点是复制出来的，位置与模板相同，
-// 规范名去掉尖括号那一段（check.CallableBase）之后与模板相同，两边都按这一条归并。
-//
-// en: references.go answers find-references: the editor rests the cursor on a name and asks
+// references.go answers find-references: the editor rests the cursor on a name and asks
 // everywhere that name is written. Recognising names and declarations reads the checker's own
 // conclusions (Facts) instead of a second set of rules: Binds for what a name binds to, Calls for
 // where a call lands, Members for what follows a dot, FuncRefs for a function handed over as a
@@ -29,24 +21,19 @@ import (
 	"neflang.org/nf/internal/pkgload"
 )
 
-// 符号的种类：认出来的是哪一样东西，决定收集引用时比哪一张表、按什么比。
-//
-// en: The kind of symbol: which thing was recognised decides which table collection reads and
+// The kind of symbol: which thing was recognised decides which table collection reads and
 // what it compares.
 const (
-	symLocal      = iota // 局部量、参数、catch 的名字：同一份文件里按登记位置认
-	symGlobal            // 顶层 let／const／shared 与包导出的数：按声明节点认，跨文件
-	symFunc              // 顶层函数（含包导出的）：按规范名认
-	symMethod            // 类与接口的方法：按所属类型加方法名认，base 链上同名的算一家
-	symField             // 字段：点出来按所属类型认，方法体里直接写的按登记位置认
-	symType              // class／struct／interface／enum／type 别名：按规范名认
-	symEnumMember        // 枚举成员：按枚举规范名加成员名认
+	symLocal      = iota // locals, parameters, catch names: recognised by declaration position within the same file
+	symGlobal            // top-level let/const/shared and package exports: recognised by declaration node, across files
+	symFunc              // top-level functions (including package exports): recognised by canonical name
+	symMethod            // methods of classes and interfaces: recognised by owning type plus method name; same name on the base chain counts as one family
+	symField             // fields: dotted access recognised by owning type, bare access in a method body by declaration position
+	symType              // class/struct/interface/enum/type alias: recognised by canonical name
+	symEnumMember        // enum members: recognised by enum canonical name plus member name
 )
 
-// symbol 是"光标处那一个名字指的是谁"的答复。file 与 at 只有按声明位置认的那两类用；
-// key 是函数与类型的规范名；owner 是方法、字段与枚举成员所属的那一个类型。
-//
-// en: symbol answers which thing the name under the cursor refers to. file and at are used only
+// symbol answers which thing the name under the cursor refers to. file and at are used only
 // by the two kinds matched by declaration position; key is the canonical name of a function or
 // type; owner is the type a method, field or enum member belongs to.
 type symbol struct {
@@ -56,13 +43,10 @@ type symbol struct {
 	at    ast.Pos
 	key   string
 	owner string
-	node  *ast.Decl // symGlobal：声明它的那个节点，跨文件的使用按指针认
+	node  *ast.Decl // symGlobal: the declaring node; cross-file uses are matched by pointer
 }
 
-// refSite 是一处引用：哪一份文件、名字那一个记号在哪（1 起的行列）、写出来那一截多长。
-// 名字只含 ASCII（词法层拒了别的），长度按字节数就是按字符数。
-//
-// en: refSite is one reference: which file, where the name token sits (1-based line and column),
+// refSite is one reference: which file, where the name token sits (1-based line and column),
 // and how long the written name is. Names are ASCII-only (the lexer rejects anything else), so
 // the byte length is also the character count.
 type refSite struct {
@@ -72,10 +56,7 @@ type refSite struct {
 	name string
 }
 
-// References 返回光标处那一个名字写过的每一处。includeDeclaration 为真时声明那一处也算。
-// 认不出名字、或者那是标准库与内建的名字（没有写在源码里的声明），返回空。
-//
-// en: References returns everywhere the name under the cursor is written. includeDeclaration
+// References returns everywhere the name under the cursor is written. includeDeclaration
 // counts the declaration itself. An unrecognised name, or a standard-library or built-in name
 // (no declaration written in source), returns nothing.
 func References(path, text string, at Position, includeDecl bool) []Location {
@@ -87,9 +68,7 @@ func References(path, text string, at Position, includeDecl bool) []Location {
 	return sitesToLocations(sites, path, text)
 }
 
-// symbolUnderCursor 把光标处那一个名字认成一个符号，顺带返回这一次检查的程序与结论表。
-//
-// en: symbolUnderCursor recognises the name under the cursor as a symbol, also returning this
+// symbolUnderCursor recognises the name under the cursor as a symbol, also returning this
 // run's program and conclusion tables.
 func symbolUnderCursor(path, text string, at Position) (symbol, *check.Program, *check.Facts, bool) {
 	e, ok := edgeOf(text, at)
@@ -118,10 +97,7 @@ func symbolUnderCursor(path, text string, at Position) (symbol, *check.Program, 
 	return sym, prog, facts, ok
 }
 
-// declSymbolAt 认声明那一行上的名字：光标正压在函数、方法、类型、字段、参数、局部量、
-// catch 的名字、枚举成员或 import 引进来的那一个名字自己写出来的地方。只看光标所在那一份文件。
-//
-// en: declSymbolAt recognises a name on its declaration line: the cursor rests right on the
+// declSymbolAt recognises a name on its declaration line: the cursor rests right on the
 // written name of a function, method, type, field, parameter, local, catch name, enum member or
 // imported name. Only the file the cursor is in counts.
 func declSymbolAt(prog *check.Program, facts *check.Facts, path, text string, ln, bc int, name string) (symbol, bool) {
@@ -215,9 +191,7 @@ func declSymbolAt(prog *check.Program, facts *check.Facts, path, text string, ln
 			}
 		}
 	}
-	// 顶层语句流里的块也能声明局部量（顶层 if 体里那一些），与函数体里走同一条认法。
-	//
-	// en: Blocks in the top-level statement flow also declare locals (those in a top-level if
+	// Blocks in the top-level statement flow also declare locals (those in a top-level if
 	// body), recognised the same way as in a function body.
 	var found symbol
 	hit := false
@@ -231,11 +205,7 @@ func declSymbolAt(prog *check.Program, facts *check.Facts, path, text string, ln
 	return found, hit
 }
 
-// paramOrBodySym 认一条函数或方法的参数与体里的声明：参数、局部 let／const、循环变量、
-// catch 的那几个名字。参数与 catch 名字的登记位置是函数与 try 那一个关键字的位置
-// （declareKind 收到的就是它），同一组里名字各不相同，位置加名字就是身份。
-//
-// en: paramOrBodySym recognises a function or method's parameters and the declarations in its
+// paramOrBodySym recognises a function or method's parameters and the declarations in its
 // body: parameters, local let/const, loop variables, catch names. A parameter's or catch name's
 // registered position is the function's or try's keyword position (what declareKind received);
 // names within one group differ, so position plus name is the identity.
@@ -257,9 +227,7 @@ func paramOrBodySym(toks []lexer.Tok, path, root, owner string, fn *ast.Func, ln
 	return found, ok
 }
 
-// localSymInStmt 认一条语句里声明的名字：局部 let／const、循环变量、catch 的那几个。
-//
-// en: localSymInStmt recognises a name declared in one statement: a local let/const, a loop
+// localSymInStmt recognises a name declared in one statement: a local let/const, a loop
 // variable, or one of the catch names.
 func localSymInStmt(toks []lexer.Tok, path string, st ast.Stmt, ln, bc int, name string) (symbol, bool) {
 	switch n := st.(type) {
@@ -283,9 +251,7 @@ func localSymInStmt(toks []lexer.Tok, path string, st ast.Stmt, ln, bc int, name
 	return symbol{}, false
 }
 
-// fieldSymAt 认光标压在一个字段写出来的名字上。
-//
-// en: fieldSymAt recognises the cursor resting on a field's written name.
+// fieldSymAt recognises the cursor resting on a field's written name.
 func fieldSymAt(owner, path string, fields []*ast.Field, ln, bc int, name string) (symbol, bool) {
 	for _, f := range fields {
 		if f.Pos.Line == ln && f.Pos.Col == bc && f.NameText == name {
@@ -295,10 +261,8 @@ func fieldSymAt(owner, path string, fields []*ast.Field, ln, bc int, name string
 	return symbol{}, false
 }
 
-// useSymbolAt 认使用处的名字：调用点、点号后面、绑到声明的名字、类型名、引进来的名字。
-// 顺序与悬停那一条相同，先认得准的在前。
-//
-// en: useSymbolAt recognises a name at a use site: a call, after a dot, a name bound to a
+// useSymbolAt recognises a name at a use site: a call, after a dot, bound to a declaration, a type name, or an imported name.
+// useSymbolAt recognises a name at a use site: a call, after a dot, a name bound to a
 // declaration, a type name, an imported name. The order matches hover: the more precise routes
 // come first.
 func useSymbolAt(prog *check.Program, facts *check.Facts, path string, ln, bc int, name string) (symbol, bool) {
@@ -316,7 +280,7 @@ func useSymbolAt(prog *check.Program, facts *check.Facts, path string, ln, bc in
 			continue
 		}
 		if ref.Func == "" {
-			return symbol{}, false // 标准库的动作没有写在源码里的声明
+			return symbol{}, false // a standard-library action has no declaration written in the source
 		}
 		return symbol{kind: funcOrMethodKind(ref.Func), name: name, key: check.CallableBase(ref.Func), owner: ownerOfKey(ref.Func)}, true
 	}
@@ -346,9 +310,7 @@ func useSymbolAt(prog *check.Program, facts *check.Facts, path string, ln, bc in
 		}
 		return symbol{}, false
 	}
-	// 函数名当值交出去的那一处：检查器记在 FuncRefs 上，不在名字绑定那张表里。
-	//
-	// en: A function name handed over as a value: the checker records it in FuncRefs, not in
+	// A function name handed over as a value: the checker records it in FuncRefs, not in
 	// the name-binding table.
 	for e, ref := range facts.FuncRefs {
 		if n, ok := e.(*ast.Name); ok && n.Pos.Line == ln && n.Pos.Col == bc && n.Text == name {
@@ -358,7 +320,7 @@ func useSymbolAt(prog *check.Program, facts *check.Facts, path string, ln, bc in
 	if b, ok := bindAt(facts, ln, bc); ok {
 		switch {
 		case b.By == check.BindThis || b.By == check.BindArgs:
-			return symbol{}, false // this 与 args 是语言自己名字，没有可改的声明
+			return symbol{}, false // this and args are language-provided names with no declaration to rename
 		case b.By == check.BindField:
 			sym := symbol{kind: symField, name: name, file: path, at: b.At}
 			sym.owner = fieldOwnerAt(prog, path, b.At)
@@ -376,7 +338,7 @@ func useSymbolAt(prog *check.Program, facts *check.Facts, path string, ln, bc in
 				return importedSymbol(nm, name), true
 			}
 		default:
-			return symbol{kind: symLocal, name: name, file: path, at: b.At}, true // catch 的名字
+			return symbol{kind: symLocal, name: name, file: path, at: b.At}, true // a catch name
 		}
 	}
 	if key := resolveTypeKey(prog, facts, path, name); key != "" {
@@ -388,9 +350,7 @@ func useSymbolAt(prog *check.Program, facts *check.Facts, path string, ln, bc in
 	return symbol{}, false
 }
 
-// importedSymbol 把引进来的那一个名字认回它原来的符号：函数、类型还是顶层的数。
-//
-// en: importedSymbol traces an imported name back to its original symbol: a function, a type,
+// importedSymbol traces an imported name back to its original symbol: a function, a type,
 // or a top-level value.
 func importedSymbol(nm check.ImportedName, name string) symbol {
 	switch {
@@ -407,10 +367,7 @@ func importedSymbol(nm check.ImportedName, name string) symbol {
 	}
 }
 
-// funcOrMethodKind 与 ownerOfKey 拆函数那一种键：带最后一个点的是方法（点前是所属类型），
-// 不带的是顶层函数。包根里有斜杠没有点，所以按最后一个点拆是准的。
-//
-// en: funcOrMethodKind and ownerOfKey split a function key: one with a final dot is a method
+// funcOrMethodKind and ownerOfKey split a function key: one with a final dot is a method
 // (the type comes before the dot), one without is a top-level function. Package roots contain
 // slashes but no dots, so splitting at the last dot is exact.
 func funcOrMethodKind(key string) int {
@@ -427,10 +384,7 @@ func ownerOfKey(key string) string {
 	return ""
 }
 
-// qualKeyLocal 拼一个定义在文件里的规范名：包里的带包根，工程自己的文件就是原名。
-// 与检查器那一条（qualKey）同形。
-//
-// en: qualKeyLocal builds the canonical name of a definition in a file: package definitions
+// qualKeyLocal builds the canonical name of a definition in a file: package definitions
 // carry the package root, the project's own files use the bare name. Same shape as the
 // checker's qualKey.
 func qualKeyLocal(root, name string) string {
@@ -440,9 +394,7 @@ func qualKeyLocal(root, name string) string {
 	return root + "/" + name
 }
 
-// funcSymbol 认一条函数或方法声明：owner 为空是顶层函数，否则是方法。
-//
-// en: funcSymbol recognises a function or method declaration: an empty owner means a top-level
+// funcSymbol recognises a function or method declaration: an empty owner means a top-level
 // function, otherwise a method.
 func funcSymbol(root, owner string, fn *ast.Func) symbol {
 	if owner == "" {
@@ -451,10 +403,7 @@ func funcSymbol(root, owner string, fn *ast.Func) symbol {
 	return symbol{kind: symMethod, name: fn.NameText, owner: check.CallableBase(owner)}
 }
 
-// resolveTypeKey 把一份文件里写出来的类型名认成规范名：先问花括号引进来的，再问整块挂名
-// 点出来的，最后按本文件的包根拼。内建类型与容器不在 Declared 里，答空串。
-//
-// en: resolveTypeKey recognises a type name written in a file as a canonical name: brace
+// resolveTypeKey recognises a type name written in a file as a canonical name: brace
 // imports first, then whole-module dot access, then the file's own package root. Built-in types
 // and containers are not in Declared and answer the empty string.
 func resolveTypeKey(prog *check.Program, facts *check.Facts, file, name string) string {
@@ -474,9 +423,7 @@ func resolveTypeKey(prog *check.Program, facts *check.Facts, file, name string) 
 	return ""
 }
 
-// fieldDeclPos 找一条字段声明写在哪份文件哪一列：方法体里直接写的字段名按这个位置认。
-//
-// en: fieldDeclPos finds where a field declaration is written: a bare field name in a method
+// fieldDeclPos finds where a field declaration is written: a bare field name in a method
 // body is recognised by this position.
 func fieldDeclPos(prog *check.Program, owner, name string) (string, ast.Pos) {
 	for _, f := range prog.Files {
@@ -504,9 +451,7 @@ func fieldDeclPos(prog *check.Program, owner, name string) (string, ast.Pos) {
 	return "", ast.Pos{}
 }
 
-// fieldOwnerAt 反过来问：这份文件里登记在这个位置的字段属于哪一个类型。
-//
-// en: fieldOwnerAt asks the reverse: which type owns the field registered at this position in
+// fieldOwnerAt asks the reverse: which type owns the field registered at this position in
 // this file.
 func fieldOwnerAt(prog *check.Program, path string, at ast.Pos) string {
 	for _, f := range prog.Files {
@@ -534,10 +479,7 @@ func fieldOwnerAt(prog *check.Program, path string, at ast.Pos) string {
 	return ""
 }
 
-// methodFamily 找方法那一家：base 链上声明了同一个方法名的类型都算。改接口里的方法名时，
-// 实现它的那些类身上的同名方法要一起改，只改一处程序就编译不过了。
-//
-// en: methodFamily finds a method's family: every type on a base chain declaring the same
+// methodFamily finds a method's family: every type on a base chain declaring the same
 // method name counts. Renaming a method in an interface must also rename the same-named methods
 // on the classes implementing it, or the program stops compiling.
 func methodFamily(prog *check.Program, facts *check.Facts, owner, name string) map[string]bool {
@@ -586,11 +528,7 @@ func methodFamily(prog *check.Program, facts *check.Facts, owner, name string) m
 	return family
 }
 
-// namePosAfter 从声明节点的位置找到名字那一个记号：节点指在关键字上（let、class、method、
-// shared 这些），名字是它后面第一个不是关键字的 name 记号；指在名字自己上的（循环变量）
-// 第一个就命中。
-//
-// en: namePosAfter finds the name token from a declaration node's position: the node points at
+// namePosAfter finds the name token from a declaration node's position: the node points at
 // a keyword (let, class, method, shared), and the name is the first non-keyword name token after
 // it; one pointing at the name itself (a loop variable) hits on the first token.
 func namePosAfter(toks []lexer.Tok, at ast.Pos) (ast.Pos, bool) {
@@ -614,18 +552,13 @@ func namePosAfter(toks []lexer.Tok, at ast.Pos) (ast.Pos, bool) {
 	return ast.Pos{}, false
 }
 
-// catchName 是 catch 那组名字里的一个：写出来那一截与它的位置。
-//
-// en: catchName is one of the catch group: the written name and its position.
+// catchName is one of the catch group: the written name and its position.
 type catchName struct {
 	name string
 	pos  ast.Pos
 }
 
-// catchNames 从记号里读出这一条 try 的 catch 名字。语法节点只记下名字的文字没记位置，
-// 所以越过 try 体那一对花括号（里面嵌套的 try 不算），找到 catch 后面那一对圆括号。
-//
-// en: catchNames reads this try's catch names from the tokens. The syntax node records the names'
+// catchNames reads this try's catch names from the tokens. The syntax node records the names'
 // text but not their positions, so this skips the try body's brace pair (a nested try inside does
 // not count) and finds the parenthesis pair after catch.
 func catchNames(toks []lexer.Tok, st *ast.Try) []catchName {
@@ -675,10 +608,7 @@ func catchNames(toks []lexer.Tok, st *ast.Try) []catchName {
 	return nil
 }
 
-// collectSites 收集一个符号写过的每一处。每一参与的文件都走一遍语法树，比检查器留下的
-// 那几份结论；声明那一处按 withDecl 决定要不要。
-//
-// en: collectSites gathers everywhere a symbol is written. Every file involved is walked once,
+// collectSites gathers everywhere a symbol is written. Every file involved is walked once,
 // compared against the checker's conclusions; whether the declaration itself counts is up to
 // withDecl.
 func collectSites(prog *check.Program, facts *check.Facts, entry, text string, sym symbol, withDecl bool) []refSite {
@@ -721,11 +651,8 @@ func collectSites(prog *check.Program, facts *check.Facts, entry, text string, s
 	return out
 }
 
-// sitesToLocations 把收集到的位置排成协议里的答复。名字只含 ASCII，结束列就是起点加长度；
-// 行里有中文也不影响，列按那一份文件的行文本换成 UTF-16。手上这一份用编辑器推过来的文本，
-// 盘上那份可能是上一次保存的旧内容。
-//
-// en: sitesToLocations lays the collected positions out as the protocol's reply. Names are
+// sitesToLocations sorts the collected sites into protocol locations. Names contain only ASCII, so the end column is the start plus the length;
+// sitesToLocations lays the collected positions out as the protocol's reply. Names are
 // ASCII-only, so the end column is the start plus the length; Chinese elsewhere on the line does
 // not matter, columns are converted to UTF-16 against that file's line text. The file in hand
 // uses the text the editor pushed; the copy on disk may be the version from the last save.
@@ -761,27 +688,23 @@ func sitesToLocations(sites []refSite, entry, text string) []Location {
 	return out
 }
 
-// refWalk 是收集引用时走一遍语法树要带的那几样：找的是谁、走到哪份文件、当前方法属于谁。
-//
-// en: refWalk carries what a reference-collecting walk needs: which symbol is sought, which file
+// refWalk carries what a reference-collecting walk needs: which symbol is sought, which file
 // the walk is in, and which type the current method belongs to.
 type refWalk struct {
 	prog     *check.Program
 	facts    *check.Facts
 	sym      symbol
-	family   map[string]bool // symMethod：base 链上同名方法的那一家
+	family   map[string]bool // symMethod: the family of same-named methods along the base chain
 	withDecl bool
 	sites    map[refSite]bool
 	file     string
 	toks     []lexer.Tok
 	owner    string
-	generic  bool // 正走在带类型参数的声明体里：结论记在复制出来的节点上，按位置认回去
+	generic  bool // currently inside a declaration with type parameters: facts are recorded on copied nodes and matched back by position
 }
 
-// bindOf、noteOf、callRefOf、funcRefOf 先按节点指针问结论表；走在泛型体里时指针问不到
-// （检查器查的是复制出来的那份节点），再按位置与名字认一次——复制的位置与模板相同。
-//
-// en: bindOf, noteOf, callRefOf and funcRefOf ask the conclusion tables by node pointer first;
+// bindOf, noteOf, callRefOf and funcRefOf first query the fact table by node pointer; inside a generic body the pointer does not match,
+// bindOf, noteOf, callRefOf and funcRefOf ask the conclusion tables by node pointer first;
 // inside a generic body the pointer misses (the checker examined the copied nodes), so a second
 // lookup matches by position and name - a copy carries the template's positions.
 func (w *refWalk) bindOf(n *ast.Name) (check.Bind, bool) {
@@ -846,9 +769,7 @@ func (w *refWalk) add(line, col int, name string) {
 
 func (w *refWalk) addAt(p ast.Pos, name string) { w.add(p.Line, p.Col, name) }
 
-// walkFile 走一份文件：import 引进来的名字、顶层定义与它们的体。
-//
-// en: walkFile walks one file: imported names, top-level definitions and their bodies.
+// walkFile walks one file: imported names, top-level definitions and their bodies.
 func (w *refWalk) walkFile(f *ast.File) {
 	sym := w.sym
 	for _, imp := range f.Imports {
@@ -943,18 +864,14 @@ func (w *refWalk) walkFile(f *ast.File) {
 			w.walkExpr(n.Value)
 		}
 	}
-	// 顶层的语句流也需要走一遍：console.print 那一些调用与读写都写在这一层。
-	//
-	// en: The top-level statement flow also needs a walk: calls and reads/writes like
+	// The top-level statement flow also needs a walk: calls and reads/writes like
 	// console.print are written at this layer.
 	w.owner = ""
 	w.generic = false
 	w.walkStmts(f.Stmts)
 }
 
-// declTypeSym 记类型声明自己那一处（找的是这个类型、且要声明那一处时）。
-//
-// en: declTypeSym records a type's own declaration site (when this type is sought and the
+// declTypeSym records a type's own declaration site (when this type is sought and the
 // declaration counts).
 func (w *refWalk) declTypeSym(pos ast.Pos, name, key string) {
 	if w.withDecl && w.sym.kind == symType && w.sym.key == key {
@@ -964,9 +881,7 @@ func (w *refWalk) declTypeSym(pos ast.Pos, name, key string) {
 	}
 }
 
-// walkFields 走类型身上的字段：声明那一处与写出来的类型。
-//
-// en: walkFields walks the fields on a type: declaration sites and written types.
+// walkFields walks the fields on a type: declaration sites and written types.
 func (w *refWalk) walkFields(owner string, fields []*ast.Field) {
 	for _, f := range fields {
 		if w.withDecl && w.sym.kind == symField && w.sym.name == f.NameText && check.CallableBase(w.sym.owner) == check.CallableBase(owner) {
@@ -976,9 +891,7 @@ func (w *refWalk) walkFields(owner string, fields []*ast.Field) {
 	}
 }
 
-// walkFunc 走一条函数或方法：参数、返回类型、体。参数与局部量的声明按登记位置认。
-//
-// en: walkFunc walks one function or method: parameters, return type, body. Parameter and local
+// walkFunc walks one function or method: parameters, return type, body. Parameter and local
 // declarations are matched by registered position.
 func (w *refWalk) walkFunc(fn *ast.Func) {
 	sym := w.sym
@@ -993,9 +906,7 @@ func (w *refWalk) walkFunc(fn *ast.Func) {
 	w.walkStmts(fn.Body)
 }
 
-// walkStmts 走一串语句。visit 给认声明那一侧用：返回 false 就不再往深处走。
-//
-// en: walkStmts walks a statement list. visit serves the declaration-recognising side: returning
+// walkStmts walks a statement list. visit serves the declaration-recognising side: returning
 // false stops the descent.
 func walkStmts(ss []ast.Stmt, visit func(ast.Stmt) bool) {
 	for _, st := range ss {
@@ -1087,9 +998,7 @@ func (w *refWalk) walkStmts(ss []ast.Stmt) {
 	}
 }
 
-// walkExpr 走一个表达式：名字、点号、调用与写出来的类型都在这里对上结论表。
-//
-// en: walkExpr walks one expression: names, dots, calls and written types are matched against
+// walkExpr walks one expression: names, dots, calls and written types are matched against
 // the conclusion tables here.
 func (w *refWalk) walkExpr(e ast.Expr) {
 	if e == nil {
@@ -1237,10 +1146,7 @@ func (w *refWalk) walkExpr(e ast.Expr) {
 	}
 }
 
-// globalUseMatch 判一次顶层名字的使用找的是不是这一个：本程序里声明的按节点指针认；
-// 引进来的数没有节点，按引进表上记的原声明文件与位置认。
-//
-// en: globalUseMatch decides whether a top-level name use seeks this one: declarations in this
+// globalUseMatch decides whether a top-level name use seeks this one: declarations in this
 // program match by node pointer; an imported value has no node and matches by the original
 // declaration's file and position recorded in the import table.
 func (w *refWalk) globalUseMatch(n *ast.Name, b check.Bind) bool {
@@ -1251,9 +1157,7 @@ func (w *refWalk) globalUseMatch(n *ast.Name, b check.Bind) bool {
 	return ok && nm.From == w.sym.file && nm.At == w.sym.at
 }
 
-// typeNameUse 记一处写出来的类型名（struct 字面量与 new 后面那一个、base 后面那一个）。
-//
-// en: typeNameUse records one written type name (the one after a struct literal or new, the one
+// typeNameUse records one written type name (the one after a struct literal or new, the one
 // after base).
 func (w *refWalk) typeNameUse(pos ast.Pos, name string) {
 	if w.sym.kind == symType && resolveTypeKey(w.prog, w.facts, w.file, name) == w.sym.key {
@@ -1261,10 +1165,7 @@ func (w *refWalk) typeNameUse(pos ast.Pos, name string) {
 	}
 }
 
-// structFieldUses 记 struct 字面量与 new 的字段初值里写出来的字段名：那几处不是点号，
-// 检查器的成员表不收，按写出来的类型名认出所属再比名字。
-//
-// en: structFieldUses records field names written in struct-literal and new field initialisers:
+// structFieldUses records field names written in struct-literal and new field initialisers:
 // those are not dots and the checker's member table does not collect them, so the owner is
 // recognised from the written type name and the name compared.
 func (w *refWalk) structFieldUses(typeName string, fields []*ast.StructLitField) {
@@ -1282,9 +1183,7 @@ func (w *refWalk) structFieldUses(typeName string, fields []*ast.StructLitField)
 	}
 }
 
-// walkType 走写出来的类型：名字那一处与尖括号里的实参。
-//
-// en: walkType walks a written type: the name site and the arguments in angle brackets.
+// walkType walks a written type: the name site and the arguments in angle brackets.
 func (w *refWalk) walkType(t ast.Type) {
 	if t == nil {
 		return

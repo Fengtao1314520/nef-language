@@ -9,55 +9,62 @@ import (
 	"neflang.org/nf/internal/x64"
 )
 
-// 帧的形状全靠这几个算式撑着，错了就是内存被写坏那种查不动的 bug。
-// 先做纯算式的不变量检查，再拿实际运行的探针兜一遍——算式对不代表 CPU 认。
-// 出参那个位置尤其要按个数核：2026-10-26 修 后二十五 之前，帧底只留一格，
-// 五个及以上实参的调用会把自己帧上的槽位从下面往上写坏（包括帧尾的清理记录）。
+// The frame shape relies entirely on these formulas; a mistake is the kind of untraceable bug
+// where memory gets corrupted.
+// First do pure-formula invariant checks, then sweep with actual-run probes - a correct formula
+// does not mean the CPU accepts it.
+// The outgoing-argument position especially needs to be checked by count: before the 2026-10-26
+// fix, the frame bottom kept only one cell, and calls with five or more arguments would corrupt
+// the slots on their own frame from bottom to top (including the frame-tail cleanup record).
 func TestFrameArithmetic(t *testing.T) {
 	for slots := 0; slots <= 64; slots++ {
 		for maxOut := 1; maxOut <= 20; maxOut++ {
 			fs := frameSize(slots, maxOut)
 			if fs%stackAlign != 0 {
-				t.Fatalf("%d 槽 %d 格出参：帧大小 %d 不是 %d 的倍数", slots, maxOut, fs, stackAlign)
+				t.Fatalf("%d slots %d outgoing: frame size %d is not a multiple of %d", slots, maxOut, fs, stackAlign)
 			}
-			// 最深的槽必须在第五参数那个位置之上，两边不能重叠
+			// The deepest slot must be above the fifth-argument position; the two sides must not
+			// overlap
 			deepest := slotOff(slots - 1)
 			a5 := outArgOff(slots, maxOut, 5)
 			if slots > 0 && deepest <= a5 {
-				t.Fatalf("%d 槽 %d 格出参：最深槽 %d 和第五参数 %d 重叠（帧 %d）", slots, maxOut, deepest, a5, fs)
+				t.Fatalf("%d slots %d outgoing: deepest slot %d overlaps fifth argument %d (frame %d)", slots, maxOut, deepest, a5, fs)
 			}
-			// 最靠上的出参（按个数排到顶）也不许进槽区：第 4+maxOut 个参数离 rbp 最近
+			// The topmost outgoing argument (arranged to the top by count) must not enter the slot
+			// region either: the 4+maxOut-th argument is closest to rbp
 			last := outArgOff(slots, maxOut, 4+maxOut)
 			if slots > 0 && last >= deepest {
-				t.Fatalf("%d 槽 %d 格出参：第 %d 个参数 %d 顶进了槽区（最深槽 %d）", slots, maxOut, 4+maxOut, last, deepest)
+				t.Fatalf("%d slots %d outgoing: argument %d at %d pushed into the slot region (deepest slot %d)", slots, maxOut, 4+maxOut, last, deepest)
 			}
-			// 最靠下的出参必须在帧内：[rsp+0x20] 起步，一格都不能跌到帧底以下
+			// The bottommost outgoing argument must be within the frame: starting at [rsp+0x20],
+			// not a single cell may fall below the frame bottom
 			a1 := outArgOff(slots, maxOut, 5)
 			if a1 < -fs {
-				t.Fatalf("%d 槽 %d 格出参：第五参数 %d 跌出帧底 %d", slots, maxOut, a1, -fs)
+				t.Fatalf("%d slots %d outgoing: fifth argument %d fell below frame bottom %d", slots, maxOut, a1, -fs)
 			}
 			if a1 != -fs+shadowBytes {
-				t.Fatalf("%d 槽 %d 格出参：第五参数应在 [rsp+0x%x]，算出 %d", slots, maxOut, shadowBytes, a1)
+				t.Fatalf("%d slots %d outgoing: fifth argument should be at [rsp+0x%x], computed %d", slots, maxOut, shadowBytes, a1)
 			}
 			if inArgOff(5) != 0x30 {
-				t.Fatalf("入参第五个应在 [rbp+0x30]，算出 %d", inArgOff(5))
+				t.Fatalf("fifth incoming argument should be at [rbp+0x30], computed %d", inArgOff(5))
 			}
 		}
 	}
 }
 
-// runExe 装配并实际运行，返回输出与退出码。
+// runExe assembles and actually runs, returning output and exit code.
 func runExe(t *testing.T, l *Linker, userData []byte) exetest.Result {
 	t.Helper()
 	exe, err := l.Build(userData, 0)
 	if err != nil {
-		t.Fatalf("装配失败：%v", err)
+		t.Fatalf("assembly failed: %v", err)
 	}
 	return exetest.Run(t, exe, "probe.exe")
 }
 
-// 探针一：40 个槽全填上哨兵，再把 5 当第五个参数交出去。
-// 槽区要是顶到了出参区，打印回来的就是哨兵而不是 5。
+// Probe one: fill all 40 slots with sentinels, then hand out 5 as the fifth argument.
+// If the slot region pushed into the outgoing-argument region, what is printed back is the
+// sentinel, not 5.
 func TestProbeSlotsVsOutgoingArgs(t *testing.T) {
 	const slots = 40
 	l := NewLinker()
@@ -91,11 +98,12 @@ func TestProbeSlotsVsOutgoingArgs(t *testing.T) {
 	runExe(t, l, nil).Want(t, "5\n", 0)
 }
 
-// 探针四：把 后二十五 那一次的实际形状钉死——29 格的帧（最深槽是清理记录的一格），
-// 一次带九个实参的调用。第五到第九个参数按新算式全落在帧底空地里；
-// 旧算式只留一格，第九个参数正好砸穿最深那三格槽。
-// 调用之前把最深格填上哨兵、九个参数填 1 到 9，调用回来读哨兵：
-// 打印 0xdeadbeef 才算没盖；打印出别的数就是被第几个参数盖了，当场看得出来。
+// Probe four: pin the actual shape of the "latter twenty-five" call - a 29-slot frame (the deepest
+// slot holds a cleanup record) for a call with nine arguments. By the new layout the fifth through
+// ninth arguments all land in the spare space at the bottom of the frame; the old layout left only one
+// slot, so the ninth argument punched straight through the deepest three slots. Fill the deepest slot
+// with a sentinel before the call and fill the nine arguments with 1 to 9, then read the sentinel after
+// the call: it must print 0xdeadbeef - any other value shows which argument overwrote it.
 func TestProbeNineArgsVsRecordSlots(t *testing.T) {
 	const slots = 29
 	l := NewLinker()
@@ -131,10 +139,10 @@ func TestProbeNineArgsVsRecordSlots(t *testing.T) {
 	runExe(t, l, nil).Want(t, itoa(0xdeadbeef)+"\n", 0)
 }
 
-// 探针二：movdqa 要求地址 16 字节对齐，不齐当场异常。
-// 拿 [rbp-frameSize] 这个地址来试——它数值上就是 rsp，但走 rbp 寻址，
-// 不必让编码器支持 rsp 当基址（那条要 SIB，编码器直接拒了）。
-// 每个槽数都试一遍：算式对不代表 CPU 认。
+// Probe two: movdqa requires a 16-byte-aligned address and faults immediately when it is not.
+// Use [rbp-frameSize] - numerically the same as rsp but addressed through rbp, so the encoder
+// does not need to support rsp as a base (that would require SIB, which the encoder refuses).
+// Every slot count is tried: a correct formula is not enough unless the CPU accepts it.
 func TestProbeStackAlignment(t *testing.T) {
 	for _, slots := range []int{0, 1, 2, 3, 8, 40} {
 		l := NewLinker()
@@ -168,8 +176,8 @@ func itoa(n int) string {
 	return string(bs)
 }
 
-// 探针三：递归 200 层，每层 3 个槽，还要在最深那一层回来之后继续用槽。
-// 帧要是互相覆盖了，sum 就不是 20100。
+// Probe three: recurse 200 levels with 3 slots per level, and keep using slots after returning from the deepest level.
+// If frames overlapped, sum would not be 20100.
 func TestProbeDeepRecursion(t *testing.T) {
 	l := NewLinker()
 	a := l.Asm()
@@ -195,7 +203,7 @@ func TestProbeDeepRecursion(t *testing.T) {
 	a.Mov(x64.RCX, x64.RAX)
 	a.AddImm(x64.RCX, -1) // rcx = n-1
 	a.Call(rec)
-	a.MovStore(x64.RBP, slotOff(1), x64.RAX) // slot1 = 递归结果
+	a.MovStore(x64.RBP, slotOff(1), x64.RAX) // slot1 = recursion result
 	a.MovLoad(x64.RAX, x64.RBP, slotOff(0))
 	a.MovLoad(x64.RDX, x64.RBP, slotOff(1))
 	a.Add(x64.RAX, x64.RDX)

@@ -20,27 +20,7 @@
 // it are not subject to the Apache License, and you have no obligation to
 // open-source them.
 
-// net.go 实现 `net` 组：TCP 客户端与服务器。
-//
-// 三个事实决定这一层的形状：
-//
-//   - **一切都要经由操作系统**。winsock 位于 `ws2_32.dll`，初始化步骤（`@winsock_start`）
-//     已发在 `nef.main` 的第一条指令上，所以这里每一条例程都能直接使用套接字。
-//   - **没有线程**。`recv` 只能原地等待，所以超时是这一层的必需项：连接用"非阻塞 ＋ select"，
-//     收与发用 `SO_RCVTIMEO`／`SO_SNDTIMEO`。`accept` 不提供超时——该成员的定义就是
-//     "等待一个连接进来"，"等多久就走"需要另行定义一条规则。
-//   - **句柄是一类新资源**。它不是堆上的一块，所以不进空闲链表、不进容器、不装箱：
-//     名字到达作用域尽头时由 `@net_close` 调用一次 `closesocket`（资源归属账目中多出的一类）。
-//
-// 错误答复只占六个号（10100～10105），消息里一律带上系统给的原号码：winsock 有
-// 一千多个码，逐条赋号会超出文档与站上速查表的容量，一个不给又只能让用户猜测具体原因。
-//
-// 这一层共用同一条寄存器纪律：每一次 call 之后都视为 rax／rcx／rdx／r8～r11 已被踩过，
-// 要保留的值一律写入帧上的槽（`b.put`／`b.get`），使用时再取回——与 file.go 开头的理由相同。
-// 那几格临时数据（netHints／netRes／netFd／…）在每一条线程自己的状态块里，只被本组使用，用户无法命名：没有线程，
-// 同一时刻只有一件事在运行，与 `wPath`／`aWide` 同一个道理。
-//
-// en: net.go implements the `net` group: TCP client and server. Three facts decide this
+// net.go implements the `net` group: TCP client and server. Three facts decide this
 // layer's shape. It can only go through the operating system: winsock lives in ws2_32.dll and
 // the start-up step (@winsock_start) is already emitted as the first instruction of nef.main,
 // so every routine here may use a socket directly. There are no threads: recv can only wait in
@@ -62,26 +42,24 @@ package runtime
 
 import "neflang.org/nf/internal/x64"
 
-// winsock 侧的常数按 Microsoft 公开的值写死，不引用头文件：产物不依赖本机安装了什么。
-//
-// en: winsock's constants are hardcoded at Microsoft's published values; no header file is
+// winsock's constants are hardcoded at Microsoft's published values; no header file is
 // imported, so nothing depends on what is installed on this machine.
 const (
-	afInet      = 2 // 自行布置 sockaddr_in 时使用（listen 只绑定 IPv4 这一族）
-	afUnspec    = 0 // 给 getaddrinfo 的提示：家族不限，v4 与 v6 都列出，逐个尝试
+	afInet      = 2 // used when laying out sockaddr_in by hand (listen binds only the IPv4 family)
+	afUnspec    = 0 // hint to getaddrinfo: no family restriction, list both v4 and v6, try each in turn
 	sockStream  = 1
 	ipProtoTCP  = 6
-	sockAnyType = 0 // 提示里协议填 0 表示"由 socket 类型决定"，本版填 TCP，不使用它
+	sockAnyType = 0 // protocol 0 in the hint means "decided by the socket type"; this version fills in TCP and does not use it
 
-	invalidSocket = int64(-1) // socket()／accept() 返回 INVALID_SOCKET 即失败
+	invalidSocket = int64(-1) // socket()/accept() returning INVALID_SOCKET means failure
 	solSocket     = 0xffff
-	soError       = 0x1004 // getsockopt 查询"该连接是否已建立"
-	soRcvTimeo    = 0x1006 // 接收方向的等待时长（一个 DWORD，毫秒）
-	soSndTimeo    = 0x1007 // 发送方向的等待时长
+	soError       = 0x1004 // getsockopt query "has this connection been established"
+	soRcvTimeo    = 0x1006 // wait duration in the receive direction (one DWORD, milliseconds)
+	soSndTimeo    = 0x1007 // wait duration in the send direction
 
-	fionBio = int64(0x4004667e) // ioctlsocket：设置／撤销非阻塞
+	fionBio = int64(0x4004667e) // ioctlsocket: set/clear non-blocking
 
-	wsaWouldblock   = int64(10035) // 非阻塞 connect 的"仍在连接"状态，不是错误
+	wsaWouldblock   = int64(10035) // the "still connecting" state of a non-blocking connect, not an error
 	wsaTimedOut     = int64(10060)
 	wsaRefused      = int64(10061)
 	wsaReset        = int64(10054)
@@ -102,7 +80,7 @@ const (
 	wsaNoHost2      = int64(11004)
 	wsaBadFlags     = int64(11010)
 
-	addrInfoSize  = 48 // Win64 的 ADDRINFOW：四个 int ＋ size_t ＋ 三个指针
+	addrInfoSize  = 48 // Win64 ADDRINFOW: four ints + size_t + three pointers
 	aiFamilyOff   = 4
 	aiTypeOff     = 8
 	aiProtoOff    = 12
@@ -110,43 +88,31 @@ const (
 	aiAddrOff     = 32
 	aiNextOff     = 40
 	sockAddrSize  = int64(16)         // sockaddr_in
-	listenBacklog = int64(0x7fffffff) // SOMAXCONN：队列长度由系统决定
+	listenBacklog = int64(0x7fffffff) // SOMAXCONN: queue length decided by the system
 )
 
-// netData 定义本组那几句报错文案。本组那九格临时数据在每一条线程的状态块里（stateCells 那张清单）。
-//
-// en: netData lays out this group's error sentences. The nine scratch cells are in each
+// netData lays out this group's error sentences. The nine scratch cells are in each
 // thread's state block (see stateCells).
 func netData(put func(name string, bs []byte)) {
-	put("sNetRefuse", strObject("连不上这个地址"))
-	put("sNetTimeout", strObject("等回应等超时了"))
-	put("sNetParse", strObject("解析不到 "))
-	put("sNetParseTail", strObject(" 这个地址"))
-	put("sNetAddr", strObject("这个地址或端口不行"))
-	put("sNetDead", strObject("这一条连接不能用了"))
-	put("sNetAsk", strObject("网络这一处没办成"))
-	put("sNetNum", strObject("（系统的号码 "))
-	put("sNetClose", strObject("）"))
+	put("sNetRefuse", strObject("cannot connect to this address"))
+	put("sNetTimeout", strObject("timed out waiting for a reply"))
+	put("sNetParse", strObject("cannot resolve "))
+	put("sNetParseTail", strObject(" (this address)"))
+	put("sNetAddr", strObject("this address or port is not usable"))
+	put("sNetDead", strObject("this connection is no longer usable"))
+	put("sNetAsk", strObject("network operation failed"))
+	put("sNetNum", strObject(" (system code "))
+	put("sNetClose", strObject(")"))
 	put("sNetDot", strObject("."))
 }
 
-// netCodeOf 是错误号码映射表：入参 rcx＝系统号码，返回 rax＝10100 段里的号码、
-// rdx＝对应句子的地址、r8＝1 表示该条要把名字拼进句子中间（只有解析失败那一条需要）。
+// netCodeOf is the error-number mapping table: input rcx = system number, returns rax = the code in the 10100 band,
+// rdx = the address of the corresponding sentence, r8 = 1 means this entry needs the name spliced into the middle of the sentence (only the parse-failure entry needs it).
 //
-// 这张表与站上 tools/ 的码表是同一份，改一处要同步改另一处。
-// 两套系统各占一段：winsock 的十九行是 `net` 组会遇到的（号码取自 WSAGetLastError），
-// winhttp 的八行是 `http` 组会遇到的（号码取自 GetLastError）；两段的号码不重叠，
-// 一张表即可走完。都未命中时落到默认码 10100 上：不新增号码，但系统原号码照原样带进消息。
-//
-// en: netCodeOf is the error-number table: rcx in = the system number, rax out = the code in
-// the 10100 band, rdx = the address of the message sentence, r8 = 1 meaning this one splices
-// "that name" into the middle of the sentence (only the unresolvable-address case does). This
-// table and the site's tools/ code table are the same document, so a change here must be made
-// in the other one as well. The two systems each get a run of rows: winsock's nineteen are
-// what the net group meets (numbers asked of WSAGetLastError), winhttp's eight are what the
-// http group meets (asked of GetLastError); the two bands' codes do not overlap, so one table
-// walks both. Nothing matching falls back to 10100: no new code is invented, but the system's
-// number is carried in the message.
+// This table is the same one as the code table in tools/ on the site; a change in one place must be synced to the other.
+// The two systems each occupy a band: the nineteen winsock rows are what the `net` group meets (numbers from WSAGetLastError),
+// the eight winhttp rows are what the `http` group meets (numbers from GetLastError); the two bands do not overlap,
+// so one table covers both. When nothing matches, it falls to the default code 10100: no new code is added, but the system's original number is carried into the message as-is.
 func netCodeOf(b *rt) {
 	a := b.a
 	type row struct {
@@ -156,7 +122,7 @@ func netCodeOf(b *rt) {
 		tail int64
 	}
 	rows := []row{
-		// winsock（ws2_32.dll）那一段。
+		// The winsock (ws2_32.dll) section.
 		{wsaRefused, 10101, "sNetRefuse", 0},
 		{wsaHostUnreach, 10101, "sNetRefuse", 0},
 		{wsaNetUnreach, 10101, "sNetRefuse", 0},
@@ -176,9 +142,9 @@ func netCodeOf(b *rt) {
 		{wsaAbort, 10105, "sNetDead", 0},
 		{wsaNotConn, 10105, "sNetDead", 0},
 		{wsaNotSock, 10105, "sNetDead", 0},
-		// winhttp（winhttp.dll）段：12000 起的那一串，这里折算八行。
-		// 未折算的（家族不支持 12006、内存不足 12001 那一类）落到默认码 10100 上，
-		// 消息里照样带系统原号码——本组自身只产生 12005 与 GetLastError 返回的号码。
+		// winhttp (winhttp.dll) section: the block starting at 12000, folded here into eight lines.
+		// The unfurled ones (family does not support 12006, out of memory 12001, and so on) fall back to default code 10100,
+		// but the message still carries the original system number - this group itself only produces 12005 and numbers returned by GetLastError.
 		{errHttpTimeout, 10102, "sNetTimeout", 0},
 		{errHttpNoName, 10103, "sNetParse", 1},
 		{errHttpInvalidU, 10104, "sNetAddr", 0},
@@ -194,7 +160,7 @@ func netCodeOf(b *rt) {
 		a.CmpImm(x64.RCX, int32(r.n))
 		a.Jcc(x64.E, hits[i])
 	}
-	// 一路比下来都没中：走默认那一句
+	// No match after all comparisons: take the default sentence
 	a.MovImm(x64.RAX, 10100)
 	b.leaCell(x64.RDX, "sNetAsk")
 	a.MovImm(x64.R8, 0)
@@ -210,25 +176,14 @@ func netCodeOf(b *rt) {
 	a.Mark(end)
 }
 
-// netThrow 是各处失败共同的收尾：rcx＝系统号码、rdx＝要拼进句子的文本（无则 0），
-// 调用 @net_fail 后不返回任何值。写成一行是因为该收尾在 connect 路径上会出现多次。
-//
-// en: netThrow is the shared tail of every failure: rcx = the system number, rdx = the text to
+// netThrow is the shared tail of every failure: rcx = the system number, rdx = the text to
 // splice into the sentence (0 for none); it calls @net_fail and nothing comes back. It is one
 // line because this code is reached several times along the connect path.
 func netThrow(b *rt) {
 	b.call("@net_fail")
 }
 
-// @net_fail(rcx=系统号码（0＝没有系统号码，只有那一句）, rdx=要拼进句子的文本，没有就传 0)：
-// 拼出那句话、@throw，从不返回。
-//
-// 消息的形状是「那一句 ＋（系统的号码 N）」，10103 那一条是「解析不到 那个名字 这个地址（系统的号码 N）」。
-// 拼串只用 @str_cat 与 @int_str：每拼一次构造新的一块、不改动两侧，所以旧的左半随即 @free。
-// 静态池那几条块头上尺寸是 0，@free 走到即空操作，因此"左半是写死的那一句"与
-// "左半是刚拼出来的一块"走同一条收尾，不必分两种情况。
-//
-// en: @net_fail (rcx = system number, 0 meaning "no number, just the sentence", rdx = text to
+// @net_fail (rcx = system number, 0 meaning "no number, just the sentence", rdx = text to
 // splice in, else 0): assembles the sentence, calls @throw, and never returns. The message
 // shape is "the sentence + (system number N)", and 10103 reads "cannot resolve that name as an
 // address (system number N)". Assembly uses only @str_cat and @int_str: each join builds a new
@@ -238,12 +193,12 @@ func netThrow(b *rt) {
 // with no special case.
 func netFail(b *rt) {
 	const (
-		fN    = 0 // 系统号码
-		fMid  = 1 // 拼在句中的文本（可为空）；拼接号码的几步借用它存放"号码写成的文本"
-		fCode = 2 // 段号
-		fTail = 3 // 是否拼入那个文本
-		fText = 4 // 已拼接的部分
-		fPart = 5 // 本次新拼出的块
+		fN    = 0 // system number
+		fMid  = 1 // text spliced into the sentence (may be empty); also borrowed to hold "the number as text" during the splice steps
+		fCode = 2 // section number
+		fTail = 3 // whether to splice in that text
+		fText = 4 // part already assembled
+		fPart = 5 // block newly assembled this time
 	)
 	a := b.a
 	b.prologue()
@@ -251,14 +206,14 @@ func netFail(b *rt) {
 	b.put(fMid, x64.RDX)
 
 	b.get(x64.RCX, fN)
-	netCodeOf(b) // rax=段号, rdx=那一句, r8=要不要夹
+	netCodeOf(b) // rax=section number, rdx=that sentence, r8=whether to insert
 	b.put(fCode, x64.RAX)
 	b.put(fTail, x64.R8)
 	b.put(fText, x64.RDX)
 
-	// 已拼部分 ＋ piece → 换成新拼的那一块，旧的当场释放。
-	// 静态池那几条（「解析不到 」、两个括号）块头上尺寸是 0，@free 走到即空操作，
-	// 所以"手里是写死的那一句"与"手里是刚拼出来的一块"走同一条收尾。
+	// assembled part + piece -> replace with the newly assembled block and free the old one on the spot.
+	// The static pool entries ("cannot resolve ", the two parentheses) have size 0 in the header, so @free is a no-op,
+	// which lets "holding a fixed sentence" and "holding a freshly assembled block" share one cleanup.
 	cat := func(piece func()) {
 		b.get(x64.RCX, fText)
 		piece()
@@ -271,19 +226,19 @@ func netFail(b *rt) {
 	}
 	from := func(name string) func() { return func() { b.leaCell(x64.RDX, name) } }
 
-	// 「解析不到 <名字> 这个地址」：只有该条把名字拼在句子中间
+	// "cannot resolve address <name>": only this entry splices the name into the middle of the sentence
 	skipParse := b.label()
 	b.get(x64.RAX, fTail)
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, skipParse)
 	b.get(x64.RAX, fMid)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, skipParse) // 名字为空：句子按原样使用，不拼接空文本
+	a.Jcc(x64.E, skipParse) // empty name: use the sentence as is, do not splice in empty text
 	cat(func() { b.get(x64.RDX, fMid) })
 	cat(from("sNetParseTail"))
 	a.Mark(skipParse)
 
-	// 「（系统的号码 N）」：号码为 0 就不追加任何内容（0＝该处不是系统返回的号码）
+	// "(system number N)": when the number is 0 append nothing (0 means the number here did not come from the system)
 	noNum := b.label()
 	b.get(x64.RCX, fN)
 	a.Test(x64.RCX, x64.RCX)
@@ -293,7 +248,7 @@ func netFail(b *rt) {
 	b.call("@int_str")
 	b.put(fMid, x64.RAX)
 	cat(func() { b.get(x64.RDX, fMid) })
-	b.get(x64.RCX, fMid) // 数字串由 @int_str 新建，拼进句子后即释放
+	b.get(x64.RCX, fMid) // the digit string is created by @int_str and freed once spliced into the sentence
 	b.call("@free")
 	cat(from("sNetClose"))
 	a.Mark(noNum)
@@ -304,13 +259,7 @@ func netFail(b *rt) {
 	b.epilogue()
 }
 
-// portInto 把帧槽 `slot` 里的端口号写入 `dst` 所指地址的第 2、3 个字节——
-// `sockaddr_in` 与 `sockaddr_in6` 的端口都在那个位置（v6 的头两字节是家族与长度，端口紧随其后）。
-//
-// 网络字节顺序是**大端**：高字节位于低地址。本机是小端，所以不能把该数值原样写入，
-// 须先拆成两个字节按逆序摆放（等价于一次 htons）。
-//
-// en: portInto places the port number from frame slot `slot` into bytes 2 and 3 of the address
+// portInto places the port number from frame slot `slot` into bytes 2 and 3 of the address
 // at `dst` - both sockaddr_in and sockaddr_in6 keep the port there (in v6 the first two bytes
 // are family and length, with the port right after). Network byte order is BIG ENDIAN: the high
 // byte at the low address. This machine is little endian, so the number cannot be written as
@@ -324,14 +273,7 @@ func portInto(b *rt, dst int, slot int) {
 	a.MovStore8(dst, 3, x64.RAX)
 }
 
-// signExt 把 rax 低 32 位的 int 扩展成 64 位带符号的数。
-//
-// winsock 返回 int 的那几条（send／recv／select／bind／…）只用得到低 32 位，高 32 位按约定为 0：
-// −1 不扩展就成了 4,294,967,295，而 `test` 检查的是第 63 位——"失败"会被读成"正常"，
-// 打印出来的结果是 `4294967295`，错误号一个也不报。左移 32 再算术右移 32，
-// 就是把符号位扩展到高 32 位。
-//
-// en: signExt spreads the low 32-bit int in rax into a signed 64-bit value. The winsock
+// signExt spreads the low 32-bit int in rax into a signed 64-bit value. The winsock
 // routines that return int (send/recv/select/bind/...) only use the low 32 bits and leave the
 // high half zero by convention: an unspread -1 becomes 4,294,967,295, and since `test` looks at
 // bit 63, "something went wrong" is read as "nothing wrong", the printed answer is 4294967295
@@ -342,19 +284,7 @@ func signExt(a *x64.Asm) {
 	a.SarImm(x64.RAX, 32)
 }
 
-// @net_connect(rcx=地址文本（名字与 IP 的写法都接受）, rdx=端口, r8=超时毫秒（0＝不设）)：
-// 返回 rax=套接字句柄。
-//
-// `getaddrinfo` 只有四个参数、不接受超时，所以那个毫秒数只覆盖连接与收发，
-// 解析耗时由系统的解析器决定——这一点要写进面向用户的文档，避免误以为超时管三个阶段。
-//
-// 结果表逐条目尝试：每个条目按其自身家族创建套接字、写入端口、连接一次；失败就关闭
-// 该套接字、记录系统号码、移到表的下一个条目。整张表走完才报错：本版不会只试第一个
-// 条目就报"连不上"。
-//
-// 端口写入地址的第 2、3 个字节（v4 与 v6 位置相同），按网络字节序逆序写入：见 `portInto`。
-//
-// en: @net_connect (rcx = address text, accepting both a name and an IP, rdx = port, r8 =
+// @net_connect (rcx = address text, accepting both a name and an IP, rdx = port, r8 =
 // timeout ms, 0 meaning unset): returns rax = the socket handle. getaddrinfo takes only four
 // parameters and accepts no timeout, so that millisecond figure covers connecting and
 // sending/receiving only - how long resolution takes is up to the system's resolver. This has
@@ -369,11 +299,11 @@ func netConnect(b *rt) {
 		cHost = 0
 		cPort = 1
 		cMs   = 2
-		cCur  = 3 // 当前走到结果表的哪一个条目
-		cS    = 4 // 本候选的句柄
+		cCur  = 3 // which entry of the result table we are at
+		cS    = 4 // handle of this candidate
 		cAddr = 5
 		cLen  = 6
-		cLast = 7 // 一路试下来最后记录的系统号码
+		cLast = 7 // last system number recorded across the attempts
 		cErr  = 8
 	)
 	a := b.a
@@ -382,48 +312,48 @@ func netConnect(b *rt) {
 	b.put(cPort, x64.RDX)
 	b.put(cMs, x64.R8)
 
-	badPort := b.label()  // 端口不在 1～65535，或地址文本为空／超出缓冲
-	noParse := b.label()  // 该名字解析失败
-	top := b.label()      // 表的下一个条目
-	advance := b.label()  // 本条目失败：关闭句柄、移到下一个条目
-	none := b.label()     // 整张表走完
-	good := b.label()     // 连接成功
-	blocking := b.label() // 未设超时：阻塞连接一次
-	would := b.label()    // 非阻塞分支：仍在连接
-	gotReady := b.label() // select 报告可写
-	timedOut := b.label() // select 报告超时
-	selErr := b.label()   // select 调用失败
+	badPort := b.label()  // port outside 1-65535, or address text empty or over the buffer
+	noParse := b.label()  // name resolution failed
+	top := b.label()      // next entry in the table
+	advance := b.label()  // this entry failed: close the handle and move to the next entry
+	none := b.label()     // whole table exhausted
+	good := b.label()     // connection succeeded
+	blocking := b.label() // no timeout set: one blocking connect
+	would := b.label()    // non-blocking branch: still connecting
+	gotReady := b.label() // select reports writable
+	timedOut := b.label() // select reports timeout
+	selErr := b.label()   // select call failed
 
-	// 端口先在本层校验，无需调用系统
+	// Validate the port in this layer first; no system call needed
 	b.get(x64.RAX, cPort)
 	a.CmpImm(x64.RAX, 0)
 	a.Jcc(x64.LE, badPort)
 	a.CmpImm(x64.RAX, 65535)
 	a.Jcc(x64.A, badPort)
 
-	// 地址文本转成宽字符：为空与超出容量都算"这个地址不行"（尚未调用解析器）
+	// Convert the address text to wide characters: empty and over-capacity both mean "this address is no good" (the resolver has not been called yet)
 	b.leaCell(x64.RDX, "wPath")
 	b.get(x64.RCX, cHost)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, badPort)
 
-	// 提示：家族不限、流式、TCP。那 48 个字节里本组只填头 16 个（四个 int），
-	// 后面 addrlen／canonname／addr／next 一律留 0——这个位置从状态块里来，开局就是 0，
-	// 而本组只写前面那四个位置，系统读它但不写它。
-	// 两次各写 8 个字节，窗口不重叠，免得后一笔覆盖前一笔刚写入的那个 int。
+	// Hints: family unrestricted, stream socket, TCP. Of those 48 bytes this group fills only the first 16 (four ints),
+	// leaving addrlen/canonname/addr/next all zero - the slot comes from the state block and starts zeroed,
+	// and this group writes only the first four positions; the system reads the slot but does not write it.
+	// Write eight bytes at a time in two passes so the windows do not overlap and the later write cannot overwrite the int just written by the first.
 	b.leaCell(x64.RDI, "netHints")
-	a.MovImmMem(x64.RDI, 0, 0) // ai_flags 与 ai_family：都不限（AF_UNSPEC 就是 0）
+	a.MovImmMem(x64.RDI, 0, 0) // ai_flags and ai_family: both unrestricted (AF_UNSPEC is 0)
 	a.MovImm(x64.RAX, int64(ipProtoTCP)<<32|sockStream)
-	a.MovStore(x64.RDI, 8, x64.RAX) // ai_socktype 与 ai_protocol
+	a.MovStore(x64.RDI, 8, x64.RAX) // ai_socktype and ai_protocol
 	b.leaCell(x64.RCX, "wPath")
 	a.Xor(x64.RDX, x64.RDX)
 	b.leaCell(x64.R8, "netHints")
 	b.leaCell(x64.R9, "netRes")
 	b.impCallFrom(ws2, "GetAddrInfoW")
-	// `getaddrinfo` 把结果直接放在返回值里（不走 WSAGetLastError）：0 才是成功。
-	// 那一句「解析不到 <名字> 这个地址」只在 11001／11004／11010 三个号码上说，
-	// 其余号码落到默认码 10100 上，系统原号码一律带进消息。
+	// getaddrinfo returns the result directly (not via WSAGetLastError): only 0 means success.
+	// The "cannot resolve address <name>" sentence is used only for numbers 11001/11004/11010,
+	// all others fall back to default code 10100, and the original system number is always carried into the message.
 	a.Mov(x64.RCX, x64.RAX)
 	b.put(cLast, x64.RCX)
 	a.Test(x64.RCX, x64.RCX)
@@ -440,12 +370,12 @@ func netConnect(b *rt) {
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, none)
 
-	// 在该条目创建套接字之前 cS 必须为 0：`advance` 步骤无条件先关闭，
-	// 关闭 0 是空操作（见 @net_close 开头的说明），不会把上一个条目的句柄关闭第二次。
+	// cS must be 0 before creating a socket for an entry: the advance step unconditionally closes first,
+	// and closing 0 is a no-op (see the note at the top of @net_close), so the previous entry's handle is not closed twice.
 	a.Xor(x64.RCX, x64.RCX)
 	b.put(cS, x64.RCX)
 
-	// socket(该条目自身的家族, 该条目自身的类型, 该条目自身的协议)
+	// socket(entry's own family, entry's own type, entry's own protocol)
 	b.get(x64.RSI, cCur)
 	a.MovZX32(x64.RCX, x64.RSI, aiFamilyOff)
 	a.MovZX32(x64.RDX, x64.RSI, aiTypeOff)
@@ -455,13 +385,13 @@ func netConnect(b *rt) {
 	a.Cmp(x64.RAX, x64.R8)
 	haveSock := b.label()
 	a.Jcc(x64.NE, haveSock)
-	b.impCallFrom(ws2, "WSAGetLastError") // 创建失败：记录号码，本条目作废
+	b.impCallFrom(ws2, "WSAGetLastError") // creation failed: record the number, discard this entry
 	b.put(cLast, x64.RAX)
 	a.Jmp(advance)
 	a.Mark(haveSock)
 	b.put(cS, x64.RAX)
 
-	// 本条目要连接的目标：地址、长度，并写入端口
+	// Target for this entry: address, length, and write the port
 	b.get(x64.RAX, cCur)
 	a.MovLoad(x64.RAX, x64.RAX, aiAddrOff)
 	b.put(cAddr, x64.RAX)
@@ -475,7 +405,7 @@ func netConnect(b *rt) {
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, blocking)
 
-	// 设置了超时：先置非阻塞，连接一次，未连上再判断是否仍在连接
+	// With a timeout set: make non-blocking, connect once, and if not connected check whether it is still connecting
 	a.MovImm(x64.RAX, 1)
 	b.leaCell(x64.RDX, "netOne")
 	a.MovStore(x64.RDX, 0, x64.RAX)
@@ -491,17 +421,17 @@ func netConnect(b *rt) {
 	a.Jcc(x64.E, good)
 	b.impCallFrom(ws2, "WSAGetLastError")
 	a.Mov(x64.RCX, x64.RAX)
-	b.put(cLast, x64.RCX) // 先记录当前返回的号码：若之后走到"整张表走完"，依据的就是它
+	b.put(cLast, x64.RCX) // record the number returned now: if we reach "whole table exhausted" later, that is the number used
 	a.MovImm(x64.RDX, wsaWouldblock)
 	a.Cmp(x64.RCX, x64.RDX)
-	a.Jcc(x64.NE, advance) // 不是"仍在连接"：本条目作废，移到下一个条目
+	a.Jcc(x64.NE, advance) // not "still connecting": discard this entry and move to the next one
 
-	// 仍在连接：select 只监视"该句柄是否可写"，时限就是那个毫秒数
+	// Still connecting: select only watches "is this handle writable", with that many milliseconds as the limit
 	a.Mark(would)
 	b.get(x64.RAX, cMs)
 	a.MovImm(x64.RCX, 1000)
 	a.Xor(x64.RDX, x64.RDX)
-	a.Div1(x64.RCX) // rax＝秒，rdx＝剩余的毫秒
+	a.Div1(x64.RCX) // rax = seconds, rdx = remaining milliseconds
 	b.leaCell(x64.RDI, "netTv")
 	a.MovStore32(x64.RDI, 0, x64.RAX)
 	a.MovImm(x64.RCX, 1000)
@@ -519,14 +449,14 @@ func netConnect(b *rt) {
 	b.leaCell(x64.RAX, "netTv")
 	a.MovStore(x64.RBP, arg5, x64.RAX)
 	b.impCallFrom(ws2, "select")
-	signExt(a) // int 扩展成 64 位后才能区分"可写"／"超时"／"select 调用失败"
+	signExt(a) // the int must be sign-extended to 64 bits to tell "writable", "timeout" and "select failed" apart
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.G, gotReady)
-	a.Jcc(x64.E, timedOut) // 超时
-	a.Jmp(selErr)          // 负数：select 调用失败
+	a.Jcc(x64.E, timedOut) // timeout
+	a.Jmp(selErr)          // negative: the select call failed
 
-	// 超时：这就是超时（10102 那一句），不必再尝试其他家族。
-	// 解析器的结果链是系统分配的，抛出前也要还；正常路径在 :609 与 :630 都还了。
+	// Timeout: this is it (the 10102 sentence); no need to try other families.
+	// The resolver's result chain is system-allocated and must also be returned before throwing; the normal path returns it at both :609 and :630.
 	a.Mark(timedOut)
 	b.get(x64.RCX, cS)
 	b.impCallFrom(ws2, "closesocket")
@@ -538,7 +468,7 @@ func netConnect(b *rt) {
 	netThrow(b)
 
 	a.Mark(gotReady)
-	// 可写不等于连接成功：SO_ERROR 中的值才是该连接的结果
+	// Writable does not mean connect succeeded: the value in SO_ERROR is the result of that connection
 	b.leaCell(x64.RAX, "netLen4")
 	a.MovImm(x64.RDX, 4)
 	a.MovStore(x64.RAX, 0, x64.RDX)
@@ -555,19 +485,19 @@ func netConnect(b *rt) {
 	a.Test(x64.RAX, x64.RAX)
 	asked := b.label()
 	a.Jcc(x64.E, asked)
-	b.impCallFrom(ws2, "WSAGetLastError") // 查询本身失败：该号码就是本条目的结果
+	b.impCallFrom(ws2, "WSAGetLastError") // the query itself failed: that number is this entry's result
 	b.put(cLast, x64.RAX)
 	a.Jmp(advance)
 	a.Mark(asked)
-	// 查询成功：返回的整数（0＝已连接）才是该连接的实际结果
+	// Query succeeded: the returned integer (0 = connected) is the actual result of that connection
 	b.leaCell(x64.RAX, "netOpt")
 	a.MovLoad(x64.RAX, x64.RAX, 0)
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, good)
-	b.put(cLast, x64.RAX) // 非零：它说明连接失败的原因，记录后移到下一个条目
+	b.put(cLast, x64.RAX) // non-zero: it explains why the connect failed; record it and move to the next entry
 	a.Jmp(advance)
 
-	// 未设超时：阻塞连接一次，成功即走收尾
+	// No timeout: one blocking connect; success goes straight to the tail
 	a.Mark(blocking)
 	b.get(x64.RCX, cS)
 	b.get(x64.RDX, cAddr)
@@ -579,7 +509,7 @@ func netConnect(b *rt) {
 	b.put(cLast, x64.RAX)
 	a.Jmp(advance)
 
-	// 连接成功：恢复阻塞模式（select 分支曾将其关闭），再设置收发两个超时
+	// Connect succeeded: restore blocking mode (the select branch turned it off), then set both send and receive timeouts
 	a.Mark(good)
 	b.get(x64.RAX, cMs)
 	a.Test(x64.RAX, x64.RAX)
@@ -616,8 +546,8 @@ func netConnect(b *rt) {
 	b.get(x64.RAX, cS)
 	b.epilogue()
 
-	// 本候选失败：号码已记入 cLast（每个失败点各自写入），
-	// 这里只关闭句柄、把游标前进一个条目、回到表顶——closesocket 调用之后再问 WSAGetLastError 就得不到原因了。
+	// This candidate failed: the number was already recorded in cLast (each failure point writes it),
+	// here we only close the handle, advance the cursor one entry and return to the top of the table - after closesocket, WSAGetLastError no longer yields the reason.
 	a.Mark(advance)
 	b.get(x64.RAX, cCur)
 	a.MovLoad(x64.RAX, x64.RAX, aiNextOff)
@@ -629,7 +559,7 @@ func netConnect(b *rt) {
 	b.put(cS, x64.RCX)
 	a.Jmp(top)
 
-	// 表走完：以最后一个记录的号码为准（一个条目都没试过时为 0，走默认那一句）
+	// Table exhausted: use the last recorded number (0 if no entry was tried, which takes the default sentence)
 	a.Mark(none)
 	b.leaCell(x64.RAX, "netRes")
 	a.MovLoad(x64.RCX, x64.RAX, 0)
@@ -638,7 +568,7 @@ func netConnect(b *rt) {
 	a.Xor(x64.RDX, x64.RDX)
 	netThrow(b)
 
-	// select 失败：其号码即结果。同样要把解析器的结果链还回去。
+	// select failed: its number is the result. The resolver's result chain must be returned here too.
 	a.Mark(selErr)
 	b.impCallFrom(ws2, "WSAGetLastError")
 	b.put(cErr, x64.RAX)
@@ -656,22 +586,14 @@ func netConnect(b *rt) {
 	a.Xor(x64.RDX, x64.RDX)
 	netThrow(b)
 
-	// 解析步骤的结果就是那个号码（上面已存入 cLast）；把名字拼进句子的处理交给 netFail
+	// The resolution step's result is that number (already stored in cLast above); let netFail handle splicing the name into the sentence
 	a.Mark(noParse)
 	b.get(x64.RCX, cLast)
 	b.get(x64.RDX, cHost)
 	netThrow(b)
 }
 
-// @net_listen(rcx=端口, rdx=地址文本或 0)：返回 rax=监听句柄。
-//
-// 地址是 IPv4 点分十进制；0 表示省掉，绑定 0.0.0.0（INADDR_ANY，接收本机所有网卡的连接）。
-// 文本经 @to_wide 变成宽字符，再用 InetPtonW 写进 sockaddr_in 的地址四字节；解析不了（不是
-// 合法 IPv4）算地址不合法，与端口越界同一条 WSAEINVAL，折算到 10104。
-// backlog 取 SOMAXCONN，队列长度由系统决定。不设置 SO_REUSEADDR：端口被占用时必须能报出来
-// （系统号码 10048 折算到 10104）。
-//
-// en: @net_listen (rcx = port, rdx = address text or 0): returns rax = the listener handle.
+// @net_listen (rcx = port, rdx = address text or 0): returns rax = the listener handle.
 // The address is IPv4 dotted-decimal; 0 means it was omitted and binds 0.0.0.0 (INADDR_ANY).
 // The text goes through @to_wide then InetPtonW into the four address bytes of sockaddr_in; a
 // bad address counts as invalid together with a bad port (WSAEINVAL, folded to 10104).
@@ -681,7 +603,7 @@ func netListen(b *rt) {
 		lPort = 0
 		lAddr = 1
 		lS    = 2
-		lErr  = 3 // 失败步骤的号码：关闭句柄前先记录，closesocket 会覆盖"上一个错误"
+		lErr  = 3 // number of the failing step: record it before closing the handle, since closesocket overwrites "the last error"
 	)
 	a := b.a
 	b.prologue()
@@ -693,7 +615,7 @@ func netListen(b *rt) {
 	bound := b.label()
 	ready := b.label()
 	a.Xor(x64.RCX, x64.RCX)
-	b.put(lS, x64.RCX) // 句柄尚未创建时跳到 bad 也不会误关其他资源（关闭 0 是空操作）
+	b.put(lS, x64.RCX) // jumping to bad before the handle exists does not close anything else by mistake (closing 0 is a no-op)
 
 	b.get(x64.RAX, lPort)
 	a.CmpImm(x64.RAX, 0)
@@ -701,28 +623,28 @@ func netListen(b *rt) {
 	a.CmpImm(x64.RAX, 65535)
 	a.Jcc(x64.A, badPort)
 
-	// 地址：0（省略）时 netAddr 的地址四字节留 0；否则 InetPtonW 解析点分十进制。
-	// sockaddr_in 在 netAddr 那个位置里，第 4～7 字节是地址（0～1 家族、2～3 端口）。
+	// Address: when 0 (omitted), netAddr leaves the four address bytes at 0; otherwise InetPtonW parses dotted decimal.
+	// sockaddr_in sits in the netAddr slot; bytes 4-7 are the address (0-1 family, 2-3 port).
 	b.leaCell(x64.RDI, "netAddr")
-	a.MovImmMem(x64.RDI, 0, afInet) // 低两字节是家族，2～7 一并清 0（端口与地址的前一段）
-	a.MovImmMem(x64.RDI, 4, 0)      // sin_addr 四字节与后面的填充：默认 0.0.0.0
+	a.MovImmMem(x64.RDI, 0, afInet) // low two bytes are the family, clear 2-7 as well (port and the first part of the address)
+	a.MovImmMem(x64.RDI, 4, 0)      // the four sin_addr bytes and the padding after them: default 0.0.0.0
 	b.get(x64.RCX, lAddr)
 	a.Test(x64.RCX, x64.RCX)
 	parsed := b.label()
-	a.Jcc(x64.E, parsed) // 省略了地址：保持全 0
+	a.Jcc(x64.E, parsed) // address omitted: keep all zeros
 	b.leaCell(x64.RDX, "wPath")
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, badPort) // 文本转不开：地址不合法
+	a.Jcc(x64.E, badPort) // text could not be converted: invalid address
 	a.MovImm(x64.RCX, afInet)
 	b.leaCell(x64.RDX, "wPath")
 	b.leaCell(x64.R8, "netAddr")
-	a.AddImm(x64.R8, 4) // 写进 sockaddr_in 的 sin_addr（第 4 字节起）
+	a.AddImm(x64.R8, 4) // write into sockaddr_in's sin_addr (from byte 4)
 	b.impCallFrom(ws2, "InetPtonW")
 	a.CmpImm(x64.RAX, 1)
-	a.Jcc(x64.NE, badPort) // 不是合法的 IPv4
+	a.Jcc(x64.NE, badPort) // not a valid IPv4
 	a.Mark(parsed)
-	// 上面两次调用洗掉了 RDI，写端口之前重新取 netAddr 的地址。
+	// The two calls above clobbered RDI; reload netAddr's address before writing the port.
 	b.leaCell(x64.RDI, "netAddr")
 	portInto(b, x64.RDI, lPort)
 
@@ -746,7 +668,7 @@ func netListen(b *rt) {
 	b.impCallFrom(ws2, "bind")
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, bound)
-	b.impCallFrom(ws2, "WSAGetLastError") // 端口被占用还是本机禁止绑定，由号码区分
+	b.impCallFrom(ws2, "WSAGetLastError") // whether the port is in use or the machine forbids binding is told apart by the number
 	b.put(lErr, x64.RAX)
 	a.Jmp(bad)
 	a.Mark(bound)
@@ -762,7 +684,7 @@ func netListen(b *rt) {
 	b.get(x64.RAX, lS)
 	b.epilogue()
 
-	// 关闭本例程创建的句柄，然后把失败步骤记录的号码抛出
+	// close the handle created by this routine and throw the number recorded at the failing step
 	a.Mark(bad)
 	b.get(x64.RCX, lS)
 	b.impCallFrom(ws2, "closesocket")
@@ -770,19 +692,14 @@ func netListen(b *rt) {
 	a.Xor(x64.RDX, x64.RDX)
 	netThrow(b)
 
-	// 端口不在 1～65535：此处未经系统调用，号码由本层给定（WSAEINVAL 那个号码）
+	// port outside 1-65535: no system call here, the number is assigned by this layer (the WSAEINVAL number)
 	a.Mark(badPort)
 	a.MovImm(x64.RCX, wsaInvalidArg)
 	a.Xor(x64.RDX, x64.RDX)
 	netThrow(b)
 }
 
-// @net_accept(rcx=监听句柄)：返回 rax=新进入那一条连接的套接字。
-//
-// 不带超时：该成员的定义就是"等待一个连接"。不返回对端地址：语言里还没有
-// "一个地址"这一档，查询是谁连进来是 `1.0` 之后再谈的一条。
-//
-// en: @net_accept (rcx = listener): returns rax = the socket of the connection that just
+// @net_accept (rcx = listener): returns rax = the socket of the connection that just
 // arrived. No timeout: this member means "wait for a connection". The peer's address is not
 // returned: the language has no "an address" tier yet, and asking who connected is a topic for
 // after 1.0.
@@ -806,12 +723,7 @@ func netAccept(b *rt) {
 	netThrow(b)
 }
 
-// netIO 是 send 与 recv 共用的部分：句柄、字节块、要搬运的个数，第四个参数是标志（传 0）。
-//
-// 返回值小于 0 表示该连接出了问题，走 @net_fail；recv 返回 0 是"对端已关闭"，
-// 那是结果不是错误（要区分"已关闭"与"暂无数据"需要另行定义一条规则，本版不定义）。
-//
-// en: netIO is the shared body of send and recv: the handle, the byte block, how many to move,
+// netIO is the shared body of send and recv: the handle, the byte block, how many to move,
 // and a fourth parameter for flags (passed 0). A return below 0 means this connection broke and
 // takes @net_fail; recv returning 0 means "the peer closed", which is an answer rather than an
 // error (separating "closed" from "nothing yet" would need its own rule, and this version does
@@ -829,7 +741,7 @@ func netIO(b *rt, fn string) {
 	b.put(hB, x64.RDX)
 	bad := b.label()
 	b.get(x64.RAX, hB)
-	a.MovLoad(x64.RAX, x64.RAX, BytesLen) // 块有多大就搬运多少个
+	a.MovLoad(x64.RAX, x64.RAX, BytesLen) // move as many bytes as the block's size
 	b.put(hN, x64.RAX)
 	b.get(x64.RCX, hS)
 	b.get(x64.RDX, hB)
@@ -837,7 +749,7 @@ func netIO(b *rt, fn string) {
 	b.get(x64.R8, hN)
 	a.Xor(x64.R9, x64.R9)
 	b.impCallFrom(ws2, fn)
-	signExt(a) // send／recv 返回 int：那个 −1 不扩展就成了"搬运了 42 亿个字节"
+	signExt(a) // send/recv return int: without sign extension that -1 reads as "4.2 billion bytes moved"
 	b.put(hBack, x64.RAX)
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.S, bad)
@@ -850,18 +762,10 @@ func netIO(b *rt, fn string) {
 	netThrow(b)
 }
 
-// @net_send(rcx=套接字, rdx=bytes)：返回 rax=写出去的字节数。
-//
-// en: @net_send (rcx = socket, rdx = bytes): returns rax = how many bytes were written.
+// @net_send (rcx = socket, rdx = bytes): returns rax = how many bytes were written.
 func netSend(b *rt) { netIO(b, "send") }
 
-// @net_send_all(rcx=套接字, rdx=bytes)：一直补发到整块都发出去，返回 rax=字节总数。
-//
-// send 一次只保证发走一部分，剩下要接着发：循环里每次把已经发出去的字节数从总量里扣掉、
-// 正文指针往前挪，直到为 0。返回的是那一块的大小（全部发完），中途任一次 send 报错走
-// @net_fail。块大小为 0 时一次也不发，直接返回 0。
-//
-// en: @net_send_all (rcx = socket, rdx = bytes): keeps sending until the whole block is out and
+// @net_send_all (rcx = socket, rdx = bytes): keeps sending until the whole block is out and
 // returns rax = the total byte count. One send only promises a part, so the loop subtracts what
 // went out and advances the body until nothing is left; any failed send takes @net_fail. An
 // empty block sends nothing and returns 0.
@@ -869,8 +773,8 @@ func netSendAll(b *rt) {
 	const (
 		sS   = 0
 		sB   = 1
-		sLen = 2 // 整块的大小，也是最后返回的字节总数
-		sOff = 3 // 已经发出去的字节数，正文指针从它往前挪
+		sLen = 2 // total size of the block, also the byte count returned at the end
+		sOff = 3 // bytes already sent; the body pointer advances past them
 	)
 	a := b.a
 	b.prologue()
@@ -889,27 +793,27 @@ func netSendAll(b *rt) {
 	b.get(x64.RDX, sOff)
 	b.get(x64.RCX, sLen)
 	a.Cmp(x64.RDX, x64.RCX)
-	a.Jcc(x64.AE, done) // 全发完了
+	a.Jcc(x64.AE, done) // everything sent
 
-	// send(句柄 RCX, 正文+已发 RDX, 还剩多少 R8, 标志 R9=0)。
-	// 已发字节数在这一轮开头读到 R10（被调方保存的那一组），分支与调用都不改它。
+	// send(handle RCX, body+sent RDX, remaining R8, flags R9=0).
+	// the sent byte count is read into R10 at the top of each round (from the callee-saved group); neither branches nor the call change it.
 	b.get(x64.R10, sOff)
 	b.get(x64.RCX, sS)
 	b.get(x64.RDX, sB)
 	a.AddImm(x64.RDX, BytesBody)
-	a.Add(x64.RDX, x64.R10) // 正文 + 已发
+	a.Add(x64.RDX, x64.R10) // body + sent
 	b.get(x64.R8, sB)
 	a.MovLoad(x64.R8, x64.R8, BytesLen)
-	a.Sub(x64.R8, x64.R10) // 余量 = 总量 - 已发
+	a.Sub(x64.R8, x64.R10) // remaining = total - sent
 	a.Xor(x64.R9, x64.R9)  // flags = 0
 	b.impCallFrom(ws2, "send")
 	signExt(a)
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.S, bad)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, bad) // 返回 0 而还有余量：对方不再收，按出错处理，免得死循环
+	a.Jcc(x64.E, bad) // returns 0 while bytes remain: the peer stopped receiving, treat as an error to avoid an infinite loop
 	b.get(x64.RDX, sOff)
-	a.Add(x64.RDX, x64.RAX) // 已发 += 本次发出去的
+	a.Add(x64.RDX, x64.RAX) // sent += bytes sent this round
 	b.put(sOff, x64.RDX)
 	a.Jmp(top)
 
@@ -923,14 +827,7 @@ func netSendAll(b *rt) {
 	b.epilogue()
 }
 
-// @net_recv_into(rcx=套接字, rdx=bytes, r8=偏移)：把收到的字节就地填入该块，返回 rax=个数。
-//
-// 就地填充是该档存在的理由之一：单次接收的字节数不可控，
-// 每收一片都要重建一个八倍大的容器就没法用。偏移是从块正文起点算起的位置，省掉时降级侧传 0；
-// 可填的个数是块大小减偏移；偏移是负数或超出块大小时按 10031 号下标越界拒绝。
-// 写进块头之前会破坏堆，而报"对方已关闭"会把越界说成网络问题，两者都不能悄悄过去。
-//
-// en: @net_recv_into (rcx = socket, rdx = bytes, r8 = offset): fills what arrives in place into
+// @net_recv_into (rcx = socket, rdx = bytes, r8 = offset): fills what arrives in place into
 // that block and returns rax = how many. Filling in place is one of the reasons that tier exists:
 // how much arrives per read is not controllable. The offset counts from the body start (lowering
 // passes 0 when omitted); the space left is the size minus the offset. A negative offset or one
@@ -941,7 +838,7 @@ func netRecvInto(b *rt) {
 		hS    = 0
 		hB    = 1
 		hOff  = 2
-		hRoom = 3 // 可填的字节数
+		hRoom = 3 // number of bytes that can be filled
 	)
 	a := b.a
 	b.prologue()
@@ -951,23 +848,23 @@ func netRecvInto(b *rt) {
 	bad := b.label()
 	badOff := b.label()
 	a.Test(x64.R8, x64.R8)
-	a.Jcc(x64.S, badOff) // 负偏移会写到块头之前，按越界拒绝
+	a.Jcc(x64.S, badOff) // a negative offset would write before the block header, reject as out of bounds
 	b.get(x64.RAX, hB)
-	a.MovLoad(x64.RAX, x64.RAX, BytesLen) // 块大小
+	a.MovLoad(x64.RAX, x64.RAX, BytesLen) // block size
 	b.get(x64.RDX, hOff)
-	a.Sub(x64.RAX, x64.RDX) // 可填 = 大小 - 偏移
+	a.Sub(x64.RAX, x64.RDX) // fillable = size - offset
 	a.Test(x64.RAX, x64.RAX)
 	fits := b.label()
-	a.Jcc(x64.NS, fits) // 可填 ≥ 0：照用
-	a.Jmp(badOff)       // 偏移超过块长：也按越界拒绝，不再谎报连接关闭
+	a.Jcc(x64.NS, fits) // fillable >= 0: use as is
+	a.Jmp(badOff)       // offset beyond the block length: also reject as out of bounds, no longer falsely report connection closed
 	a.Mark(fits)
 	b.put(hRoom, x64.RAX)
 	b.get(x64.RCX, hS)
 	b.get(x64.RDX, hB)
 	a.AddImm(x64.RDX, BytesBody)
 	b.get(x64.R8, hOff)
-	a.Add(x64.RDX, x64.R8) // 正文 + 偏移
-	b.get(x64.R8, hRoom)   // 第三个参数才是长度
+	a.Add(x64.RDX, x64.R8) // body + offset
+	b.get(x64.R8, hRoom)   // the third argument is the length
 	a.Xor(x64.R9, x64.R9)  // flags = 0
 	b.impCallFrom(ws2, "recv")
 	signExt(a)
@@ -984,13 +881,7 @@ func netRecvInto(b *rt) {
 	b.epilogue()
 }
 
-// @net_peer_address(rcx=套接字)：返回 rax=对端地址文本（点分十进制）的对象句柄。
-//
-// getpeername 把对端的 sockaddr_in 填进 netAddr，地址四字节在第 4 字节起。把四段按无符号
-// 十进制拆开，用 @str_cat 与 @int_str 拼成 "a.b.c.d"——与 netFail 拼消息同一套，只读那四段，
-// 不借系统的地址格式化例程。对方已关闭或拿不到时走 @net_fail（10105）。
-//
-// en: @net_peer_address (rcx = socket): returns rax = a text object with the peer's dotted-decimal
+// @net_peer_address (rcx = socket): returns rax = a text object with the peer's dotted-decimal
 // address. getpeername fills netAddr with the peer's sockaddr_in, whose address bytes start at
 // byte 8. The four bytes are split as unsigned decimals and joined with @str_cat and @int_str -
 // the same pair netFail uses for its messages - rather than borrowing a system formatter. A
@@ -998,18 +889,18 @@ func netRecvInto(b *rt) {
 func netPeerAddress(b *rt) {
 	const (
 		pS    = 0
-		pBuf  = 1 // 已拼好的文本句柄
-		pSeg  = 2 // 本次 @int_str 拼出的那一段
-		pJoin = 3 // @str_cat 的结果，@free 洗掉 rax 之前先存在这里
+		pBuf  = 1 // handle of the assembled text
+		pSeg  = 2 // the piece produced by this @int_str
+		pJoin = 3 // result of @str_cat, saved here before @free clobbers rax
 	)
 	a := b.a
 	b.prologue()
 	b.put(pS, x64.RCX)
 
-	// getpeername(句柄 RCX, sockaddr* RDX, socklen_t* R8)。长度写在 netLen4，
-	// 那个位置只被 netConnect 用，与本例程不会同时在栈上，借用无妨。
+	// getpeername(handle RCX, sockaddr* RDX, socklen_t* R8). The length is written to netLen4;
+	// that slot is only used by netConnect and cannot be live on the stack together with this routine, so borrowing is safe.
 	b.leaCell(x64.RCX, "netLen4")
-	a.MovImmMem(x64.RCX, 0, int32(sockAddrSize)) // int  sockaddr 缓冲长度 16
+	a.MovImmMem(x64.RCX, 0, int32(sockAddrSize)) // int  sockaddr buffer length 16
 	b.get(x64.RCX, pS)
 	b.leaCell(x64.RDX, "netAddr")
 	b.leaCell(x64.R8, "netLen4")
@@ -1018,12 +909,12 @@ func netPeerAddress(b *rt) {
 	bad := b.label()
 	a.Jcc(x64.S, bad)
 
-	// 从 netAddr+4 起取四个无符号字节，拼成 a.b.c.d。
-	// 第 0 段直接以 @int_str 的结果起头；后面三段先拼 sNetDot 再拼数字。
-	// @int_str(rcx=整数) → rax=文本；@str_cat(rcx=左, rdx=右) → rax=新文本，
-	// 旧左半随即 @free（静态池那一段的尺寸是 0，free 是空操作，同一条收尾）。
-	// cat 把已有的文本接上一块：新块先存进 pSeg（@free 会洗掉 rax，不能留在寄存器里），
-	// 再把旧左半释放。静态池那几段的尺寸是 0，@free 是空操作，同一条收尾即可。
+	// take four unsigned bytes from netAddr+4 and assemble a.b.c.d.
+	// segment 0 starts directly with the @int_str result; the next three first splice sNetDot and then the number.
+	// @int_str(rcx=integer) -> rax=text; @str_cat(rcx=left, rdx=right) -> rax=new text,
+	// and the old left part is immediately @free'd (static pool entries have size 0, so free is a no-op, same cleanup).
+	// cat appends a block to the text already held: the new block is stored in pSeg first (@free clobbers rax, so it cannot stay in a register),
+	// then the old left part is freed. The static pool entries have size 0, so @free is a no-op and the same tail works.
 	cat := func(piece func()) {
 		b.get(x64.RCX, pBuf)
 		piece()
@@ -1036,9 +927,9 @@ func netPeerAddress(b *rt) {
 	}
 	for i := int32(0); i < 4; i++ {
 		b.leaCell(x64.RSI, "netAddr")
-		a.MovZX8(x64.RCX, x64.RSI, 4+i) // 无符号取第 i 段
+		a.MovZX8(x64.RCX, x64.RSI, 4+i) // take segment i unsigned
 		b.call("@int_str")
-		b.put(pSeg, x64.RAX) // 本段的文本：跨过 cat 的两次调用留住
+		b.put(pSeg, x64.RAX) // text of this segment: kept across the two cat calls
 		if i == 0 {
 			b.put(pBuf, x64.RAX)
 			continue
@@ -1055,12 +946,7 @@ func netPeerAddress(b *rt) {
 	netThrow(b)
 }
 
-// @net_close(rcx=句柄)：调用一次 closesocket。
-//
-// 0 表示"手上没有句柄"（名字作废处发出的就是这一号，槽里可能存着 0），不做处理。
-// 提前关闭那条路（`s.close()`）由降级侧在发出这一号之后把槽抹成 0，所以同一句柄不会被关两次。
-//
-// en: @net_close (rcx = handle): calls closesocket once. 0 means "no handle in hand" (that is
+// @net_close (rcx = handle): calls closesocket once. 0 means "no handle in hand" (that is
 // what is emitted where a name is voided, and the slot may hold 0) and does nothing. The
 // early-close path (`s.close()`) has lowering zero the slot after emitting this code, so one
 // handle can never be closed twice.

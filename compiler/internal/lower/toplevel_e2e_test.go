@@ -1,12 +1,12 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// toplevel_e2e_test.go 验证"顶层那一层的析构点"。
+// toplevel_e2e_test.go verifies "where destruction happens at the top level".
 //
-// 顶层的名字落在**静态槽**上，不是帧槽上：本文件的函数可能在别的文件的顶层里被调用，
-// 那时候本文件的顶层早就运行完了，那个槽位还得读得到。所以这一层的尽头不是"本文件运行到最后一行"，
-// 而是"整个程序运行完"——登记在 nef.main 里，排在所有 nef.top.* 的调用之后、@exit 之前。
-//
-// 两条测试各验证一头：中间码那一条验证"排在什么位置、谁不登记"，实际运行那一条验证"寿命足够长"。
+// Top-level names live in **static slots**, not frame slots: a function in this file may be called
+// from another file's top level, long after this file's top level has finished, and the slot must
+// still be readable. So the end of this layer is not "the last line of this file" but "the whole
+// program has finished" - registered in nef.main after all nef.top.* calls and before @exit.
+// Two tests check each end: the IR one checks "where it is placed and who does not register", and the run-time one checks "the lifetime is long enough".
 
 package lower_test
 
@@ -18,7 +18,7 @@ import (
 	"neflang.org/nf/internal/ir"
 )
 
-// destroyAt 列出这一个函数里每一笔 nef.destroy 释放的是哪个位置，并返回 @exit 排在第几条。
+// destroyAt lists which slot each nef.destroy in this function releases and returns the position of @exit in the list.
 func destroyAt(fn *ir.Func) (slots []string, exit, lastTop int) {
 	exit, lastTop = -1, -1
 	for i, in := range fn.Body {
@@ -38,22 +38,22 @@ func destroyAt(fn *ir.Func) (slots []string, exit, lastTop int) {
 	return
 }
 
-// TestTopLevelDestroysAtProgramEnd 验证中间码里的登记结果。
+// TestTopLevelDestroysAtProgramEnd checks the registrations in the IR.
 //
-// 静态槽的编号按声明序排：kept=@0、xs=@1、given=@2，而 args 那个位置排在所有文件顶层名字之后＝@3。
-// 该登记的有三笔：xs（自己新造的一块）、given（交给了 take，而 take 没带走——见下）、
-// args（规则把它算成入口顶层的一个 `let`）。不许进来的只剩一类：kept 是 `export shared`
-// （规则明写它不参与析构）。
+// Static slot numbers follow declaration order: kept=@0, xs=@1, given=@2, while the args slot comes
+// after all files' top-level names, so it is @3. Three registrations are expected: xs (a freshly
+// created block), given (handed to take, which did not take it away - see below), and args (the rule
+// treats it as a `let` at the entry file's top level). The one that must stay out is kept, an
+// `export shared` name, which the rule explicitly excludes from destruction.
+// The given entry is the relaxed half: having been handed over does not mean it is no longer mine -
+// **the parameter did not keep the value inside its own function** (no return, field write, container
+// insert, or further handover), so after the callee nobody holds the block and this slot is still the
+// holder (`Facts.Consumed`). Conversely, if the callee takes it away, there is no registration, even
+// at the cost of a leak (the "handed to a taking-over function" case in heap_e2e_test.go checks that side).
+// Release order is the reverse of registration: given, xs, args (args was registered first, so it is released last).
 //
-// given 这一笔是放宽的那一半：交出过不等于不归我还——**交进去的那一个参数在它
-// 自己的函数里没把值留住**（没 return、没写进字段、没装进容器、也没再交出去），出了被调方就
-// 再没人持有这一块，持有者还是这个位置（`Facts.Consumed`）。反过来，被调方带走了就不登记，宁可保留泄漏
-// （`heap_e2e_test.go` 里"交给带走的函数"那一条验证的就是这一侧）。
-//
-// 释放顺序是登记顺序的反序：given、xs、args（args 最早登记，所以它最后释放）。
-//
-// 那一段代码单独立成 `nef.release_top`（不是发在 nef.main 的正文里）：`exit` 可以在任何深度上
-// 被调用，帧链回溯不回去，顶层这一段只能做成任何位置都能调用的一站。
+// That code is its own `nef.release_top` rather than inline in nef.main: `exit` can be called at
+// place callable from anywhere.
 func TestTopLevelDestroysAtProgramEnd(t *testing.T) {
 	p := progOf(t, `
 class Bag {
@@ -83,9 +83,9 @@ console.print(length(xs), length(kept))
 		t.Fatalf("程序尽头那份记录不对：%v（要 @2 @1 @3：只有 shared 的 @0 不许进来）", slots)
 	}
 	if _, _, _ = destroyAt(main); len(main.Body) == 0 {
-		t.Fatal("nef.main 是空的")
+		t.Fatal("nef.main is empty")
 	}
-	// nef.main 里不该再有散着的析构：那一段都收进 nef.release_top 了
+	// nef.main should have no loose destructions left: that section is gathered into nef.release_top
 	_, _, lastTop := destroyAt(main)
 	for _, in := range main.Body {
 		if c, ok := in.(*ir.Call); ok && c.Fn == "nef.destroy" {
@@ -115,9 +115,9 @@ console.print(length(xs), length(kept))
 		t.Fatalf("nef.release_top 要排在各文件顶层都调完、@exit 之前：最后一调 %d、叫它 %d、@exit %d", lastTop, call, exit)
 	}
 
-	// 顶层的循环体里那个槽位住的是帧槽：它归本层一圈一释放，绝不能攒到程序尽头。
-	// 这一条是验证过的约束——按"帧是不是顶层"分流的话，每一圈的登记都进了尽头那份记录，
-	// 同一个槽位被释放无数次，实际运行当场段错误。
+	// A slot in a top-level loop body is a frame slot: it belongs to this layer and is released each round,
+	// never saved up until program end. This is a verified constraint - classifying by "is the frame
+	// and over and faulting on the spot at run time.
 	tfn := findFn(p, "nef.top.t.nf")
 	if tfn == nil {
 		t.Fatal("nef.top.t.nf 没排出来")
@@ -130,16 +130,16 @@ console.print(length(xs), length(kept))
 		}
 		uniq[s] = true
 	}
-	// 两笔是设计好的：一圈一释放那一笔，加帧尾帧内清理记录那一笔（跨帧抛出时这一帧可能正持有一块）。
-	// 第二笔读的是被抹成 0 的那个位置，走到 nef.destroy 头上对空句柄不做处理，所以重复释放没有代价也不出错。
+	// Two entries are expected: one release per round plus one end-of-frame cleanup record (the frame
+	// ignores a null handle, so the repeated release has no cost and no error.
 	if len(uniq) != 1 {
 		t.Fatalf("循环体里只有一个号，本帧还的位置该只有一格，实际 %v", loopSlots)
 	}
 }
 
-// TestTopLevelStaticSlotOutlivesItsFile 是实际运行的对照用例：stock.nf 的顶层造了一个 list，
-// 它自己的函数由入口文件的顶层调用——那一刻 stock 的顶层早已运行完。析构点若落在
-// "本文件运行完最后一行"那一侧，这里读到的就是已析构的块。两份源文件在 testdata/toplevel 里。
+// TestTopLevelStaticSlotOutlivesItsFile is the run-time control: stock.nf's top level builds a list
+// and its own function is called from the entry file's top level - at that moment stock's top level
+// destroyed block. Both sources are in testdata/toplevel.
 func TestTopLevelStaticSlotOutlivesItsFile(t *testing.T) {
 	r := exetest.Run(t, buildFiles(t,
 		srcFile{"main.nf", "../../testdata/toplevel/main.nf"},

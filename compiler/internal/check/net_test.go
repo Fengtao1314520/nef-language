@@ -4,10 +4,12 @@ package check
 
 import "testing"
 
-// net_test.go 覆盖 `net` 这一组的检查面：
-// 两条组函数的签名、两类句柄的归属拒绝规则、还有空句柄在哪些位置算合法。
+// net_test.go covers the checker surface of the `net` group:
+// the signatures of the two group functions, the ownership rejection rules for the two handle
+// kinds, and where a null handle is legal.
 //
-// 这里只管"检查阶段就说"的那几条；实际运行那一条端到端在 `internal/lower/net_e2e_test.go`。
+// This only covers the "said at the checker stage" rules; the actual run end-to-end is in
+// `internal/lower/net_e2e_test.go`.
 
 func TestNetFuncSignatures(t *testing.T) {
 	expectOK(t, `let s:Socket = net.connect("127.0.0.1", 80, 3000)
@@ -19,44 +21,47 @@ a.close()
 s.close()
 l.close()
 `)
-	// 超时那一个位置不能省：没有线程，连接必须有到点的时候
+	// The timeout position cannot be omitted: there are no threads, so a connection must have a
+	// deadline
 	expectErr(t, `let s:Socket = net.connect("127.0.0.1", 80)`,
-		"connect 收 3 个参数，这里给了 2 个")
-	// 端口与超时都是整数，不能拿文本混进去
+		"connect takes 3 argument(s), got 2")
+	// Port and timeout are both integers; text cannot be mixed in
 	expectErr(t, `let s:Socket = net.connect("127.0.0.1", "80", 3000)`,
-		"这里要的是 int，给的是 string；类型之间不自动转换")
+		"expected int, got string; types do not convert automatically")
 	expectErr(t, `let s:Socket = net.listen("8080")`,
-		"这里要的是 int，给的是 string；类型之间不自动转换")
-	// 两类句柄各是各的，不能互相顶替
+		"expected int, got string; types do not convert automatically")
+	// The two handle kinds are separate and cannot substitute for each other
 	expectErr(t, `let l:Listener = net.connect("127.0.0.1", 80, 3000)`,
-		"这里要的是 Listener，给的是 Socket；类型之间不自动转换")
-	// accept 与 send／recv_into／close 只挂在各自那一类句柄上
+		"expected Listener, got Socket; types do not convert automatically")
+	// accept and send/recv_into/close only hang on their own handle kind
 	expectErr(t, `let l:Listener = net.listen(8080)
 console.print(l.recv_into(bytes.allocate(4)))`,
-		"Listener 上没有 recv_into")
+		"Listener has no member recv_into")
 }
 
-// TestHandleCannotGoIntoContainers 覆盖这一族拒绝规则：句柄的归宿是"关一次"，
-// 容器那个位置要的是"能被拿着再被析构的一块内存"。
+// TestHandleCannotGoIntoContainers covers this family of rejection rules: a handle's destination
+// is "close once", while a container position wants "a block of memory that can be held and then
+// dismantled".
 func TestHandleCannotGoIntoContainers(t *testing.T) {
 	expectErr(t, `let xs:list<Socket> = []`,
-		"Socket 进不了 list：它是操作系统给的句柄，只待在名字、实参与返回值里")
+		"system handle type Socket cannot be stored in 'list'")
 	expectErr(t, `let d:dict<string, Listener> = {}`,
-		"Listener 进不了 dict：它是操作系统给的句柄，只待在名字、实参与返回值里")
+		"system handle type Listener cannot be stored in 'dict'")
 	expectErr(t, `let hs:hashset<Socket> = {}`,
-		"Socket 进不了 hashset：它是操作系统给的句柄，只待在名字、实参与返回值里")
-	// 装箱同一族：盒子里没有句柄这一档
+		"system handle type Socket cannot be stored in 'hashset'")
+	// Boxing is the same family: there is no handle tier in a box
 	expectErr(t, `let s:Socket = net.connect("127.0.0.1", 1, 0)
 let o:object = s as object`,
-		"Socket 装不进盒子：盒子只装 class、struct 和值类型，要混装就一个一个装进去")
-	// 长度只有那五种类型有：句柄没有"多长"这一问
+		"cannot box Socket: a box holds class, struct, or value types; store each value separately")
+	// Length is only for those five types: a handle has no "how long" question
 	expectErr(t, `let s:Socket = net.connect("127.0.0.1", 1, 0)
 console.print(length(s))`,
-		"length 数不了 Socket：只有 list、dict、hashset、string 与 bytes 这五样有长度")
+		"length cannot count Socket: only list, dict, hashset, string, and bytes have a length")
 }
 
-// TestHandleNullable 覆盖那两类句柄与引用类型同一档：`null` 写得出来，也走得进 `if`。
-// 空句柄再去点成员是运行期的 10092 号，检查阶段只管类型形状。
+// TestHandleNullable covers that the two handle kinds are in the same tier as reference types:
+// `null` can be written and can enter an `if`.
+// Dotted members on a null handle is runtime error 10092; the checker only manages type shape.
 func TestHandleNullable(t *testing.T) {
 	expectOK(t, `let s:Socket = null
 if (s == null) {

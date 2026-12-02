@@ -1,7 +1,8 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// target_test.go 拿一份假内存验解码：块头、容器那 40 字节、桶、文本、帧链，
-// 每一个偏移都照 internal/runtime 与 codegen 那一侧写的算式来，谁改了布局这里就失败。
+// target_test.go verifies decoding with a fake memory: block headers, the container's 40 bytes,
+// buckets, text, frame chain - every offset follows the formulas written on the internal/runtime
+// and codegen side; whoever changes the layout will fail here.
 package debug_test
 
 import (
@@ -16,23 +17,24 @@ import (
 )
 
 const (
-	base    = 0x1000 // 映像起点：代码偏移 0x40 那一条检查点落在地址 0x1040 上
-	textA   = 0x2000 // 文本块（句柄指这里，头在它前面 8 字节）
-	listA   = 0x3000 // 容器对象
-	listD   = 0x3100 // 容器的数据块
-	dictA   = 0x4000 // 一张 dict
-	dictD   = 0x4100 // dict 的桶
-	frame   = 0x7000 // 当前帧的 rbp
-	caller  = 0x8000 // 上一层的 rbp
-	site0   = 0x40   // 检查点在代码段里的偏移
+	base    = 0x1000 // image start: the checkpoint at code offset 0x40 lands on address 0x1040
+	textA   = 0x2000 // text block (handle points here, header is 8 bytes before it)
+	listA   = 0x3000 // container object
+	listD   = 0x3100 // container's data block
+	dictA   = 0x4000 // a dict
+	dictD   = 0x4100 // dict's buckets
+	frame   = 0x7000 // current frame's rbp
+	caller  = 0x8000 // upper frame's rbp
+	site0   = 0x40   // checkpoint's offset in the code segment
 	site1   = 0x90
-	staticA = 0x5000 // 静态槽那一片：顶层那些名字住在这儿，不在任何一帧上
+	staticA = 0x5000 // the static slot area: top-level names live here, not on any frame
 )
 
 func put64(mem []byte, addr uintptr, v uint64) { binary.LittleEndian.PutUint64(mem[addr-base:], v) }
 func put32(mem []byte, addr uintptr, v uint32) { binary.LittleEndian.PutUint32(mem[addr-base:], v) }
 
-// 文本块：句柄往前那 8 字节是占位头（静态字面量就是全 0），句柄起是字节数、码点数、正文。
+// Text block: the 8 bytes before the handle are a placeholder header (static literals are all 0),
+// from the handle onward is byte count, code point count, body.
 func writeText(mem []byte, addr uintptr, s string) {
 	put32(mem, addr-8, 0)
 	put32(mem, addr-4, uint32(len(s)))
@@ -50,14 +52,15 @@ func writeList(mem []byte, addr uintptr, items []uint64) {
 	}
 }
 
-// 一张两个键值的 dict：桶里三格（状态、键、值），中间夹一个位置空的看会不会被数进去。
+// A dict with two key-value pairs: three cells in the bucket (state, key, value), with an empty
+// slot in between to see if it gets counted.
 func writeDict(mem []byte, pairs [][2]uintptr) {
 	put64(mem, addrOf(dictA)+runtime.CellLen, uint64(len(pairs)))
 	put64(mem, addrOf(dictA)+runtime.CellCap, uint64(len(pairs)+2))
 	put64(mem, addrOf(dictA)+runtime.CellData, uint64(dictD))
 	for i, p := range pairs {
 		b := addrOf(dictD) + uintptr(i*2)*uintptr(runtime.BucketPad)
-		put64(mem, b, 1) // 用了
+		put64(mem, b, 1) // used
 		put64(mem, b+uintptr(runtime.BucketKey), uint64(p[0]))
 		put64(mem, b+uintptr(runtime.BucketVal), uint64(p[1]))
 	}
@@ -71,19 +74,20 @@ func newTarget() (*debug.Target, []byte) {
 	writeText(mem, textA+0x100, "甲乙")
 	writeList(mem, listA, []uint64{10, 20, 30})
 	writeDict(mem, [][2]uintptr{{textA, 7}, {textA + 0x100, 9}})
-	// 两帧：当前帧的上一层 rbp 与返回地址；返回地址 = 映像基址 + 代码偏移。
+	// Two frames: the current frame's upper rbp and return address; return address = image base +
+	// code offset.
 	put64(mem, frame+0, caller)
 	put64(mem, frame+8, base+site1)
 	put64(mem, caller+0, 0)
 	put64(mem, caller+8, base+site0)
-	// 这一帧上的三格：slot0 是 int，slot1 是一段文本的句柄，slot2 是个小数。
+	// Three cells on this frame: slot0 is int, slot1 is a text handle, slot2 is a float.
 	put64(mem, frame-8, 42)
 	put64(mem, frame-16, textA)
 	put64(mem, frame-24, mathBits(1.5))
-	// Value 收的是"槽在哪"，不是"东西在哪"：句柄那个位置装的才是指针。
+	// Value takes "where the slot is", not "where the object is": the handle's location holds the pointer.
 	put64(mem, frame-48, listA)
 	put64(mem, frame-56, dictA)
-	// 顶层那两个位置：一个是整数，一个是一段文本的句柄。第三格没给地址，该被跳过。
+	// The two top-level locations: one integer and one handle to a text object. The third slot has no address and is skipped.
 	put64(mem, staticA, 7)
 	put64(mem, staticA+8, textA+0x100)
 
@@ -104,7 +108,7 @@ func newTarget() (*debug.Target, []byte) {
 		{Slot: 2, Name: "没摆好", Kind: "int", Type: "int", File: "t.nf", Line: 8},
 	}}
 	tg := debug.NewTarget(debug.Block{Base: base, Bytes: mem}, base, sites, prog)
-	// 槽号 → 地址那一张表由命令行那一侧填（它手里才有映像基址与数据段的起点）。
+	// The slot → address table is filled in by the command-line side, which alone holds the image base and data-section start.
 	tg.Statics = []uintptr{staticA, staticA + 8, 0}
 	return tg, mem
 }
@@ -132,7 +136,7 @@ func TestValueReadsEachKind(t *testing.T) {
 	}
 }
 
-// 顶层那些名字不在任何一帧上，编辑器的"静态"那一栏问的是这一张表；没给地址的那个位置不列。
+// Top-level names are not on any frame; the editor's "static" scope queries this table, and locations without an address are omitted.
 func TestGlobalsListsTheStaticSlots(t *testing.T) {
 	tg, _ := newTarget()
 	got := tg.Globals()
@@ -147,18 +151,18 @@ func TestGlobalsListsTheStaticSlots(t *testing.T) {
 			t.Errorf("%s = %q，要 %q", l.Name, l.Value, w)
 		}
 	}
-	// 悬停问的是同一个名字：帧上没有，就该落到静态槽那一条路上。
+	// Hover asks about the same name: if it is absent from the frame, the lookup must fall through to the static-slot path.
 	f := tg.Stack(frame, codegen.Site{})[0]
 	if v, ok := tg.Evaluate(f, "tag"); !ok || v != `"甲乙"` {
 		t.Errorf("悬停顶层的 tag 该得到 \"甲乙\"，得到 %q（查到没有：%v）", v, ok)
 	}
-	// 帧上的名字优先：同名时看到的是这一帧里那一个，不是顶层的那一个。
+	// A name on the frame wins: with a duplicate name, the frame's value is shown rather than the top-level one.
 	if v, ok := tg.Evaluate(f, "n"); !ok || v != "42" {
 		t.Errorf("悬停帧上的 n 该得到 42，得到 %q（%v）", v, ok)
 	}
 }
 
-// 空句柄就是 null；没写过的槽里是个不像句柄的数，要说清是按整数看的，别装作是个对象。
+// A null handle is null; an unwritten slot holds a number that does not look like a handle, which must be reported as an integer rather than disguised as an object.
 func TestValueOnNullAndGarbage(t *testing.T) {
 	tg, mem := newTarget()
 	put64(mem, frame-32, 0)
@@ -175,7 +179,7 @@ func TestValueOnNullAndGarbage(t *testing.T) {
 	}
 }
 
-// 悬停要能按名字问一个位置：鼠标停在 n 上，编辑器发一条求值请求，这一侧拿名字去那一帧查。
+// Hover must look up a location by name: the mouse rests on n, the editor sends an evaluate request, and this side looks up the name in that frame.
 func TestEvaluateLooksUpANameInAFrame(t *testing.T) {
 	tg, _ := newTarget()
 	frame0 := tg.Stack(frame, codegen.Site{})[0]
@@ -191,7 +195,7 @@ func TestEvaluateLooksUpANameInAFrame(t *testing.T) {
 	}
 }
 
-// 看内存：从某个地址抄一段字节出来，抄不动要说抄不动，别返回一串零。
+// Memory view: copy a run of bytes from an address and report failure if they cannot be read, rather than returning zeros.
 func TestMemoryReadsRawBytes(t *testing.T) {
 	tg, _ := newTarget()
 	got, ok := tg.Memory(frame-8, 4)
@@ -226,8 +230,8 @@ func TestStackWalksTheFrameChain(t *testing.T) {
 	}
 }
 
-// 停在 twice 第 3 行时，栈顶那个位置该说第 3 行，不是把它上一层的行号报上来；
-// 第二帧的位置 = 从第 0 帧的 [rbp+8] 读回来的那一个返回地址（第 0 帧就是在那一句里调用出去的）。
+// Stopped at line 3 of twice, the top frame must report line 3, not the caller's line;
+// the second frame's position is the return address read from frame 0's [rbp+8] (frame 0 made the call at that statement).
 func TestStackTopUsesTheStoppedSite(t *testing.T) {
 	tg, _ := newTarget()
 	top := codegen.Site{ID: 2, Func: "twice", Offset: site1, File: "t.nf", Line: 3, Col: 5}
@@ -240,11 +244,11 @@ func TestStackTopUsesTheStoppedSite(t *testing.T) {
 	}
 }
 
-// TestChildrenListsContainerElements 钉住变量栏展开：一个 list 的三个元素各成一项，
-// 名字是下标、值是元素本身、地址指到数据块里那个位置，编辑器点开还能继续读。
+// TestChildrenListsContainerElements pins variable-pane expansion: each of a list's three elements becomes one item,
+// named by index, valued as the element itself, addressed at its place in the data block, and still expandable by the editor.
 func TestChildrenListsContainerElements(t *testing.T) {
 	tg, mem := newTarget()
-	// 借一个空闲位置放 listA 句柄：Children 读的是"这个位置里存着的句柄"。
+	// Borrow a spare location for the listA handle: Children reads "the handle stored in this location".
 	slot := uintptr(staticA + 0x200)
 	put64(mem, slot, listA)
 	kids := tg.Children(slot, "list<int>")

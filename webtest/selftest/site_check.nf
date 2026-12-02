@@ -1,21 +1,21 @@
-// 真网站检查项：起一个真浏览器，开一个真站，读得出来、点得出去、截得下来。
+// Live site check: start a real browser, open a real site, read it, click a link and take a screenshot.
 //
-// 跑法（在仓库根，两个参数：浏览器路径、一个空目录作个人资料目录）：
+// Run from the repository root with two arguments: browser path and an empty profile directory:
 //
-//	./nf.exe webtest/selftest/site_check.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" /临时/profile
+//	./nf.exe webtest/selftest/site_check.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" /tmp/profile
 //
-// 这一项与 `element_check.nf` 的分别是：那一项开的是 `webtest/fixtures` 里那两份本地页面，
-// 页面形状由我们自己定；这一项开的是第三方站点，形状不由我们定。所以这里只验四件稳定的：
-// 网址打开了、标题与整页文字读得出来、页面里有链接、点那条链接能换一页。
-// 不验具体文字——example.com 给不同机器回不同语言的页面（实测：有的机器回的是西班牙文
-// 版本，页面里没有 `<h1>`，按 `h1` 找就返回空句柄）。
-// 链接那三步（四～六）不在 example.com 上做：2026-11-01 实测它给出的 HTML 里一个 `<a>` 都没有，
-// 原先指向 iana.org 那一条也不在页面上。改成在同一条连接上导航到 www.iana.org 的那一帮助页
-// （`/domains/example` 现在会跳到 `/help/example-domains`，就直接写跳之后的那一个网址），
-// 在那一页数链接、读 href、点下去看网址换没换。
+// The difference from element_check.nf: that check opens two local pages in webtest/fixtures with shapes we control;
+// this one opens a third-party site whose shape we do not control. Only four stable facts are checked:
+// the URL opens, title and full-page text can be read, the page has links, and clicking one navigates.
+// Specific text is not checked: example.com returns different languages on different machines (verified: one machine
+// returned Spanish with no `<h1>`, so finding by `h1` returned a null handle).
+// The three link steps (4-6) use iana.org: on 2026-11-01 example.com's HTML contained no `<a>`,
+// and the old link to iana.org was gone. Instead, navigate to iana.org's help page on the same connection
+// (`/domains/example` now redirects to `/help/example-domains`, so the final URL is written directly),
+// count links there, read the href and click to verify navigation.
 //
-// 连不上网、或者那一家不开门：这一项**算失败**，并说明"没网或那一家没开门，这一项没验到"。
-// 不静默跳过——跳过的检查等于没检查。
+// No network or an unresponsive site: this check **fails** and says "no network or the site is down; this check was not verified".
+// It is never silently skipped: a skipped check is no check.
 
 import wt from "libs/web_test"
 
@@ -45,7 +45,7 @@ let shot:string = profile + "/site.png"
 let browser:wt.Browser = wt.start(exe, profile, 8000, 15000)
 console.print("这一趟连的是:", browser.product())
 
-// 一、开一页。开不动（没网、DNS 不通、对方不应）就是抛，这一句直接把话说清再退。
+// 1. Open a page. A network or DNS failure throws; report it clearly before exiting.
 let page:wt.Page = null
 try {
     page = browser.open_page("https://example.com/", 15000)
@@ -65,23 +65,23 @@ if (!ok1) {
     bad = bad + 1
 }
 
-// 二、标题读得出来（标题里那一段字各家都一样，稳）
+// 2. the title is readable (that piece of text is the same everywhere, so it is stable)
 let title:string = page.read_title()
 let ok2:boolean = check_true("二、读得出页面标题", title != null && title.contains("Example Domain"))
 if (!ok2) {
     bad = bad + 1
 }
 
-// 三、整页文字读得出来（不验内容，只验读到了东西）
+// 3. full-page text is readable (content is not checked, only that something was read)
 let body:string = page.read_body_text()
 let ok3:boolean = check_true("三、读得出整页文字", body != null && length(body) > 20)
 if (!ok3) {
     bad = bad + 1
 }
 
-// 四～五：这一家今天没有链接可点（2026-11-01 实测它给出的 HTML 里一个 `<a>` 都没有，
-// 原来指向 iana.org 那一条也不在页面上），所以链接那三步换到 iana 那一页去做：
-// 先在同一条连接上导航过去，再数得出链接、读得出那一条的 href。
+// 4-5: today that site has no link to click (verified on 2026-11-01: its HTML had no `<a>` and the old iana.org link was gone),
+// so the three link steps move to the iana page:
+// first navigate there on the same connection, then count links and read the href.
 page.navigate("https://www.iana.org/help/example-domains")
 page.expect_url_contains("iana.org/help/example-domains", 15000)
 page.wait_until_ready(15000)
@@ -99,9 +99,9 @@ if (!ok5) {
     bad = bad + 1
 }
 
-// 六、点它一下，跳到另一页去（这一步验的是真跳转：换了页面，还在同一条连接上）。
-// 用的是库里带等待的断言：点下去之后旧文档的 readyState 还是 complete，
-// 不等就直接读网址，读到的仍是原来那一页。
+// 6. click it and navigate to another page (this checks a real navigation: the page changed on the same connection).
+// It uses the library's waiting assertion: after the click the old document may still report readyState complete;
+// reading the URL immediately would show the old page.
 let jumped:boolean = true
 if (link == null) {
     jumped = false
@@ -121,8 +121,8 @@ if (!ok6) {
 }
 console.print("    到了：", page.read_url())
 
-// 六乙、等这一页自己报成 complete。第三方脚本多的站可能迟迟不到（那是站点侧的行为）；
-// 等不到只记录一句，不把它当成截图那一步的失败。
+// 6b. wait for the page to report complete. Third-party scripts may be slow (that is the site's behavior);
+// a miss only records a line, it does not fail the screenshot step.
 if (page.read_url().contains("/domains/reserved")) {
     try {
         page.wait_until_ready(8000)
@@ -131,7 +131,7 @@ if (page.read_url().contains("/domains/reserved")) {
     }
 }
 
-// 七、在跳到的那一家上截一张图，png 落得了文件
+// 7. take a screenshot on the destination page and save the PNG
 page.screenshot(shot)
 let head:Bytes = file.read_bytes(shot)
 let ok7:boolean = check_int("七、截图落成 png（头一个字节是 137）", head[0] as int, 137)
@@ -139,7 +139,7 @@ if (!ok7) {
     bad = bad + 1
 }
 
-// 八、那一张图不是空的：跳到的那一家内容比 example.com 多，字节数应该上千
+// 8. the image is not empty: the destination has more content than example.com, so the byte count should be in the thousands
 let ok8:boolean = check_true("八、截出来的 png 有内容", length(head) > 1000)
 if (!ok8) {
     bad = bad + 1
@@ -150,4 +150,4 @@ console.print("—— 自测跑完，失败", bad, "处")
 if (bad > 0) {
     exit (1, "真网站那一条有 " + number.to_string(bad) + " 处不对")
 }
-console.print("全部通过")
+console.print("all passed")

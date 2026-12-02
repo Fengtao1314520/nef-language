@@ -1,199 +1,137 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// bilingual_test.go 钉住"中英双语注释"这条约定。
+// bilingual_test.go guards the pure-English source comment convention.
 //
-// 三个地方各查一件事：
+// The old regime required a translated line beneath every Chinese comment. That regime is
+// retired: comments now stand on their own as plain technical English. These checks reject
+// Han characters and leftover bilingual markers inside comments, in three areas:
 //
-//	compiler/ 里贴在顶层声明与文件头上的那一段中文注释，同一下面要有一段以 `// en: ` 起头的英文；
-//	webtest/libs 那两个包里 export 出去的声明，注释里要有 en:，两份门面上的还要有 例：那一段；
-//	samples/ 那十份示例程序的文件头要有 en:（这一份文件本身就是用法示例，不再另要示例）。
+//   - Go sources under compiler/ (testdata is compiler input, not source, and is excluded);
+//   - the Nef sources of the two webtest/libs packages;
+//   - the sample programs.
 //
-// Go 那一条按目录开：一个目录全做完了才进 bilingualDone，进去之后漏一处就失败。
-// 表里还没进去的目录只统计、不判，为的是让进度看得见而不是把没做完的事藏起来。
+// The license-header check is an independent compliance guard and stays as it was. String
+// literals are out of scope everywhere: diagnostics and test fixtures belong to other checks.
 package main
 
 import (
+	"go/scanner"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// bilingualDone 是英文那一段已经配齐的 Go 目录（相对 compiler/）。
-var bilingualDone = []string{
-	"cmd/nf",
-	"internal/ast",
-	"internal/check",
-	"internal/codegen",
-	"internal/dap",
-	"internal/debug",
-	"internal/exetest",
-	"internal/ir",
-	"internal/lexer",
-	"internal/lower",
-	"internal/ls",
-	"internal/parser",
-	"internal/pe",
-	"internal/pkgfmt",
-	"internal/pkgload",
-	"internal/rtfloat",
-	"internal/rtjson",
-	"internal/rtre",
-	"internal/runtime",
-	"internal/x64",
+var (
+	// hanRe matches CJK ideographs; any of them in a source comment is a violation.
+	hanRe = regexp.MustCompile(`\p{Han}`)
+	// bilingualMark matches the retired translation line, case-insensitively.
+	bilingualMark = regexp.MustCompile(`(?mi)^\s*//\s*en\s*:`)
+)
+
+type commentLine struct {
+	line int
+	text string
 }
 
-// 三个记号都要逐行找：注释是一段一段的行拼起来的，en: 那一句从来不是第一行。
-// Go 的正则里 ^ 默认只认整段文字的开头，不加 (?m) 就等于只看第一行。
-var goEnMark = regexp.MustCompile(`(?m)^\s*//\s*en:`)
-var nfEnMark = regexp.MustCompile(`(?m)^\s*//\s*en:`)
-var nfEgMark = regexp.MustCompile(`(?m)^\s*//\s*(例：|Example:)`)
-var goDecl = regexp.MustCompile(`^(func|type|var|const|package)\b`)
-var nfExport = regexp.MustCompile(`^export (class|method|const|type) (\w+)`)
-var nfMember = regexp.MustCompile(`^    method (\w+)`)
-
-func TestGoTopCommentsAreBilingual(t *testing.T) {
-	root := filepath.Join(repoRoot(t), "compiler")
-	done := map[string]bool{}
-	for _, d := range bilingualDone {
-		done[filepath.ToSlash(d)] = true
-	}
-	missing := map[string]int{}
-	checked := map[string]int{}
-	var walk func(dir string)
-	walk = func(dir string) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatalf("读不到 %s：%v", dir, err)
+// goComments returns every comment in a Go source file with its 1-based line number. Using
+// go/scanner keeps string literals out of the result; only real comment tokens are inspected.
+func goComments(path string, src []byte) []commentLine {
+	var out []commentLine
+	fset := token.NewFileSet()
+	file := fset.AddFile(path, fset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, src, nil, scanner.ScanComments)
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
 		}
-		for _, e := range entries {
-			p := filepath.Join(dir, e.Name())
-			if e.IsDir() {
-				if e.Name() != "testdata" {
-					walk(p)
-				}
-				continue
-			}
-			if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
-				continue
-			}
-			rel := filepath.ToSlash(strings.TrimPrefix(p, root+string(os.PathSeparator)))
-			rel = strings.TrimPrefix(rel, "compiler/")
-			list := strings.Split(rel, "/")
-			dirRel := strings.Join(list[:len(list)-1], "/")
-			for _, b := range topBlocks(p) {
-				if !done[dirRel] {
-					continue
-				}
-				checked[dirRel] += 1
-				if !b.hasEn {
-					missing[dirRel]++
-					t.Errorf("%s 的 %s 那一段没有英文（要一行 // en: ...）：%s:%d", dirRel, b.decl, rel, b.line)
-				}
-			}
+		if tok == token.COMMENT {
+			out = append(out, commentLine{line: fset.Position(pos).Line, text: lit})
 		}
-	}
-	walk(root)
-	left := 0
-	for _, d := range allGoDirs(t, root) {
-		if !done[d] {
-			left++
-		}
-	}
-	t.Logf("已开的目录里 %d 段，逐段核过；还没开的目录 %d 个", sum(checked), left)
-}
-
-func sum(m map[string]int) int {
-	n := 0
-	for _, v := range m {
-		n += v
-	}
-	return n
-}
-
-type block struct {
-	decl  string
-	line  int
-	hasEn bool
-}
-
-// topBlocks 取一份 .go 文件里贴在顶层声明与文件头上的那一段注释。
-// 判断照 go/ast 那条最朴素的读法：连续的行注释，下面紧跟着 func／type／var／const／package，
-// 而且这一段前面是空行或文件开头（贴在代码中间的碎注释不算，那是给一行代码写的）。
-func topBlocks(path string) []block {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	lines := strings.Split(string(raw), "\n")
-	var out []block
-	for i := 0; i < len(lines); i++ {
-		if !strings.HasPrefix(strings.TrimSpace(lines[i]), "//") {
-			continue
-		}
-		j := i
-		for j < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[j]), "//") {
-			j++
-		}
-		if j >= len(lines) || !goDecl.MatchString(strings.TrimSpace(lines[j])) {
-			i = j
-			continue
-		}
-		if i > 0 && strings.TrimSpace(lines[i-1]) != "" && !strings.HasPrefix(strings.TrimSpace(lines[i-1]), "//") {
-			i = j
-			continue
-		}
-		seg := strings.Join(lines[i:j], "\n")
-		out = append(out, block{
-			decl:  strings.TrimSpace(lines[j]),
-			line:  i + 1,
-			hasEn: goEnMark.MatchString(seg),
-		})
-		i = j
 	}
 	return out
 }
 
-func allGoDirs(t *testing.T, root string) []string {
-	seen := map[string]bool{}
-	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+// commentReasons describes why a comment fails the pure-English rule.
+func commentReasons(text string) []string {
+	var reasons []string
+	if hanRe.MatchString(text) {
+		reasons = append(reasons, "contains Han characters")
+	}
+	if bilingualMark.MatchString(text) {
+		reasons = append(reasons, "contains a retired translation marker")
+	}
+	return reasons
+}
+
+// reportFindings prints at most max findings and always reports the total count.
+func reportFindings(t *testing.T, label string, findings []string, max int) {
+	if len(findings) == 0 {
+		return
+	}
+	shown := findings
+	if len(shown) > max {
+		shown = shown[:max]
+	}
+	t.Errorf("%s: %d non-English comment findings (showing %d):\n%s",
+		label, len(findings), len(shown), strings.Join(shown, "\n"))
+}
+
+// TestGoTopCommentsAreBilingual is now the pure-English Go comment guard. The historical name is
+// kept so existing CI invocations continue to select it.
+func TestGoTopCommentsAreBilingual(t *testing.T) {
+	root := filepath.Join(repoRoot(t), "compiler")
+	var findings []string
+	files := 0
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if info.IsDir() {
-			if info.Name() == "testdata" {
+		if d.IsDir() {
+			if d.Name() == "testdata" {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+		if !strings.HasSuffix(p, ".go") {
 			return nil
 		}
-		rel := strings.TrimPrefix(filepath.ToSlash(p), filepath.ToSlash(root)+"/")
-		rel = strings.TrimPrefix(rel, "compiler/")
-		i := strings.LastIndex(rel, "/")
-		if i > 0 {
-			seen[rel[:i]] = true
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		src, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		files++
+		for _, c := range goComments(p, src) {
+			text := strings.ReplaceAll(c.text, "\r\n", "\n")
+			for _, reason := range commentReasons(text) {
+				where := filepath.ToSlash(rel) + ":" + strconv.Itoa(c.line)
+				findings = append(findings, where+" comment "+reason)
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("走不动 compiler/：%v", err)
+		t.Fatalf("cannot walk compiler/: %v", err)
 	}
-	out := make([]string, 0, len(seen))
-	for d := range seen {
-		out = append(out, d)
-	}
-	sort.Strings(out)
-	return out
+	reportFindings(t, "Go source comments", findings, 80)
+	t.Logf("scanned comments in %d Go files", files)
 }
 
-// TestGoFilesCarryLicenseHeaders 查 compiler/ 里每一份 .go 文件的头一行。
-// compiler/ 里全部 .go 文件已按 `nef-licensing/templates/FILE_HEADER.txt` 的模板加上许可头，
-// 这条检查管的是往后的新文件：漏一处就失败，不用等合规扫描工具在仓库外面报。
-// `testdata/` 里的东西是编译器的输入样本，不进这一条。
+// TestGoFilesCarryLicenseHeaders checks the first line of every .go file in compiler/.
+// All .go files in compiler/ already carry the license header per the template in
+// nef-licensing/templates/FILE_HEADER.txt; this check guards new files going forward: a single
+// miss fails, without waiting for an external compliance scanner. Contents of testdata/ are
+// compiler input samples and are excluded.
 func TestGoFilesCarryLicenseHeaders(t *testing.T) {
 	root := filepath.Join(repoRoot(t), "compiler")
 	mark := "// Copyright 2026 Feng Tao (Nate)"
@@ -223,95 +161,76 @@ func TestGoFilesCarryLicenseHeaders(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("走不动 compiler/：%v", err)
+		t.Fatalf("cannot walk compiler/: %v", err)
 	}
 	if len(missing) > 0 {
-		t.Errorf("%d 份 .go 文件头上没有许可那一行：%s", len(missing), strings.Join(missing, " "))
+		t.Errorf("%d .go files missing the license header line: %s", len(missing), strings.Join(missing, " "))
 	}
-	t.Logf("compiler/ 里 %d 份 .go 文件全部带许可头", seen)
+	t.Logf("all %d .go files in compiler/ carry the license header", seen)
 }
 
-// TestWebTestExportsAreBilingual 查两个包的门面：export 出去的那一半要有英文与示例。
+// TestWebTestExportsAreBilingual is now the pure-English guard for the two webtest/libs
+// packages. The historical name is kept for CI continuity.
 func TestWebTestExportsAreBilingual(t *testing.T) {
 	root := filepath.Join(repoRoot(t), "webtest", "libs")
-	facades := map[string]bool{
-		filepath.Join(root, "web_test", "web_test.nf"): true,
-		filepath.Join(root, "test_run", "test_run.nf"): true,
-	}
 	var files []string
 	for _, dir := range []string{"web_test", "test_run"} {
 		fs, err := filepath.Glob(filepath.Join(root, dir, "*.nf"))
 		if err != nil {
-			t.Fatalf("找不到包 %s：%v", dir, err)
+			t.Fatalf("cannot find package %s: %v", dir, err)
 		}
 		files = append(files, fs...)
 	}
+	if len(files) == 0 {
+		t.Fatal("no .nf files found under webtest/libs")
+	}
 	sort.Strings(files)
-	total := 0
+	var findings []string
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
-			t.Fatalf("读不到 %s：%v", f, err)
+			t.Fatalf("cannot read %s: %v", f, err)
 		}
-		lines := strings.Split(string(raw), "\n")
-		cls := ""
-		for i, l := range lines {
-			isExport := nfExport.MatchString(l)
-			isMember := cls != "" && nfMember.MatchString(l)
-			if m := nfExport.FindStringSubmatch(l); m != nil && m[1] == "class" {
-				cls = m[2]
-			} else if strings.HasPrefix(l, "}") {
-				cls = ""
-			}
-			if !isExport && !isMember {
+		for i, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+			comment := strings.TrimSpace(line)
+			if !strings.HasPrefix(comment, "//") {
 				continue
 			}
-			k := i - 1
-			for k >= 0 && strings.HasPrefix(strings.TrimSpace(lines[k]), "//") {
-				k--
-			}
-			seg := strings.Join(lines[k+1:i], "\n")
-			if !nfEnMark.MatchString(seg) {
-				t.Errorf("%s 第 %d 行那条对外声明没有英文：%s", filepath.Base(f), i+1, strings.TrimSpace(l))
-			}
-			total++
-			if !facades[f] {
-				continue // 包内的手脚（frame.nf 与 wire.nf）只要英文：外面叫不到它们，示例写了也没法照抄
-			}
-			if !nfEgMark.MatchString(seg) {
-				t.Errorf("%s 第 %d 行那条门面声明没有 例：那一段：%s", filepath.Base(f), i+1, strings.TrimSpace(l))
+			for _, reason := range commentReasons(comment) {
+				where := filepath.Base(f) + ":" + strconv.Itoa(i+1)
+				findings = append(findings, where+" comment "+reason)
 			}
 		}
 	}
-	if total < 90 {
-		t.Fatalf("只查到 %d 条对外声明，读法大概错了", total)
-	}
-	t.Logf("webtest 两个包里 %d 条对外声明都配了英文，两份门面上的还配了示例", total)
+	reportFindings(t, "webtest comment", findings, 80)
+	t.Logf("scanned comments in %d webtest/library files", len(files))
 }
 
-// TestSampleHeadersAreBilingual 查十份示例程序的文件头。
+// TestSampleHeadersAreBilingual is now the pure-English guard for sample programs. The
+// historical name is kept for CI continuity.
 func TestSampleHeadersAreBilingual(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), "samples")
 	fs, err := filepath.Glob(filepath.Join(dir, "*.nf"))
 	if err != nil || len(fs) == 0 {
-		t.Fatalf("找不到 samples/ 里的示例程序：%v", err)
+		t.Fatalf("cannot find the sample programs in samples/: %v", err)
 	}
+	var findings []string
 	for _, f := range fs {
 		raw, err := os.ReadFile(f)
 		if err != nil {
-			t.Fatalf("读不到 %s：%v", f, err)
+			t.Fatalf("cannot read %s: %v", f, err)
 		}
-		lines := strings.Split(string(raw), "\n")
-		i := 0
-		for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), "//") {
-			i++
-		}
-		if i == 0 {
-			t.Errorf("%s 没有文件头注释：每一份示例程序头上都要有中文段与 `// en:` 那一段", filepath.Base(f))
-			continue
-		}
-		if !strings.Contains(strings.Join(lines[:i], "\n"), "// en:") {
-			t.Errorf("%s 的文件头没有英文那一段", filepath.Base(f))
+		for i, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+			comment := strings.TrimSpace(line)
+			if !strings.HasPrefix(comment, "//") {
+				continue
+			}
+			for _, reason := range commentReasons(comment) {
+				where := filepath.Base(f) + ":" + strconv.Itoa(i+1)
+				findings = append(findings, where+" comment "+reason)
+			}
 		}
 	}
+	reportFindings(t, "sample comment", findings, 80)
+	t.Logf("scanned comments in %d sample programs", len(fs))
 }

@@ -14,49 +14,40 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package ast 定义 nef 语法树的节点形状。
-//
-// en: Package ast defines the node shapes of nef's syntax tree.
+// Package ast defines the abstract syntax tree node types for Nef.
 package ast
 
-// Pos 记一个节点的行与列，报错时要能指回源码。
-//
-// en: Pos records a node's line and column so that an error can point back into the source.
+// Pos records a 1-based source line and column for diagnostics and navigation.
 type Pos struct {
 	Line int
 	Col  int
 }
 
-// File 是一个 .nf 文件。
-//
-// en: File is one .nf file.
+// File represents a parsed .nf source file.
 type File struct {
 	Path    string
 	Imports []*Import
-	Defs    []Def  // 顶层的类型、函数、常量声明
-	Stmts   []Stmt // 顶层语句流，按书写顺序执行；顶层的 let／const 也在这条语句流里
+	Defs    []Def  // top-level type, function, and variable declarations
+	Stmts   []Stmt // top-level statements executed in source order, including top-level let/const declarations
 }
 
-// Import 是 `import { a, b as c } from "./x.nf"`。
-//
-// en: Import is `import { a, b as c } from "./x.nf"`.
+// Import represents an import declaration such as `import { a, b as c } from "./x.nf"`
+// or `import a from "libs/a"`.
 type Import struct {
 	Pos     Pos
 	Names   []ImportName
-	Package string // 整块导入的写法：`import a from "libs/a"` 里的 a。为空表示花括号列举的形式
+	Package string // package alias for `import a from "libs/a"`; empty for named brace imports
 	Path    string
 	PathPos Pos
 }
 
 type ImportName struct {
 	Name  string
-	Alias string // 空表示没改名
+	Alias string // empty when imported without an `as` alias
 	Pos   Pos
 }
 
-// Def 是顶层定义的共同接口。
-//
-// en: Def is the shared interface of top-level definitions.
+// Def is implemented by all top-level declaration nodes.
 type Def interface {
 	defNode()
 	Where() Pos
@@ -64,27 +55,25 @@ type Def interface {
 	Name() string
 }
 
-// Func 是 `method 名(参数):返回 { 体 }`；写在顶层是函数，写在 class 体内是方法。
-//
-// en: Func is `method Name(parameters):return { body }`; written at top level it is a function,
-// written inside a class body it is a method.
+// Func represents `method Name(params):Ret { body }`, used for both top-level
+// functions and class methods.
 type Func struct {
 	Pos        Pos
 	Export     bool
 	NameText   string
-	NamePos    Pos          // 名字那一个记号的位置；Pos 指的是 method 那个关键字，报错与行号都按 Pos 算
-	TypeParams []*TypeParam // 名字后面那一对尖括号；普通函数这里是空
+	NamePos    Pos          // position of the identifier token; Pos marks the `method` keyword
+	TypeParams []*TypeParam // generic type parameters; nil for non-generic functions
 	Params     []*Param
-	Ret        Type // nil 表示没有返回值
+	Ret        Type // nil when the function has no return value
 	Body       []Stmt
-	IsMethod   bool // 在 class 体内
+	IsMethod   bool // true when declared inside a class body
 }
 
 type Param struct {
 	Pos      Pos
 	NameText string
 	Typ      Type
-	Default  Expr // nil 表示没默认值
+	Default  Expr // nil when no default argument is declared
 }
 
 func (f *Func) defNode()       {}
@@ -92,12 +81,7 @@ func (f *Func) Where() Pos     { return f.Pos }
 func (f *Func) Exported() bool { return f.Export }
 func (f *Func) Name() string   { return f.NameText }
 
-// TypeParam 是声明名字后面那一对尖括号里的一个类型参数：`class Box<Content>` 里那一个 `Content`。
-// 名字不限制长短与写法（`T`、`Item`、`Element` 都收），所以这里没有额外的形状要求。
-//
-// en: TypeParam is one type parameter inside the angle brackets that follow a declaration name:
-// the `Content` in `class Box<Content>`. Names are unrestricted (`T`, `Item`, `Element` all
-// parse), so this node carries no extra shape requirement.
+// TypeParam represents a type parameter in a generic declaration such as `class Box<Content>`.
 type TypeParam struct {
 	Pos  Pos
 	Name string
@@ -105,18 +89,16 @@ type TypeParam struct {
 
 func (t *TypeParam) Where() Pos { return t.Pos }
 
-// Struct 与 Class 共用一个节点，由 Kind 区分。
-//
-// en: Struct and Class share one node, told apart by Kind.
+// Object represents a `struct` or `class` declaration, distinguished by Kind.
 type Object struct {
 	Pos        Pos
-	Kind       string // "struct" 或 "class"
+	Kind       string // "struct" or "class"
 	Export     bool
 	NameText   string
-	TypeParams []*TypeParam // 名字后面那一对尖括号；普通类型这里是空
-	Base       Expr         // base 后面的接口名，nil 表示没有
+	TypeParams []*TypeParam // generic type parameters; nil for non-generic types
+	Base       Expr         // implemented interface after `base`, or nil
 	Fields     []*Field
-	Methods    []*Func // struct 一律为空
+	Methods    []*Func // always empty for structs
 }
 
 type Field struct {
@@ -130,16 +112,14 @@ func (o *Object) Where() Pos     { return o.Pos }
 func (o *Object) Exported() bool { return o.Export }
 func (o *Object) Name() string   { return o.NameText }
 
-// Interface 是 `interface 名 base 别的接口 { 字段; 方法声明 }`。
-//
-// en: Interface is `interface Name base OtherInterface { fields; method declarations }`.
+// Interface represents `interface Name base BaseInterface { fields; method signatures }`.
 type Interface struct {
 	Pos      Pos
 	Export   bool
 	NameText string
 	Base     Expr
 	Fields   []*Field
-	Methods  []*Func // 只有签名，没有体
+	Methods  []*Func // method signatures without bodies
 }
 
 func (i *Interface) defNode()       {}
@@ -147,9 +127,7 @@ func (i *Interface) Where() Pos     { return i.Pos }
 func (i *Interface) Exported() bool { return i.Export }
 func (i *Interface) Name() string   { return i.NameText }
 
-// Enum 是 `enum D { a = 0, b, c }`。
-//
-// en: Enum is `enum D { a = 0, b, c }`.
+// Enum represents `enum D { a = 0, b, c }`.
 type Enum struct {
 	Pos      Pos
 	Export   bool
@@ -160,7 +138,7 @@ type Enum struct {
 type EnumMember struct {
 	Pos      Pos
 	NameText string
-	Value    Expr // nil 表示没写值，由前一个往上加
+	Value    Expr // nil when auto-incremented from the preceding member
 }
 
 func (e *Enum) defNode()       {}
@@ -168,15 +146,10 @@ func (e *Enum) Where() Pos     { return e.Pos }
 func (e *Enum) Exported() bool { return e.Export }
 func (e *Enum) Name() string   { return e.NameText }
 
-// TypeAlias 是 `type 名字 = 类型`：给一个已经存在的类型另起一个名字。
+// TypeAlias represents `type Name = ExistingType`.
 //
-// 它不是一种新类型。检查器解析类型遇到这个名字时，直接使用右侧的类型——
-// 类型表、形状表、判等、交出与装箱都不感知这个名字的存在。
-//
-// en: TypeAlias is `type Name = SomeType`: it gives an existing type another
-// name. It is not a new type. When the checker resolves a type and reaches this name, it simply
-// uses the type on the right - the type table, the shape table, equality, handover and boxing
-// are never told that this name appeared.
+// Type aliases are transparent: type resolution substitutes the target type
+// directly without introducing a distinct nominal type.
 type TypeAlias struct {
 	Pos      Pos
 	Export   bool
@@ -189,9 +162,7 @@ func (a *TypeAlias) Where() Pos     { return a.Pos }
 func (a *TypeAlias) Exported() bool { return a.Export }
 func (a *TypeAlias) Name() string   { return a.NameText }
 
-// Decl 是 `let x:T = v`、`const x:T = v`，或 `export shared x:T = v`。
-//
-// en: Decl is `let x:T = v`, `const x:T = v`, or `export shared x:T = v`.
+// Decl represents `let x:T = v`, `const x:T = v`, or `export shared x:T = v`.
 type Decl struct {
 	Pos      Pos
 	Export   bool
@@ -207,18 +178,13 @@ func (d *Decl) Where() Pos     { return d.Pos }
 func (d *Decl) Exported() bool { return d.Export }
 func (d *Decl) Name() string   { return d.NameText }
 
-// Type 是写出来的类型标注。
-//
-// en: Type is a type annotation as written in the source.
+// Type is implemented by all syntactic type annotation nodes.
 type Type interface {
 	typeNode()
 	Where() Pos
 }
 
-// NamedType 是 `int`、`Circle`、`list<string>` 这一类带名字（可能带尖括号参数）的类型。
-//
-// en: NamedType is a type that carries a name, possibly with angle-bracket arguments: `int`,
-// `Circle`, `list<string>`.
+// NamedType represents a named or parameterized type annotation such as `int`, `Circle`, or `list<string>`.
 type NamedType struct {
 	Pos  Pos
 	Name string
@@ -228,23 +194,14 @@ type NamedType struct {
 func (t *NamedType) typeNode()  {}
 func (t *NamedType) Where() Pos { return t.Pos }
 
-// FuncType 是 `fn(参数类型, …):返回类型`：函数值的类型。参数一律是只读借用，
-// 所以一份函数类型说不出"哪一个参数是借的"，只剩参数类型与返回类型。
-//
-// en: FuncType is `fn(param types…):return type` - the type of a function value. Every parameter
-// is a read-only borrow, so a function type has nothing to say about which one is borrowed -
-// only the parameter types and the return type.
+// FuncType represents a function type annotation `fn(T1, T2):Ret`.
 type FuncType struct {
 	Pos    Pos
 	Params []FuncParam
 	Ret    Type
 }
 
-// FuncParam 是函数类型里的一个参数。参数一律是只读借用，
-// 所以这一档没有要记的开关，只剩类型本身。
-//
-// en: FuncParam is one parameter of a function type. Parameters are always read-only borrows
-// (the read-only-argument rule), so there is no flag left to carry - only the type.
+// FuncParam represents a single parameter type within a FuncType.
 type FuncParam struct {
 	Typ Type
 }
@@ -252,18 +209,13 @@ type FuncParam struct {
 func (t *FuncType) typeNode()  {}
 func (t *FuncType) Where() Pos { return t.Pos }
 
-// Stmt 是一条语句。StmtPtr 只是让函数体可以用 []*StmtPtr 装指针，省得 AST 里到处写指针。
-//
-// en: Stmt is one statement. StmtPtr exists only so a function body can be a []*StmtPtr, which
-// saves writing pointers everywhere else in the AST.
+// Stmt is implemented by all statement AST nodes.
 type Stmt interface {
 	stmtNode()
 	Where() Pos
 }
 
-// Assign 是 `x = v`、`a[0] = v`、`p.x = v`。
-//
-// en: Assign is `x = v`, `a[0] = v`, `p.x = v`.
+// Assign represents an assignment statement such as `x = v`, `a[0] = v`, or `p.x = v`.
 type Assign struct {
 	Pos    Pos
 	Target Expr
@@ -273,9 +225,7 @@ type Assign struct {
 func (s *Assign) stmtNode()  {}
 func (s *Assign) Where() Pos { return s.Pos }
 
-// Incdec 是 `x++`、`x--`，只能单独成一条语句。
-//
-// en: Incdec is `x++` or `x--`, and may only stand as a statement of its own.
+// Incdec represents a standalone `x++` or `x--` statement.
 type Incdec struct {
 	Pos  Pos
 	What Expr
@@ -285,9 +235,7 @@ type Incdec struct {
 func (s *Incdec) stmtNode()  {}
 func (s *Incdec) Where() Pos { return s.Pos }
 
-// ExprStmt 是一条由调用、throw、exit 组成的语句。
-//
-// en: ExprStmt is a statement made of a call, a throw or an exit.
+// ExprStmt wraps a call, `throw`, or `exit` expression used as a statement.
 type ExprStmt struct {
 	Pos Pos
 	E   Expr
@@ -296,9 +244,7 @@ type ExprStmt struct {
 func (s *ExprStmt) stmtNode()  {}
 func (s *ExprStmt) Where() Pos { return s.Pos }
 
-// If 带一串 else if 与可选的 else。
-//
-// en: If carries a chain of else if branches and an optional else.
+// If represents an `if` / `else if` / `else` chain.
 type If struct {
 	Pos     Pos
 	Conds   []Expr
@@ -319,29 +265,25 @@ type While struct {
 func (s *While) stmtNode()  {}
 func (s *While) Where() Pos { return s.Pos }
 
-// For 有两种：`for (i:int from 0 until 10)` 遍历整数区间，`for (v:T in 容器)` 遍历容器。
-//
-// en: For has two forms: `for (i:int from 0 until 10)` iterates an integer range,
-// `for (v:T in container)` iterates a container.
+// For represents either a numeric range loop `for (i:int from 0 until 10)`
+// or a collection/string iteration loop `for (v:T in expr)`.
 type For struct {
 	Pos    Pos
-	Var    *Decl // 循环变量的声明形状：类型必写，没有初值
-	Ranged bool  // true 表示遍历容器
-	From   Expr  // 区间遍历：起点
-	Until  Expr  // 区间遍历：终点（不含）
-	Iter   Expr  // 容器遍历：被遍历的容器或字符串
+	Var    *Decl // loop variable declaration with explicit type and no initializer
+	Ranged bool  // true for `for (v:T in expr)` collection iteration
+	From   Expr  // inclusive start expression for numeric range loops
+	Until  Expr  // exclusive end expression for numeric range loops
+	Iter   Expr  // target collection or string for `in` loops
 	Body   []Stmt
 }
 
 func (s *For) stmtNode()  {}
 func (s *For) Where() Pos { return s.Pos }
 
-// Switch 的一个分支：几个标签共用一个体。
-//
-// en: One branch of Switch: several labels share one body.
+// Case represents a single branch in a `switch` statement; multiple labels may share one body.
 type Case struct {
 	Pos    Pos
-	Labels []Expr // nil 表示 default
+	Labels []Expr // nil for the `default` branch
 	Body   []Stmt
 }
 
@@ -367,39 +309,28 @@ func (s *Continue) Where() Pos { return s.Pos }
 
 type Return struct {
 	Pos Pos
-	Val Expr // nil 表示不带值
+	Val Expr // nil for a bare `return`
 }
 
 func (s *Return) stmtNode()  {}
 func (s *Return) Where() Pos { return s.Pos }
 
-// Try 是 `try { } catch (code, msg, at, trace) { } finally { }`。接住那一段与收尾那一段各可以省掉，
-// 但两句都不写不是合法的 try。前三个名字都要写，第四个可以省——省了就是不要那一条调用链。
-//
-// en: Try is `try { } catch (code, msg, at, trace) { } finally { }`. Either the catch or the
-// finally may be left out, but writing neither is not a legal try. The first three catch names
-// are required and the fourth may be omitted - omitting it means the call chain is not wanted.
+// Try represents `try { ... } catch (code, msg, at, trace) { ... } finally { ... }`.
+// At least one of `catch` or `finally` must be present; in `catch`, the first
+// three bindings are required and `trace` is optional.
 type Try struct {
 	Pos      Pos
 	Body     []Stmt
 	HasCatch bool
 	CodeName string
 	MsgName  string
-	// AtName 是接住那一步第三个名字：抛出那一句在哪个文件的第几行第几列，是一段文本。
+	// AtName binds the formatted source location ("file:line:col") of the thrown error.
 	AtName string
-	// TraceName 是第四个名字，可以空着不写：写了就是整条调用链的一份文本，
-	// 一行一层，与屏幕上那一段同一份内容。
-	//
-	// en: TraceName is the fourth catch name and may be empty: when written it is the whole call
-	// chain as one text, one line per frame, the same content the screen shows.
+	// TraceName optionally binds the formatted call stack trace string; empty when omitted.
 	TraceName string
 	Catch     []Stmt
-	// HasFinally 与 Finally 是收尾那一段：四条出口（走完、`return`、抛出、跳出循环）
-	// 每一条都要先跑完它才把出口交出去。那四个名字在这一段里读不到。
-	//
-	// en: HasFinally and Finally are the cleanup stretch: each of the four exits (falling through,
-	// return, a throw, leaving a loop) runs it before handing the exit over. The four catch names
-	// are not readable here.
+	// HasFinally and Finally hold the cleanup block executed along every exit path
+	// (normal completion, return, throw, break, or continue).
 	HasFinally bool
 	Finally    []Stmt
 }
@@ -407,9 +338,7 @@ type Try struct {
 func (s *Try) stmtNode()  {}
 func (s *Try) Where() Pos { return s.Pos }
 
-// Expr 是表达式。
-//
-// en: Expr is an expression.
+// Expr is implemented by all expression AST nodes.
 type Expr interface {
 	exprNode()
 	Where() Pos
@@ -417,9 +346,9 @@ type Expr interface {
 
 type Lit struct {
 	Pos   Pos
-	Kind  string // "int"、"float"、"string"、"char"、"true"、"false"、"null"
-	Text  string // 原始写法（数字含 `_` 与 `0x`）或解码后的文本
-	Value int64  // 数字字面量的值
+	Kind  string // "int", "float", "string", "char", "true", "false", or "null"
+	Text  string // raw numeric text (including '_' and '0x') or unescaped string/char value
+	Value int64  // parsed integer value for integer literals
 }
 
 func (e *Lit) exprNode()  {}
@@ -445,16 +374,14 @@ func (e *Binary) Where() Pos { return e.Pos }
 
 type Unary struct {
 	Pos  Pos
-	Op   string // "-", "!", "~"
+	Op   string // "-", "!", or "~"
 	What Expr
 }
 
 func (e *Unary) exprNode()  {}
 func (e *Unary) Where() Pos { return e.Pos }
 
-// Convert 是 `x as T`，Test 是 `x is T`。
-//
-// en: Convert is `x as T`, Test is `x is T`.
+// Convert represents `x as T`; Test represents `x is T`.
 type Convert struct {
 	Pos  Pos
 	What Expr
@@ -475,12 +402,10 @@ func (e *Test) Where() Pos { return e.Pos }
 
 type Call struct {
 	Pos    Pos
-	Callee Expr // Name 或 Field
+	Callee Expr // Name or Member
 	Args   []Expr
-	// TypeArgs 是写在调用处尖括号里的类型：`twice<int>(1)`、`cell.take<string>(v)`。
-	// 没写就是空，那一种由实参推出来（检查那一步按实参的类型配一份对照表）。
-	// TypeArgs holds the types written in the call's angle brackets - `twice<int>(1)`,
-	// `cell.take<string>(v)`. Empty means they are inferred from the arguments.
+	// TypeArgs holds explicit type arguments at a generic call site (e.g., `twice<int>(1)`).
+	// When empty, type arguments are inferred from call arguments during type checking.
 	TypeArgs []Type
 }
 
@@ -505,15 +430,12 @@ type Member struct {
 func (e *Member) exprNode()  {}
 func (e *Member) Where() Pos { return e.Pos }
 
-// StructLit 是 `Point { x: 1, y: 2 }`。
-//
-// en: StructLit is `Point { x: 1, y: 2 }`.
+// StructLit represents a struct literal such as `Point { x: 1, y: 2 }` or `Pnt<int>{ x: 1 }`.
 type StructLit struct {
 	Pos    Pos
 	Type   string
 	Fields []*StructLitField
-	// TypeArgs 是 `Pnt<int>{x: 1}` 那一对尖括号里的类型；普通 struct 这里是空。
-	// TypeArgs holds the types of `Pnt<int>{x: 1}` and stays empty for an ordinary struct.
+	// TypeArgs holds explicit type arguments for generic struct literals; empty for non-generic structs.
 	TypeArgs []Type
 }
 
@@ -526,30 +448,20 @@ type StructLitField struct {
 func (e *StructLit) exprNode()  {}
 func (e *StructLit) Where() Pos { return e.Pos }
 
-// New 是 `new C()`、`new C(r: 2.0)`，或者带类型实参的 `new Box<int>(v: 3)`。
-//
-// en: New is `new C()`, `new C(r: 2.0)`, or the type-argument form
-// `new Box<int>(v: 3)`.
+// New represents heap allocation of a class instance such as `new C()`,
+// `new C(r: 2.0)`, or `new Box<int>(v: 3)`.
 type New struct {
 	Pos  Pos
 	Type string
-	// TypeArgs 是 `new Box<int>(v: 3)` 尖括号里那几段类型；普通 class 这里一律是空。
-	// 造一只实例时必须能把实参写在被造的那一个名字后面，与类型位置上的 `list<int>`
-	// 走同一个记号；只留 Type 那一个名字的话，这一句就没地方写它们。
-	// TypeArgs holds the types inside the angle brackets of `new Box<int>(v: 3)` and stays
-	// empty for an ordinary class. Building an instance has to put the arguments after the
-	// name being built, the same mark `list<int>` uses in a type position; with only Type there
-	// is nowhere to write them.
+	// TypeArgs holds explicit type arguments for generic class allocations; empty for non-generic classes.
 	TypeArgs []Type
-	Fields   []*StructLitField // 空表示全零
+	Fields   []*StructLitField // empty when all fields use zero defaults
 }
 
 func (e *New) exprNode()  {}
 func (e *New) Where() Pos { return e.Pos }
 
-// ListLit 是 `[1, 2, 3]`；MapLit 是 `{"a": 1}`；SetLit 是 `{1, 2}`。
-//
-// en: ListLit is `[1, 2, 3]`; MapLit is `{"a": 1}`; SetLit is `{1, 2}`.
+// ListLit represents `[1, 2, 3]`; MapLit represents `{"a": 1}`; SetLit represents `{1, 2}`.
 type ListLit struct {
 	Pos   Pos
 	Items []Expr
@@ -580,9 +492,7 @@ type SetLit struct {
 func (e *SetLit) exprNode()  {}
 func (e *SetLit) Where() Pos { return e.Pos }
 
-// Throw 是 `throw (码, 消息)`，Exit 是 `exit (码, 消息)`。
-//
-// en: Throw is `throw (code, message)`, Exit is `exit (code, message)`.
+// Throw represents `throw (code, msg)`; Exit represents `exit (code, msg)`.
 type Throw struct {
 	Pos  Pos
 	Code Expr
@@ -601,16 +511,10 @@ type Exit struct {
 func (e *Exit) exprNode()  {}
 func (e *Exit) Where() Pos { return e.Pos }
 
-// Decl 既能当定义（顶层）也能当语句（函数体内），所以两套方法都实现。
-//
-// en: Decl serves both as a definition (top level) and as a statement (inside a function body),
-// so it implements both sets of methods.
+// Decl implements both Def (at file scope) and Stmt (inside blocks).
 func (d *Decl) stmtNode() {}
 
-// 给带位置的子节点补上 Where()，报错时要能指回源码。
-//
-// en: Adds Where() to the child nodes that carry a position, so an error can point back into
-// the source.
+// Where returns the source position of auxiliary AST child nodes.
 func (f *Field) Where() Pos          { return f.Pos }
 func (p *Param) Where() Pos          { return p.Pos }
 func (f *StructLitField) Where() Pos { return f.Pos }

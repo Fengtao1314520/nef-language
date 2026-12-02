@@ -7,15 +7,22 @@ import (
 	"testing"
 )
 
-// 这一族规则管：自己写的函数与方法返回的那一块，调用方能不能释放。
+// This family of rules governs: the block returned by a user-written function or method, can the
+// caller release it.
 //
-// 可释放的条件写在 lower.go 的 handsBackFresh 里：该函数的每一条 return 返回的，要么当场新造，
-// 要么从自己那个位置作废出来（名字交出、容器一个位置被读走、class 字段按"读字段算交出"抹空）。
-// 这五段覆盖条件的两头：证明得到的每轮留 0，证不出来的照旧保留且不出错。
-// 每一段都把实际运行放在量堆之前：heapSlope 会设 NEF_HEAP，之后的 run() 输出会多一行 `heap …`。
+// The releasable condition is written in handsBackFresh in lower.go: what each return of that
+// function returns is either freshly created on the spot, or voided out from its own position
+// (name handed out, a container position read away, class field emptied per "reading a field
+// counts as handing out").
+// These five segments cover both ends of the condition: proven ones leave 0 per round, unproven
+// ones are kept as-is and do not error.
+// Each segment puts the actual run before measuring the heap: heapSlope sets NEF_HEAP, so
+// subsequent run() output has an extra `heap …` line.
 
-// TestReturnOfFreshValueIsFreedByCaller 返回值是当场新造的那一块：没人接的语句到句尽头就析构。
-// 修复前两万圈：返回文本 640,136 字节（每轮 32）、返回 list 1,760,144（每轮 88）。
+// TestReturnOfFreshValueIsFreedByCaller: the return value is a block freshly created on the
+// spot: a statement nobody catches is destroyed at the end of the sentence.
+// Before the fix, 20,000 rounds: returning text 640,136 bytes (32 per round), returning list
+// 1,760,144 (88 per round).
 func TestReturnOfFreshValueIsFreedByCaller(t *testing.T) {
 	const text = `method make():string {
     return "甲" + "乙"
@@ -34,33 +41,28 @@ for (i:int from 0 until @N@) {
 console.print(length(mk()))
 `
 	if got, code := run(t, strings.ReplaceAll(text, "@N@", "20")); got != "2\n" || code != 0 {
-		t.Fatalf("交回文本那一种跑坏了：got %q 码 %d", got, code)
+		t.Fatalf("returning text kind ran broken: got %q code %d", got, code)
 	}
 	if got, code := run(t, strings.ReplaceAll(list, "@N@", "20")); got != "2\n" || code != 0 {
-		t.Fatalf("交回 list 那一种跑坏了：got %q 码 %d", got, code)
+		t.Fatalf("returning list kind ran broken: got %q code %d", got, code)
 	}
 	if per := heapSlope(t, text); per > 2 {
-		t.Fatalf("被调方新造的文本每圈还留 %g 字节", per)
+		t.Fatalf("callee's freshly created text still leaves %g bytes per round", per)
 	}
 	if per := heapSlope(t, list); per > 2 {
-		t.Fatalf("被调方新造的 list 每圈还留 %g 字节", per)
+		t.Fatalf("callee's freshly created list still leaves %g bytes per round", per)
 	}
 }
 
-// TestReturnOfHandedOverNameIsFreedByCaller 返回的是自己那个位置作废出来的那一份：文本参数（共用
-// 那一份原样递回去）、局部名字、从清单里摘出来的那一个位置、从字典里摘出来的那一个位置——
-// 四种来路各一段，接住的那一侧读得到、也能正常释放。
+// TestReturnOfHandedOverNameIsFreedByCaller: the value returned is one that came out of a
+// position being voided - a text argument (the shared block, handed straight back), a local name,
+// a list cell taken away, a dict position taken away. Four origins, one segment each; the
+// receiving side can read it and release it normally.
 //
-// `class` 的字段也算一种，但只限这个类型自己的方法（`return this.peer`：那一读把字段抹空，
-// 源头不再持有）。`return h.peer`（`h` 是只读借用的参数）在检查阶段就拒，字段没有摘出来的写法；
-// 摘出来的写法只有清单的 `remove_at`、字典的 `take` 与树的 `json.take` 三处。
-//
-// en: the value returned is one that came out of a position being voided - a text argument (the
-// shared block, handed straight back), a local name, a list cell taken away, a dict position
-// taken away. A `class` field counts too, but only from that type's own method (`return this.peer`:
-// that read empties the field, so the source no longer holds it). Returning `h.peer` where `h` is a
-// borrowed parameter is refused by the checker, and a field has no take-out spelling; the three
-// that do are the list's remove_at, the dict's take and the tree's json.take.
+// A `class` field counts too, but only from that type's own method (`return this.peer`: that read
+// empties the field, so the source no longer holds it). Returning `h.peer` where `h` is a borrowed
+// parameter is refused by the checker, and a field has no take-out spelling; the three that do
+// are the list's remove_at, the dict's take and the tree's json.take.
 func TestReturnOfHandedOverNameIsFreedByCaller(t *testing.T) {
 	got, code := run(t, `method fromDict(d:dict<string, list<int>>):list<int> {
     return d.take("甲")
@@ -90,8 +92,8 @@ console.print(fromCell(box))
 	}
 }
 
-// TestReturnOfStaticLiteralIsHarmless 返回值是静态写死在程序里的文本：调用方接住之后照常读取，
-// 覆盖与圈尾那两次释放落在静态占位头上（尺寸位置是 0 → 空操作），无法析构它，也不出错。
+// TestReturnOfStaticLiteralIsHarmless returns text written statically into the program: the caller catches
+// placeholder (size position 0 → no-op), so it cannot be destroyed and no error occurs.
 func TestReturnOfStaticLiteralIsHarmless(t *testing.T) {
 	const tmpl = `method keep():string {
     return "共"
@@ -109,10 +111,10 @@ for (i:int from 0 until @N@) {
 	}
 }
 
-// TestStructFieldReturnStaysUnproven 从 struct 字段读出的那一种不满足证明条件：struct 是值类型，
-// 那一次读取不动源头（同一个字段读两次都还在），那块文本的持有者仍是原来的那个块。
-// 这一段验证"没有被误登记"：连续调用二十次每次都读到同一份，调用方没有提前把它析构掉。
-// （这一段每轮仍留 16 字节——那是值类型实参在调用点拷出来的那一块，属于另一类，见每轮增长表。）
+// TestStructFieldReturnStaysUnproven does not hold for a value read from a struct field: a struct is
+// a value type and that read does not touch the source (reading the same field twice still finds it), so
+// the text's holder remains the original block. This part checks that it was not mistakenly registered:
+// twenty consecutive calls each read the same value, and the caller never destroys it early. This part still leaves 16 bytes per round - that is the copy of a value-type argument made at the call site, a separate case in the per-round growth table.
 func TestStructFieldReturnStaysUnproven(t *testing.T) {
 	const tmpl = `struct P {
     t:string
@@ -131,9 +133,9 @@ console.print(length(q.t))
 	}
 }
 
-// TestStructArgumentCopyIsFreedByCaller：值类型实参在调用点整份拷出来的那一块，
-// 登记为调用方一侧的持有者。两件事一起验证——每轮不多留（每轮增长表第 35 行核同一个数），
-// 而且被调方改的是它那一份副本，调用方的 `q` 保持不变（传参对值类型就是给它一份副本）。
+// TestStructArgumentCopyIsFreedByCaller: the whole copy of a value-type argument made at the call site is
+// registered as a caller-side holder. Two things are checked together - no extra block per round (per-round
+// growth table, row 35, pins the same number) and the callee changing only its copy while the caller's `q` stays unchanged (passing a value type hands over a copy).
 func TestStructArgumentCopyIsFreedByCaller(t *testing.T) {
 	const tmpl = `struct P {
     n:int
@@ -155,7 +157,7 @@ for (i:int from 0 until @N@) {
 	}
 }
 
-// TestRecursiveReturnStaysUnproven 环一律按"证不出来"处理：函数自己调用自己的那一种，本版不收这个位置。
+// TestRecursiveReturnStaysUnproven treats every cycle as "cannot be proved": when a function calls itself, this version does not accept that slot.
 func TestRecursiveReturnStaysUnproven(t *testing.T) {
 	const tmpl = `method down(n:int):list<int> {
     if (n > 0) {

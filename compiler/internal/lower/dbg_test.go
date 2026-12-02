@@ -1,7 +1,8 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// dbg_test.go 钉调试器第一个位置：debug 构建里每一条语句前多一条检查点，带着它的文件与行列；
-// 不开这个开关，中间码与今天一字不差（那 507 条测试走的都是不开的那条路）。
+// dbg_test.go pins the debugger's first position: in a debug build, each statement gets an extra
+// checkpoint before it, carrying its file and line/column; without this switch, the intermediate
+// code is byte-for-byte identical to today (all 507 tests take the non-debug path).
 package lower_test
 
 import (
@@ -18,33 +19,34 @@ import (
 	"neflang.org/nf/internal/parser"
 )
 
-// dbgSrc 里三条语句：函数体两条（第 2、3 行）、顶层一条（第 6 行）。
+// dbgSrc has three statements: two in the function body (lines 2, 3), one at top level (line 6).
 const dbgSrc = "method twice(n: int): int {\n    let m: int = n * 2\n    return m\n}\n\nconsole.print(twice(3))\n"
 
 func front(t *testing.T, src string, debug bool) *ir.Prog {
 	t.Helper()
 	toks, err := lexer.Lex(src)
 	if err != nil {
-		t.Fatalf("词法：%v", err)
+		t.Fatalf("lex: %v", err)
 	}
 	f, err := parser.Parse("t.nf", toks)
 	if err != nil {
-		t.Fatalf("语法：%v", err)
+		t.Fatalf("parse: %v", err)
 	}
 	prog := &check.Program{Files: []*ast.File{f}, Entry: "t.nf", Debug: debug}
 	errs, facts := check.RunWithFacts(prog, true)
 	if len(errs) > 0 {
-		t.Fatalf("前端：%v", errs)
+		t.Fatalf("frontend: %v", errs)
 	}
 	p, err := lower.Run(prog, facts)
 	if err != nil {
-		t.Fatalf("降级：%v", err)
+		t.Fatalf("lower: %v", err)
 	}
 	return p
 }
 
-// marks 收集全部检查点，形状是 "文件:行:列"，顺带把编号查一遍：宿主那一侧拿它当索引，
-// 一个号对两处就等于断点会停错地方。
+// marks collects all checkpoints, shaped as "file:line:col", and checks the numbering along the
+// way: the host side uses it as an index, and one number matching two places means the breakpoint
+// would stop in the wrong place.
 func marks(t *testing.T, p *ir.Prog) []string {
 	t.Helper()
 	var out []string
@@ -56,7 +58,7 @@ func marks(t *testing.T, p *ir.Prog) []string {
 				continue
 			}
 			if seen[d.ID] {
-				t.Fatalf("检查点编号 %d 用了两回", d.ID)
+				t.Fatalf("checkpoint number %d used twice", d.ID)
 			}
 			seen[d.ID] = true
 			out = append(out, fmt.Sprintf("%s:%d:%d", d.File, d.Line, d.Col))
@@ -68,20 +70,22 @@ func marks(t *testing.T, p *ir.Prog) []string {
 
 func TestDebugBuildMarksEveryStatement(t *testing.T) {
 	if got := marks(t, front(t, dbgSrc, false)); len(got) != 0 {
-		t.Fatalf("没开 debug 也插了检查点：%v", got)
+		t.Fatalf("checkpoints inserted without debug: %v", got)
 	}
 
 	want := []string{"t.nf:2:5", "t.nf:3:5", "t.nf:6:9"}
-	// 第 6 行那一条不是从第 1 列起，是第 9 列：表达式语句的位置跟着那一个调用记号，
-	// parser 把 Call.Pos 定在成员名那个位置（parser.go:1117），检查器指错也指同一个位置。
-	// 调试器的箭头与报错落在同一个位置，比硬掰到行首要好。
+	// The one on line 6 does not start at column 1, but at column 9: the position of an
+	// expression statement follows that call token; the parser sets Call.Pos at the member name
+	// position (parser.go:1117), and the checker pointing wrong also points to the same position.
+	// The debugger's arrow and the error landing on the same position is better than forcing it to
+	// the line start.
 	have := marks(t, front(t, dbgSrc, true))
 	if strings.Join(have, " ") != strings.Join(want, " ") {
-		t.Fatalf("检查点不对\n想要：%v\n得到：%v", want, have)
+		t.Fatalf("checkpoints wrong\nwant: %v\ngot: %v", want, have)
 	}
 }
 
-// 检查点只报位置，不算任何数：把那些 dbg 行去掉，开与不开的两份中间码要一字不差。
+// Checkpoints report positions only and compute nothing: with the dbg lines removed, the IR with and without them must be byte-for-byte identical.
 func TestDebugBuildAddsNothingButCheckpoints(t *testing.T) {
 	plain := ir.Dump(front(t, dbgSrc, false))
 	dbg := ir.Dump(front(t, dbgSrc, true))
@@ -103,8 +107,8 @@ func TestDebugBuildAddsNothingButCheckpoints(t *testing.T) {
 	}
 }
 
-// 停下来要能读出局部量：每一帧得留下一张"槽位号 → 名字与形状"的表。今天这张表只活在
-// 降级那一趟的作用域里（scopes），函数查完就丢了（lower.go 的 close），后端看不见。
+// Stopping must let the debugger read local values, so each frame needs a table of "slot number →
+// name and shape". Today that table only lives in lowering's scopes and is dropped by lower.go's close, so the backend cannot see it.
 func TestFrameRecordsItsLocals(t *testing.T) {
 	const src = "method twice(n: int): int {\n    let m: int = n * 2\n    let s: string = \"甲\"\n    let f: float = 1.5\n    return m\n}\n"
 
@@ -140,7 +144,7 @@ func TestFrameRecordsItsLocals(t *testing.T) {
 	}
 }
 
-// 顶层那几句不在任何一帧上：编辑器的"静态"那一栏要列它们，靠的是降级时留下的这张名字表。
+// Top-level statements belong to no frame: the editor "static" column lists them using the name table left behind by lowering.
 func TestDebugBuildRecordsStaticNames(t *testing.T) {
 	const src = "let k: int = 21\nconst limit: int = 8\nlet tag: string = \"甲\"\nlet xs: list<int> = [1, 2]\nmethod twice(n: int): int {\n    return n * 2\n}\n"
 
@@ -164,7 +168,7 @@ func TestDebugBuildRecordsStaticNames(t *testing.T) {
 		if got.File != "t.nf" || got.Line < 1 || got.Line > 4 {
 			t.Errorf("%s 写在哪一行记成 %s:%d", name, got.File, got.Line)
 		}
-		// 槽号就是 codegen 那张 Global 表的下标：越界的话调试器会去读不存在的槽。
+		// The slot number is the index into codegen's Global table; an out-of-range value makes the debugger read a slot that does not exist.
 		if got.Slot < 0 || got.Slot >= p.Globals {
 			t.Errorf("%s 的槽号 %d 不在 %d 个静态槽里", name, got.Slot, p.Globals)
 		}

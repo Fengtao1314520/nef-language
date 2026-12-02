@@ -14,10 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// fmt 把一份源文件按编辑器格式化那套规则排好。格式化器只有一份——internal/ls 里
-// 给 textDocument/formatting 用的那一个——这里只把它的那一条改动取出来，不另写排版。
-//
-// en: fmt lays out one source file with the same rules the editor uses. There is only one
+// fmt lays out one source file with the same rules the editor uses. There is only one
 // formatter, the one in internal/ls behind textDocument/formatting; this command just takes
 // its single edit and writes the result, writing no layout logic of its own.
 package main
@@ -29,10 +26,7 @@ import (
 	"neflang.org/nf/internal/ls"
 )
 
-// cmdFmt 排一份 .nf 文件：默认把排好的文本打到标准输出，-w 时原地写回。
-// 词法过不去时格式化器不动文本，这里原样输出并返回 0—— nf fmt 不是检查器。
-//
-// en: cmdFmt lays out one .nf file: by default the result goes to standard output, with -w
+// cmdFmt lays out one .nf file: by default the result goes to standard output, with -w
 // it is written back in place. When lexing fails the formatter leaves the text alone, so the
 // original is printed and the exit code stays 0 - fmt is not a checker.
 func cmdFmt(args []string) int {

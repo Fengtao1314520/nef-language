@@ -1,8 +1,8 @@
-// 量每页的写作节奏：段落长短是否交错、有没有一句成段、表格是否过多、
-// 是否踩了 AI 套话黑名单。这张表是站上用词的唯一出处，原先抄它的
-// 站点文风指南与其余写站指南都已删除，要改用词就改这里。
+// Measure each page's writing rhythm: do paragraph lengths alternate, is there a one-sentence
+// paragraph, are there too many tables, and does it hit the AI-cliché blacklist. This table is the
+// single source for site wording; the separate style guides that used to copy it are gone, so edit here.
 //
-// 跑法：node tools-site/rhythm.mjs   （或 npm run rhythm）
+// Run: node tools-site/rhythm.mjs   (or npm run rhythm)
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -22,14 +22,14 @@ const banned = [
   '常见陷阱', '注意事项', '新手容易犯的错误', 'API文档', '参考手册', '语法糖',
   '首先，', '其次，', '综上所述', '值得注意的是',
   '这一条挡住的是', '代价是另一种自觉', '理由写在规范里', '值得记住的是',
-  // 下面这一批是仓库内部说惯了的说法，读者看不懂那一句在讲什么；已逐处改掉，钉在这里防回流。
-  // 报错原文写在行内代码里，`proseOnly()` 早把行内代码剥掉，所以这些词出现在引用编译器原话的那一处不算违规。
+  // The following are repository-internal phrases readers cannot follow; they have been replaced
+  // throughout, and are pinned here to prevent regression. Raw messages are written as inline code, which `proseOnly()` strips early, so quoting a compiler message is not a violation.
   '钉住', '挂上', '挂到', '借看', '只借不交', '写代码的人', '盖穿', '不太顺手', '说清', '讲清', '站上',
-  // 第 109、110 条定下叫法之后防回流的四个：装箱的反义统一写“拆箱”，export 那件事统一写“导出”，
-  // “交出”只留给所有权转移。编译器原话写在行内代码里，这一栏管不到。
+  // Four terms fixed after entries 109 and 110 settled the wording: the opposite of boxing is
+  // always "unboxing", exporting is always "export", and "hand over" is reserved for ownership transfer. Compiler messages are inline code and outside this check.
   '拆盒', '包交出来', '对外交出', '挂 export', '挂过包',
-  // 互联网黑话一批（站上一个都没有，钉在这里防回潮）。
-  // 对齐、布局、矩阵、生态、体系这几个词在本页另有真实技术含义（栈对齐、内存布局），所以不进这张表，逐处人工判断。
+  // A batch of internet jargon (none appears on the site; pinned here to prevent a comeback).
+  // Alignment, layout, matrix, ecosystem, and system have real technical meanings on this page (stack alignment, memory layout), so they are not in the table and are judged case by case.
   '沉淀', '拉通', '打通', '协同', '联动', '洞察', '赛道', '心智', '调性', '战役', '链路', '势能',
   '兜底', '落盘', '收口', '透传', '口径', '对标', '触点', '卡点',
   '§', '规范', 'SPEC', '待裁',
@@ -44,12 +44,12 @@ function* walk(dir) {
   }
 }
 
-// 只取正文段落：跳过代码块、表格、标题、列表、提示块
+// Only prose paragraphs: skip code blocks, tables, headings, lists, and callouts
 function paragraphs(md) {
   const out = []
   let inFence = false
   let cur = []
-  // 文首的 frontmatter 是给主题看的字段，不是读者段落，不参与节奏统计
+  // Frontmatter at the top of a file is for the theme, not a reader paragraph, and is excluded from rhythm statistics
   const lines = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '').split('\n')
   const flush = () => {
     if (cur.length) { out.push(cur.join('')); cur = [] }
@@ -62,12 +62,12 @@ function paragraphs(md) {
     if (/[。？！：;]$/.test(line.trim())) flush()
   }
   flush()
-  // 行内代码只去掉反引号本身，内容照常计字——读者是真要读这些字符的。
-  // 链接只算看得见的字面：URL 读者不读，不能把它算进段落长度。
+  // Inline code loses only the backticks; its content still counts toward length - readers really read those characters.
+  // Links count only visible text: readers do not read the URL, so it must not count toward paragraph length.
   return out.map((p) => p.replace(/`/g, '').replace(/\*\*/g, '').replace(/\[([^[\]]*)\]\([^)]*\)/g, '$1'))
 }
 
-// 黑名单只看正文：代码块和行内代码里的字面量（路径、示例文件名）不算套话
+// The blacklist looks only at prose: literals in code blocks and inline code (paths, sample file names) are not clichés
 function proseOnly(md) {
   return md.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '')
 }
@@ -93,7 +93,7 @@ function stats(md) {
 
 const rows = []
 
-// 单独看某一页的段落长度：node tools-site/rhythm.mjs --dump stdlib/046_text.md
+// Inspect one page's paragraph lengths: node tools-site/rhythm.mjs --dump stdlib/046_text.md
 if (process.argv[2] === '--dump') {
   const f = process.argv[3]
   for (const p of paragraphs(readFileSync(join(siteRoot, f), 'utf8'))) {
@@ -104,8 +104,8 @@ if (process.argv[2] === '--dump') {
 for (const f of walk(siteRoot)) {
   const rel = relative(siteRoot, f).replace(/\\/g, '/')
   const s = stats(readFileSync(f, 'utf8'))
-  // 体裁不同，节奏标准不同：教程要呼吸段，参考页允许短段＋表格（对照 MDN 参考与 Zig 语言参考的实测）。
-  // tools/060_errors.md 是"编译器原话对照表"，正文只有几句，主体就是一张查询表，按参考页算。
+  // Rhythm standards differ by genre: tutorials need breathing paragraphs, while reference pages allow
+  // short paragraphs plus tables (measured against MDN and Zig language references). tools/060_errors.md is a "compiler message index" whose body has only a few sentences and is mostly a lookup table, so it counts as a reference page.
   const 教程 = /^learn\/|^index\.md|^tools\/059_cli\.md/.test(rel)
   const problems = []
   if (s.中位 > (教程 ? 55 : 75)) problems.push(`段落中位 ${s.中位} 字，偏长`)
@@ -114,8 +114,8 @@ for (const f of walk(siteRoot)) {
   if (s.长段 > (教程 ? 2 : 0)) problems.push(`超过 140 字的段落有 ${s.长段} 处，拆掉`)
   if (s.表格行 > 24 && 教程) problems.push(`表格 ${s.表格行} 行，教程页每页 ≤1 张`)
   if (s.提示块 > 2) problems.push(`提示块 ${s.提示块} 个，每页 ≤2`)
-  // `site/README.md` 是给在仓库里翻目录的人看的 readme，VitePress 用 `srcExclude` 把它排除在发布之外，
-  // 所以"站上"这一类仓库内部的词在它那里不算违规；段落长短那几项照旧统计。
+  // `site/README.md` is a readme for people browsing the repository; VitePress excludes it from the
+  // published site via `srcExclude`, so repository-internal wording like "on the site" is not a violation there; paragraph lengths still count.
   if (s.黑名单.length && rel !== 'README.md') problems.push(`套话：${s.黑名单.join('、')}`)
   if (s.我们 > 3) problems.push(`"我们" 出现 ${s.我们} 次`)
   rows.push({ 页面: rel, ...s, 问题: problems })

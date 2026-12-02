@@ -1,10 +1,6 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// rename_test.go 钉"重命名"这一条：改完的文本逐字对得上，关键字与内建名字当场拒，
-// 撞名与改完编译不过由改后校验拦住，接口的方法带上实现那一家一起改，
-// 跨文件与包容器各按各的规矩。
-//
-// en: rename_test.go pins rename: the renamed text matches word for word, keywords and built-in
+// rename_test.go pins rename: the renamed text matches word for word, keywords and built-in
 // names are refused on the spot, clashes and other compile breakage are caught by the
 // after-check, an interface method changes together with its implementing family, and
 // cross-file renames and package containers follow their own rules.
@@ -18,12 +14,10 @@ import (
 	"neflang.org/nf/internal/pkgfmt"
 )
 
-// applyEdits 把一份文件上的改动落下去，核对改完的整份文本。
-//
-// en: applyEdits applies one file's edits and checks the whole resulting text.
+// applyEdits applies one file's edits and checks the whole resulting text.
 func applyEdits(t *testing.T, text string, edits []TextEdit, want string) {
 	t.Helper()
-	// 从后往前落，前面的行列不受影响。
+	// Apply from back to front so that earlier line/column positions are not affected.
 	for i := len(edits) - 1; i >= 0; i-- {
 		e := edits[i]
 		lines := splitLines(text)
@@ -32,7 +26,7 @@ func applyEdits(t *testing.T, text string, edits []TextEdit, want string) {
 		text = text[:start] + e.NewText + text[end:]
 	}
 	if text != want {
-		t.Fatalf("改完的文本不对：\n got %q\nwant %q", text, want)
+		t.Fatalf("the renamed text is wrong:\n got %q\nwant %q", text, want)
 	}
 }
 
@@ -45,7 +39,7 @@ func TestRenameLocal(t *testing.T) {
 `
 	edit, msg := Rename("p.nf", text, atToken(t, text, "sum", 0), "total")
 	if msg != "" {
-		t.Fatalf("局部量改名被拒：%s", msg)
+		t.Fatalf("renaming a local was refused: %s", msg)
 	}
 	applyEdits(t, text, edit.Changes[uriFromPath("p.nf")], `method run() {
     let total:int = 0
@@ -59,17 +53,17 @@ func TestRenameRejectsInvalidNames(t *testing.T) {
 	const text = "let n:int = 7\nconsole.print(n)\n"
 	for _, name := range []string{"let", "int", "console", "1x", "甲", ""} {
 		if _, msg := Rename("p.nf", text, atToken(t, text, "n", 0), name); msg == "" {
-			t.Fatalf("改成 %q 该被拒", name)
+			t.Fatalf("renaming to %q should be refused", name)
 		}
 	}
-	// 标准库的名字没有声明可改。
+	// Standard library names have no declaration to rename.
 	if _, msg := Rename("p.nf", text, atToken(t, text, "print", 0), "show"); msg == "" {
-		t.Fatal("标准库的动作该改不了")
+		t.Fatal("standard library actions should not be renamable")
 	}
-	// 同名不算错，交空改动。
+	// The same name is not an error; hand over empty edits.
 	edit, msg := Rename("p.nf", text, atToken(t, text, "n", 0), "n")
 	if msg != "" || len(edit.Changes) != 0 {
-		t.Fatalf("同名该交空改动：%v %s", edit, msg)
+		t.Fatalf("the same name should hand over empty edits: %v %s", edit, msg)
 	}
 }
 
@@ -80,7 +74,7 @@ func TestRenameRefusesWhenResultBreaks(t *testing.T) {
     console.print(a, b)
 }
 `
-	// 同一层里已经有 b：改完编译不过，一处也不交。
+	// b already exists in this scope: the rename would not compile, so nothing is returned.
 	if _, msg := Rename("p.nf", text, atToken(t, text, "a", 0), "b"); msg == "" {
 		t.Fatal("改成同层已有的名字该被改后校验拦住")
 	}

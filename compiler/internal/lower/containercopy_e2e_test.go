@@ -7,14 +7,19 @@ import (
 	"testing"
 )
 
-// 规则：往容器的一个位置里写入一个当场创建的 `struct`，那块内存直接驻留在该位置，不再拷贝第二次。
+// Rule: writing a freshly created `struct` into a container position, that memory block resides
+// directly in that position, no second copy.
 //
-// 若进容器时再拷一次，就会出现两块同时存在、只有一块有持有者的情形：`Rec { n: i }` 先造一块，
-// 进容器那一步又拷一块，原始那块从此无人析构（实测往 list 里每轮放一个泄漏 16 字节，三个位置每轮 48）。
-// 判据与声明、整份赋值同一条（`lower.go` 的 `fresh`）。
+// If it were copied again when entering the container, two blocks would exist simultaneously with
+// only one having a holder: `Rec { n: i }` creates one block first, the step into the container
+// copies another, and the original block is never destroyed (measured: putting one into a list
+// each round leaks 16 bytes, three positions 48 per round).
+// The criterion is the same as declaration and whole-assignment (`fresh` in `lower.go`).
 //
-// 名字（`[one]`）与 class 的 struct 字段（`[g.p]`）保持现状：那两处只读、不带走源，名字之后还能
-// 再读，去掉拷贝就会造成一个值两个持有者。它们量出的每轮 16 字节另有原因，见 TestContainerCopySweep。
+// Names (`[one]`) and class struct fields (`[g.p]`) keep the status quo: those two are read-only,
+// do not take the source, and the name can still be read afterwards; removing the copy would create
+// two holders for one value. Their measured 16 bytes per round has a different cause, see
+// TestContainerCopySweep.
 
 const recDecl = `struct Rec {
     n:int
@@ -24,11 +29,11 @@ const recDecl = `struct Rec {
 func TestStructLiteralIntoContainerIsNotCopied(t *testing.T) {
 	cases := []struct {
 		name  string
-		body  string // 循环体，两种圈数下量每轮增长
-		out   string // 这一段跑一次的逐字输出
-		check string // 完整程序：验证读回来的值
+		body  string // loop body, measures per-round growth under two round counts
+		out   string // verbatim output of running this segment once
+		check string // full program: verifies the values read back
 	}{
-		{"list 字面量",
+		{"list literal",
 			`    let xs:list<Rec> = [Rec { n: i }]
     total = total + xs[0].n
 `, "2 7 8\n",
@@ -70,24 +75,27 @@ for (i:int from 0 until @N@) {
 ` + one.body + `}
 console.print(total)
 `
-		// 四段先各运行一遍再量堆：heapSlope 设了 NEF_HEAP，之后的 run() 输出会多一行 `heap …`
+		// Run each of the four segments once before measuring the heap: heapSlope sets NEF_HEAP,
+		// so subsequent run() output has an extra `heap …` line
 		got, code := run(t, one.check)
 		if got != one.out || code != 0 {
-			t.Errorf("%s：值读错了\n got %q 码 %d\nwant %q", one.name, got, code, one.out)
+			t.Errorf("%s: values read wrong\n got %q code %d\nwant %q", one.name, got, code, one.out)
 		}
 		if _, code := run(t, strings.ReplaceAll(progs[i], "@N@", "8")); code != 0 {
-			t.Fatalf("%s：循环那段跑坏了（码 %d）", one.name, code)
+			t.Fatalf("%s: the loop segment ran broken (code %d)", one.name, code)
 		}
 	}
 	for i, one := range cases {
 		if per := heapSlope(t, progs[i]); per > 2 {
-			t.Errorf("%s：进容器时多拷的那一块每圈还留 %g 字节", one.name, per)
+			t.Errorf("%s: the extra copy block when entering the container still leaves %g bytes per round", one.name, per)
 		}
 	}
 }
 
-// TestDictAddOverwriteFreesTheOldBlock 键已在桶里：值槽位换成新块、旧块当场析构。
-// 若新块拷贝后才进槽位，原始块无人管理，每轮留 16 字节；旧块本身能正常析构。
+// TestDictAddOverwriteFreesTheOldBlock: the key is already in the bucket: the value slot is
+// swapped to a new block, the old block is destroyed on the spot.
+// If the new block is copied before entering the slot, the original block is unmanaged, leaving
+// 16 bytes per round; the old block itself can be destroyed normally.
 func TestDictAddOverwriteFreesTheOldBlock(t *testing.T) {
 	const prog = recDecl + `let d:dict<string, Rec> = {"甲": Rec { n: 0 }}
 let total:int = 0
@@ -99,15 +107,17 @@ console.print(total)
 `
 	got, code := run(t, strings.ReplaceAll(prog, "@N@", "6"))
 	if want := "15\n"; got != want || code != 0 {
-		t.Fatalf("跑坏了：got %q 码 %d，want %q", got, code, want)
+		t.Fatalf("ran broken: got %q code %d, want %q", got, code, want)
 	}
 	if per := heapSlope(t, prog); per > 2 {
-		t.Fatalf("同一个键换值，每圈还留 %g 字节", per)
+		t.Fatalf("same key swapping values, still leaves %g bytes per round", per)
 	}
 }
 
-// TestNameAndFieldIntoContainerKeepTheirCopy 固定现行规则下仍拷贝的两种：名字与 class 的 struct 字段
-// 进容器仍另起一份拷贝，源那一侧读得到、改得动，容器里那个位置改了也不碰源——各覆盖一条用例。
+// TestNameAndFieldIntoContainerKeepTheirCopy: pins the two cases that still copy under the current
+// rule: names and class struct fields entering a container still make a separate copy; the source
+// side can be read and modified, and modifying the container position does not touch the source -
+// each covered by one case.
 func TestNameAndFieldIntoContainerKeepTheirCopy(t *testing.T) {
 	got, code := run(t, recDecl+`class Holder {
     p:Rec
@@ -122,14 +132,16 @@ console.print(one.n, g.p.n, xs[0].n, xs[1].n)
 `)
 	const want = "2 9 3 5\n"
 	if got != want || code != 0 {
-		t.Fatalf("两种照旧拷一份的写法：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("two forms that still copy one: \n got %q code %d\nwant %q", got, code, want)
 	}
 }
 
-// TestNameIntoContainerLiteralKeepsItsOwnBlock：值类型名字进容器字面量的位置不算把名字
-// 交出去。那个位置收下的是一份拷贝（`list` 路径一直拷贝，`dict` 路径现行规则同样拷贝），
-// 名字一侧仍是自己那块的持有者。此前 `claim` 因该位置记过一笔"交出过"而不登记名字，
-// 名字那块每轮留 16 字节无人析构。
+// TestNameIntoContainerLiteralKeepsItsOwnBlock: a value-type name entering a container literal
+// position does not count as handing out the name. That position receives a copy (the `list`
+// path has always copied, the `dict` path under the current rule also copies), and the name side
+// is still the holder of its own block. Previously `claim` did not register the name because that
+// position had recorded a "handed out" entry, leaving the name's block 16 bytes per round
+// unmanaged.
 func TestNameIntoContainerLiteralKeepsItsOwnBlock(t *testing.T) {
 	const list = recDecl + `let total:int = 0
 for (i:int from 0 until @N@) {
@@ -147,7 +159,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `
-	// 两条各运行一遍：先验证语义——名字后来改了，容器里那两份都不跟着变（此前 dict 那一份与源是同一块，会跟着变）
+	// Run each of the two once: first verify semantics - the name is later modified, and neither
+	// copy in the container follows (previously the dict copy was the same block as the source and
+	// would follow)
 	got, code := run(t, recDecl+`let one:Rec = Rec { n: 1 }
 let xs:list<Rec> = [one]
 let d:dict<string, Rec> = {"甲": one}
@@ -167,9 +181,9 @@ console.print(one.n, xs[0].n, d["甲"].n)
 	}
 }
 
-// TestStructFieldInitIntoNewIsNotCopiedTwice：`new C(f: 值)` 的字段初值走与容器字面量
-// 同一个判据——当场创建的那块直接驻进该字段；是名字就拷一份，名字仍是自己那块的持有者。
-// 此前两种写法各每轮留 16 字节：字面量写法丢的是被丢弃的原始块，名字写法丢的是名字自己那块。
+// TestStructFieldInitIntoNewIsNotCopiedTwice: a field initializer in `new C(f: value)` uses the same
+// rule as a container literal - a freshly created block moves straight into the field; a name is copied, and the name remains holder of its own block.
+// Both forms used to leave 16 bytes per round: the literal form leaked the discarded original block, and the name form leaked the name's own block.
 func TestStructFieldInitIntoNewIsNotCopiedTwice(t *testing.T) {
 	const lit = recDecl + `class Holder {
     p:Rec
@@ -192,7 +206,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `
-	// 字段里那份与源是两块：改源不动字段（值类型保持值语义）
+	// The field copy and the source are two blocks: changing the source leaves the field alone (value types keep value semantics)
 	got, code := run(t, recDecl+`class Holder {
     p:Rec
 }
@@ -214,25 +228,25 @@ console.print(one.n, g.p.n)
 	}
 }
 
-// TestContainerCopySweep 把"进容器的一格"几种来源各测量一遍，输出实测数值。
+// TestContainerCopySweep measures each source of "a slot going into a container" once and prints the measured values.
 //
-// 连保持现状的几类一起覆盖的原因：这一族此前被记成一笔"每放一个留一块"，实测发现
-// 三种来源漏的是三处不同的东西——字面量写法丢的是多余拷贝的那一块；名字写法丢的是
-// **名字自己那一块**（那个位置收下的是拷贝，源却因容器字面量记过一笔"交出过"而不登记成
-// 持有者，已按名字规则修正；`xs.add(one)` 那条路径从不记这一笔，所以一直是 0）；字段写法不在
-// 容器这一侧（单独一句 `new Holder(p: Rec { n: i })` 就每轮 16，对象析构能把字段那块正常释放：
-// 同一处换成圈外那个名字是 0——那是 `new` 的字段初值多拷的一块）。
-// 还有一处是容器字面量与 `new` 里的中间读走：`listLit`／`mapLit`／`setLit`／`newObject` 开头那句
-// `noBorrow` 曾把中间读走的释放规则挡在外面，改为开窗口后正常释放。`setLit` 那一处量不出来——
-// 能进 `hashset` 的那几样（数字、文本、`class`、盒子）读走都不另起一块，本表没有能固定它的形状，
-// 只有代码与另外三处改在同一条规则上。
-// 表里最后一行是同一形状的另一处：`argsOf` 开头也曾是那句 `noBorrow`，所以 `wear(xs[0])` 那种
-// "读走的一格交给用户函数"每轮留 16 字节；这一处按同一规则纳入、改成开窗口之后归 0。
+// Cases that currently hold steady are included too: this family used to be recorded as "one block left per insertion", but
+// measurements showed three sources leak three different things - the literal form leaked an extra copy; the name form leaked
+// **the name's own block** (the slot receives a copy, but the container literal had marked the source as handed in and so did not
+// register it as a holder; this was corrected by the name rule; `xs.add(one)` never made that mark, so it stayed at 0). The field form is not
+// on the container side (`new Holder(p: Rec { n: i })` alone leaked 16 per round; object destruction releases the field block correctly:
+// the same spot using a name from outside the loop is 0 - that is the extra copy made by a `new` field initializer).
+// Another spot is the read-away in container literals and `new`: the opening `noBorrow` in `listLit`/`mapLit`/`setLit`/`newObject`
+// used to block the release rule for read-away values; opening the window lets them be released normally. `setLit` cannot be measured here -
+// the values that can enter `hashset` (numbers, text, `class`, boxes) do not allocate a new block when read away, so this table has no shape
+// that can pin it; only the code ties it to the same rule as the other three places.
+// The last row is another spot with the same shape: `argsOf` also used to open with `noBorrow`, so `wear(xs[0])` and similar
+// "a read-away slot handed to a user function" leaked 16 bytes per round; bringing it under the same rule and opening the window returns it to 0.
 func TestContainerCopySweep(t *testing.T) {
 	shapes := []struct {
 		name string
 		body string
-		want float64 // 这一种当前每轮应留的字节数：0＝已释放，16＝留一整块
+		want float64 // The bytes this form should leave per round: 0 = released, 16 = one whole block left
 	}{
 		{"字面量进 list", `    let xs:list<Rec> = [Rec { n: i }]
     total = total + xs[0].n

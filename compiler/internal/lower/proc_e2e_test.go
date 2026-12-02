@@ -8,20 +8,20 @@ import (
 	"testing"
 )
 
-// proc_e2e_test.go 覆盖进程成员的三种行为：启动程序、等待结束取退出码、不等待直接释放。
+// proc_e2e_test.go covers three process-member behaviors: starting a program, waiting for it to get
+// the exit code, and releasing it without waiting.
+// Three paths each verify one thing:
+// first, `wait()` returns the child's own exit code, while `console.print` prints the type name,
+// not that number; second, `close()`, end of scope for the name, and destruction of the field block
+// all really terminate the process - this can only be checked by "it would have written a file after
+// one second, but after release three seconds pass and the file is absent" (a similar approach is in
+// net_e2e_test.go's TestListenerScopeEndFreesPort: being able to rebind the port is the evidence that
+// the close took effect); third, the error codes for failed start, a full process table, and member access on a null handle.
 //
-// 三条路径各验证一件事：
-// 一、`wait()` 返回子程序自身的退出码，而 `console.print` 打印的是类型名，不是那个数值；
-// 二、`close()`、名字到作用域尽头、字段那块被析构，三条路径都真的会终止进程——
-// 这一点只能用"它本来会在一秒后写出一个文件，释放后三秒过去，文件不存在"来验证，没有第二种手段
-// （同类做法见 net_e2e_test.go 的 TestListenerScopeEndFreesPort：能否重新占用那个端口
-// 才是"那次关闭生效"的证据）；
-// 三、启动失败、进程表用满、空句柄访问成员，三种答复各是哪个错误码。
-//
-// 子进程一律用系统自带的 `cmd.exe`：这一组不依赖任何第三方程序。
+// Child processes always use the built-in `cmd.exe`: this group depends on no third-party program.
 
-// slowLine 构造那串命令行与文件路径：先等约一秒，再把 "late" 写入 out 文件。
-// 两端带双引号是这一组的约定：语言不自动拆参数，也不自动加引号。
+// slowLine builds that command line and file path: wait about one second, then write "late" to the
+// out file. Quoting both ends is the convention here - the language neither splits arguments nor adds quotes.
 func slowLine(out string) string {
 	return `let line:string = "cmd.exe /c \"ping -n 2 127.0.0.1 >nul & echo late > ` +
 		filepath.ToSlash(out) + `\""
@@ -44,8 +44,8 @@ console.print(none)
 	}
 }
 
-// TestProcessQuoteRule 验证"带空格的路径要自己加双引号"确实可行：
-// 程序名一段加引号，后面的参数照旧用空格分隔。
+// TestProcessQuoteRule checks that "a path with spaces needs its own quotes" works:
+// the program name is quoted as one piece, and later arguments still use spaces as separators.
 func TestProcessQuoteRule(t *testing.T) {
 	got, code := run(t, `
 let root:string = environment.get("SystemRoot")
@@ -54,14 +54,14 @@ let p:Process = process.start(line)
 console.print(p.wait())
 `)
 	if got != "9\n" || code != 0 {
-		t.Fatalf("加了引号的那一条起不成：got %q 码 %d", got, code)
+		t.Fatalf("加了引号的那一条起不成: got %q 码 %d", got, code)
 	}
 }
 
-// TestProcessCloseEndsTheChild 验证提前回收确实终止了进程：子进程本来会在约一秒后
-// 写出那个文件，当场 close()，再等三秒，文件不存在。
-//
-// 不用退出码验证的原因：close() 之后那个名字已作废，再 wait() 抛 10092 号，拿不到退出码。
+// TestProcessCloseEndsTheChild checks that early recycling really terminates the process: the
+// child would have written that file after about one second, but close() is called at once and three
+// seconds later the file is absent.
+// An exit code cannot be used here: after close() the name is invalid and wait() raises 10092, so there is no exit code to get.
 func TestProcessCloseEndsTheChild(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "close.txt")
@@ -72,12 +72,12 @@ time.sleep(3000)
 console.print(file.exists("`+filepath.ToSlash(marker)+`"))
 `)
 	if got != "false\n" || code != 0 {
-		t.Fatalf("收了之后那个文件还是落了（或跑不通）：got %q 码 %d", got, code)
+		t.Fatalf("收了之后那个文件还是落了（或跑不通）: got %q 码 %d", got, code)
 	}
 }
 
-// TestProcessScopeEndEndsTheChild 验证名字走到作用域尽头这一条：方法里启动一个、不等待就返回，
-// 语言的自动释放同样要真的终止进程。这一条覆盖降级在圈尾与帧尾发出的那次 @proc_close。
+// TestProcessScopeEndEndsTheChild checks the end-of-scope path: a method starts one process and
+// the @proc_close emitted by lowering at end of body and end of frame.
 func TestProcessScopeEndEndsTheChild(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "scope.txt")
@@ -90,12 +90,12 @@ time.sleep(3000)
 console.print(file.exists("`+filepath.ToSlash(marker)+`"))
 `)
 	if got != "false\n" || code != 0 {
-		t.Fatalf("作用域尽头那一次没收掉进程（或跑不通）：got %q 码 %d", got, code)
+		t.Fatalf("作用域尽头那一次没收掉进程（或跑不通）: got %q 码 %d", got, code)
 	}
 }
 
-// TestProcessFieldEndsTheChild 验证 Process 进得了 `class` 的字段，而析构那块时调用的是
-// `@proc_close`，不是 `@net_close`（形状表里的类型编号正是为区分这一件事）。
+// TestProcessFieldEndsTheChild checks that Process can live in a `class` field and that destroying
+// that block calls `@proc_close`, not `@net_close` (the runtime type descriptor table's type number exists precisely to tell these apart).
 func TestProcessFieldEndsTheChild(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "field.txt")
@@ -111,23 +111,23 @@ time.sleep(3000)
 console.print(file.exists("`+filepath.ToSlash(marker)+`"))
 `)
 	if got != "false\n" || code != 0 {
-		t.Fatalf("字段那一头没把进程收掉：got %q 码 %d", got, code)
+		t.Fatalf("字段那一头没把进程收掉: got %q 码 %d", got, code)
 	}
 }
 
-// TestProcessRefused 验证三种失败路径：起不来（带系统错误号 2＝文件不存在；空命令行没有系统号）、
-// 进程表用满、空句柄访问成员。
+// TestProcessRefused checks three failure paths: cannot start (with raw system error 2 = file not
+// found; an empty command line has no system number), full process table, and member access on a null handle.
 func TestProcessRefused(t *testing.T) {
 	cases := []struct {
 		src, want string
 	}{
-		{`let p:Process = process.start("没有这个程序.exe")`, "10111）：起不来那个程序（系统的号码 2）"},
-		{`let p:Process = process.start("")`, "10111）：起不来那个程序"},
+		{`let p:Process = process.start("没有这个程序.exe")`, "10111): failed to start process (system code 2)"},
+		{`let p:Process = process.start("")`, "10111): failed to start process"},
 		{`let none:Process = null
-console.print(none.wait())`, "10092）：对着空句柄取成员或调用方法"},
+console.print(none.wait())`, "10092): null reference dereference"},
 		{`let p:Process = process.start("cmd.exe /c exit 3")
 p.close()
-console.print(p.wait())`, "10092）：对着空句柄取成员或调用方法"},
+console.print(p.wait())`, "10092): null reference dereference"},
 	}
 	for _, c := range cases {
 		got, code := run(t, c.src+"\n")
@@ -136,7 +136,7 @@ console.print(p.wait())`, "10092）：对着空句柄取成员或调用方法"},
 		}
 	}
 
-	// 进程表用满：一百四十层递归每层都持有一个未释放的子进程（进程表容量为一百二十八）
+	// Full process table: 140 levels of recursion each holding an unreleased child (table capacity is 128)
 	got, code := run(t, `
 method hold(n:int) {
     let p:Process = process.start("cmd.exe /c exit 0")
@@ -147,13 +147,13 @@ method hold(n:int) {
 hold(140)
 console.print("没撞")
 `)
-	if code != 1 || !strings.Contains(got, "10112）：同时跑着的子进程太多了，这一张表用完了") {
+	if code != 1 || !strings.Contains(got, "10112): too many running child processes") {
 		t.Fatalf("表满那一头得到 %q 码 %d，要 10112 那一句", got, code)
 	}
 }
 
-// TestProcessNothingOnHeap 验证这一组不在堆上分配：手上的值是进程表项，不是内存块。
-// 两百圈各起、各等、各释放，累计应停留在第一块附近。
+// TestProcessNothingOnHeap checks that this group allocates nothing on the heap: the value in hand is
+// a process-table entry, not a memory block. Two hundred rounds each start, wait, and release, and cumulative usage should stay near the first block.
 func TestProcessNothingOnHeap(t *testing.T) {
 	if used := heapAt(t, `
 let total:int = 0

@@ -1,11 +1,11 @@
-// 站上"一个名字贯穿三处"的自动检查：页面一级标题、侧栏与导航的 text、正文里的链接文字。
+// Automatic check that "one name runs through three places": page H1, sidebar and navigation text, and link text in prose.
 //
-// 规矩：
-//   1. 侧栏条目与正文链接的文字必须等于目标页面的一级标题；教程那一栏允许"第 N 课："前缀。
-//   2. 顶部导航那六个板块名（入门指南／语法参考／标准库／库／工具与调试／关于）说的是板块，
-//      不要求等于某一页的标题；正文里用同样的板块名指向同样的目标，算同一种写法，放行。
-//
-// 跑法：node tools-site/names.mjs   （或 npm run names）
+// Rules:
+//   1. Sidebar entries and prose links must equal the target page's H1; a tutorial column may use the "Lesson N:" prefix.
+//   2. The six top-level section names (getting started / syntax reference / standard library /
+//      libraries / tools and debugging / about) name sections, not pages, so they need not equal a
+//      page title; using the same section name in prose to point to the same section is allowed.
+// Run: node tools-site/names.mjs   (or npm run names)
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,7 +24,7 @@ function* walk(dir) {
 }
 const relOf = (p) => relative(siteRoot, p).split(sep).join('/')
 
-// 页面一级标题，键用站内的链接写法：/learn/021_index
+// Page H1s, keyed by the site's link spelling: /learn/021_index
 const title = {}
 let pageCount = 0
 for (const f of walk(siteRoot)) {
@@ -32,7 +32,7 @@ for (const f of walk(siteRoot)) {
   if (r === 'README.md') continue
   const m = /^# (.+)$/m.exec(readFileSync(f, 'utf8'))
   if (!m) {
-    // 首页是 home 布局，没有一级标题，标题位由 frontmatter 的 hero 承担
+    // The home page uses the home layout with no H1; its title slot is filled by frontmatter's hero
     if (r !== 'index.md') {
       console.log(`✗ ${r} 没有一级标题`)
       process.exitCode = 1
@@ -44,10 +44,10 @@ for (const f of walk(siteRoot)) {
   pageCount++
 }
 
-// 课程那一栏允许"第 N 课："前缀
+// A tutorial column may use the "Lesson N:" prefix
 const coursePrefix = /^第 \d+ 课：/
 
-// text 与目标页标题算不算同一个名字
+// Whether text and the target page's title count as the same name
 function matches(text, link) {
   const t = title[link] ?? title[link + '/index']
   if (!t) return { ok: false, why: '站上没有这份页面' }
@@ -57,8 +57,8 @@ function matches(text, link) {
   return { ok: false, why: `页面一级标题是"${t}"` }
 }
 
-// 顶部导航里的板块名与它指向的页面：下拉那一栏算它下面几条。
-// 正文里用同样的板块名指向同一个板块的任意一页，放行。
+// Section names in top navigation and the pages they point to; a dropdown counts its child entries.
+// Using the same section name in prose to point to any page of that section is allowed.
 const navBlock = configSrc.slice(configSrc.indexOf('nav: ['), configSrc.indexOf('sidebar: {'))
 const sections = (() => {
   const out = []
@@ -91,7 +91,7 @@ const report = (where, text, link, why) => {
   console.log(`✗ ${where}\n    链接文字："${text}"　目标：${link}\n    ${why}`)
 }
 
-// 1. 侧栏条目：{ text, link } 且 link 不是板块首页之外的导航写法都按同一标题要求核
+// 1. Sidebar entries: { text, link } whose link is a page link rather than a non-page navigation form are checked against the same title rule
 for (const m of configSrc.matchAll(/\{\s*text:\s*'([^']+)',\s*link:\s*'([^']+)'/g)) {
   const [, text, link] = m
   const inNav = configSrc.slice(0, m.index).includes('nav: [') && !configSrc.slice(0, m.index).includes('sidebar: {')
@@ -101,7 +101,7 @@ for (const m of configSrc.matchAll(/\{\s*text:\s*'([^']+)',\s*link:\s*'([^']+)'/
   if (!r.ok) report(`config.mts 侧栏条目 ${link}`, text, link, r.why)
 }
 
-// 2. 正文里的站内链接
+// 2. Internal links in prose
 for (const f of walk(siteRoot)) {
   const rel = relOf(f)
   if (rel === 'README.md') continue

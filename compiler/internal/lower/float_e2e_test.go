@@ -12,9 +12,11 @@ import (
 	"neflang.org/nf/internal/rtfloat"
 )
 
-// TestPrintFloatMatchesReference 把机器码实现与 Go 的参考实现逐值逐字符比对：
-// 打印出的串必须完全一致。"照抄回去还是同一个数"这条规则违反时不报编译错，
-// 只会默默多一位或少一位，所以这条测试覆盖次正规、2 的整数次幂、上下端点这些角落。
+// TestPrintFloatMatchesReference: compares the machine code implementation with Go's reference
+// implementation value by value, character by character: the printed string must be exactly the
+// same. When the "copying back gives the same number" rule is violated, no compile error is
+// reported, only silently one digit more or less, so this test covers subnormals, integer powers
+// of 2, and upper/lower endpoints.
 func TestPrintFloatMatchesReference(t *testing.T) {
 	var one, zero, v01, v02 = 1.0, 0.0, 0.1, 0.2
 	vals := []float64{
@@ -24,14 +26,16 @@ func TestPrintFloatMatchesReference(t *testing.T) {
 		math.MaxFloat64, math.SmallestNonzeroFloat64, math.MaxFloat64 / 2, math.Sqrt(2),
 		one / zero, -one / zero, zero / zero,
 	}
-	// 每一个 2 的整数次幂，外加它上下各一个 ulp：半个 ulp 那条分支与平手取偶都藏在这儿
+	// Every integer power of 2, plus one ulp above and below: the half-ulp branch and tie-to-even
+	// are both hidden here
 	for _, e := range []int{-1074, -1073, -1023, -1022, -1021, -1000, -750, -500, -324,
 		-309, -308, -200, -100, -53, -52, -27, -4, -1, 0, 1, 2, 3, 21, 22, 23, 60,
 		100, 500, 971, 1022, 1023} {
 		v := math.Ldexp(1, e)
 		vals = append(vals, v, math.Nextafter(v, math.Inf(1)), math.Nextafter(v, math.Inf(-1)))
 	}
-	// 再补一批随机值：最短表示最容易在"位数刚好够"的角落出错，规律值覆盖不到
+	// Add a batch of random values: shortest representation is most likely to err in the "just
+	// enough digits" corner, which regular values cannot cover
 	rnd := rand.New(rand.NewSource(20260930))
 	for i := 0; i < 400; i++ {
 		v := math.Float64frombits(rnd.Uint64())
@@ -62,20 +66,21 @@ func TestPrintFloatMatchesReference(t *testing.T) {
 		if g != wants[i] {
 			bad++
 			if bad <= 12 {
-				t.Errorf("%s（%v）：机器码给 %q，参考版给 %q",
+				t.Errorf("%s (%v): machine code gives %q, reference gives %q",
 					texts[i], vals[i], trim(g), trim(wants[i]))
 			}
 		}
 	}
 	if bad > 0 {
-		t.Fatalf("%d／%d 个值不一致", bad, len(gots))
+		t.Fatalf("%d/%d values do not match", bad, len(gots))
 	}
 }
 
-// TestFloatCompareMatchesIEEE 验证小数比较规则：六个比较全按 IEEE 走，
-// NaN 参与大小比较结果一律为假、NaN != 任何东西为真、-0.0 == 0.0。
-// 这条测试的由来：曾有一次 ucomisd 编码出错，只有打印可用、全部比较成为非法指令，
-// 而当时没有任何测试抓到，所以这里把六个算符 × 一批角落值全铺一遍。
+// TestFloatCompareMatchesIEEE: verifies float comparison rules: all six comparisons follow IEEE,
+// NaN in magnitude comparisons is always false, NaN != anything is true, -0.0 == 0.0.
+// Origin of this test: once ucomisd encoding was wrong, only printing worked, all comparisons
+// became illegal instructions, and no test caught it at the time, so here all six operators × a
+// batch of corner values are laid out.
 func TestFloatCompareMatchesIEEE(t *testing.T) {
 	inf, negInf, nan := math.Inf(1), math.Inf(-1), math.NaN()
 	vals := []float64{0, math.Copysign(0, -1), 1, -1, 0.5, -0.5, 2, -2, inf, negInf, nan}
@@ -114,7 +119,7 @@ func TestFloatCompareMatchesIEEE(t *testing.T) {
 	}
 }
 
-// ieee 是 Go 侧的参照：Go 的 float64 比较本身按 IEEE 走，NaN 的行为也一致。
+// ieee is the Go-side reference: float64 comparison follows IEEE, including NaN behavior.
 func ieee(x, y float64, op string) string {
 	var r bool
 	switch op {
@@ -134,11 +139,11 @@ func ieee(x, y float64, op string) string {
 	return strconv.FormatBool(r)
 }
 
-// opAt 在失败时按行号定位算符：六个算符轮流出现，行号取模换算回去。
+// opAt locates the operator by line number on failure: six operators rotate, and the line number modulo six maps back to the operator.
 func opAt(ops []string, i int) string { return ops[i%len(ops)] }
 
-// literal 把双精度写成 Nef 可识别的字面量：只有"数字.数字"一种形式，没有指数写法。
-// 无穷与 NaN 写不出字面量，用除法构造——语言规则是这条除法不报错，按 IEEE 语义走。
+// literal writes a double as a Nef-recognized literal: only "digit.digit" form, no exponent form.
+// Infinity and NaN have no literal form and are built by division - the language rule is that this division does not raise and follows IEEE semantics.
 func literal(v float64) string {
 	switch {
 	case math.IsNaN(v):
@@ -158,7 +163,7 @@ func literal(v float64) string {
 	return s
 }
 
-// trim 报错时只展示首尾各几位：次规格式字符串有三百多个零，完全铺开会淹没真正的差别。
+// trim shows only a few leading and trailing digits on failure: subnormal strings have over three hundred zeros, and printing them all hides the real difference.
 func trim(s string) string {
 	if len(s) <= 40 {
 		return s
@@ -166,11 +171,11 @@ func trim(s string) string {
 	return s[:20] + "…" + s[len(s)-19:]
 }
 
-// TestFloatModulo 验证小数的 `%` 规则：按 fmod 走，符号跟随被除数，除数为 0.0 不抛出、得 NaN。
-// Go 的 math.Mod 就是 fmod，拿它当参照，正负四对角落加一批随机值。
+// TestFloatModulo checks the `%` rule for fractions: fmod semantics, sign of the dividend, and a zero divisor of 0.0 yields NaN rather than a raise.
+// Go's math.Mod is fmod and serves as the reference, with four sign corners plus random values.
 //
-// 特意把"商极大"那几对摆在里面：后端那一版是拆档精确减，不靠 x - trunc(x/y)*y，
-// 1e300 %% 7.0 这种一算就丢精度的写法也要跟 fmod 一模一样。
+// Pairs with a huge quotient are included on purpose: the backend used to subtract per exponent band
+// instead of x - trunc(x/y)*y, and forms like 1e300 %% 7.0 must still match fmod exactly.
 func TestFloatModulo(t *testing.T) {
 	pairs := [][2]float64{
 		{7.5, 2.0}, {-7.5, 2.0}, {7.5, -2.0}, {-7.5, -2.0},

@@ -10,33 +10,37 @@ import (
 	"neflang.org/nf/internal/rtfloat"
 )
 
-// 定长那一版是 @put_float 的图纸：它必须与 math/big 那一版逐字一致，
-// 而且专挑最难的地方撞——2 的整数次幂（它上下邻居的间隔不一样宽）、次正规、
-// 每个 binade 减一个位置的那一个。这些地方对了，机器码照抄就是对的。
+// The fixed-length version is the blueprint for @put_float: it must be byte-for-byte identical
+// to the math/big version, and it deliberately hits the hardest places - integer powers of 2
+// (the gaps to its upper and lower neighbors are not the same width), subnormals, and the one
+// that is one position less in each binade. If these places are right, the machine code copied
+// from them is right.
 
-// TestFixedMatchesBigReference 是"蓝本与参考实现逐值一致"这条测试。
+// TestFixedMatchesBigReference is the "blueprint and reference implementation match value by
+// value" test.
 func TestFixedMatchesBigReference(t *testing.T) {
 	bad := 0
 	for _, v := range sampleValues(100000) {
 		want := rtfloat.Shortest(v)
 		got, err := tryFixed(v)
 		if err != nil {
-			t.Fatalf("%v（%x）：定长版炸了：%v", v, math.Float64bits(v), err)
+			t.Fatalf("%v (%x): the fixed-length version blew up: %v", v, math.Float64bits(v), err)
 		}
 		if got != want {
 			bad++
 			if bad <= 10 {
-				t.Errorf("%v（%x）：定长版给 %q，参考版给 %q", v, math.Float64bits(v), got, want)
+				t.Errorf("%v (%x): the fixed-length version gives %q, the reference version gives %q", v, math.Float64bits(v), got, want)
 			}
 		}
 	}
 	if bad > 0 {
-		t.Fatalf("定长版与参考版不一致的有 %d 个", bad)
+		t.Fatalf("there are %d values where the fixed-length version and the reference version disagree", bad)
 	}
 }
 
-// TestFixedOnEveryPowerOfTwo 把每一个 2 的幂连同它上下各两个槽都撞一遍：
-// 这些位置摊成十进制最长、邻居间隔又与别处不同，最短往返的边角几乎全挤在这里。
+// TestFixedOnEveryPowerOfTwo hits every power of 2 along with two slots above and below it:
+// these positions expand to the longest in decimal, and the neighbor gaps differ from elsewhere;
+// almost all the corners of the shortest round-trip are squeezed here.
 func TestFixedOnEveryPowerOfTwo(t *testing.T) {
 	n := 0
 	for e := -1074; e <= 1023; e++ {
@@ -51,15 +55,15 @@ func TestFixedOnEveryPowerOfTwo(t *testing.T) {
 			}
 			want, got := rtfloat.Shortest(x), mustFixed(t, x)
 			if got != want {
-				t.Fatalf("%v（%x）：定长版 %q，参考版 %q", x, math.Float64bits(x), got, want)
+				t.Fatalf("%v (%x): the fixed-length version %q, the reference version %q", x, math.Float64bits(x), got, want)
 			}
 			if back := mustParse(t, got); back != x {
-				t.Fatalf("%v（%x）印成 %q，抄回来是 %v", x, math.Float64bits(x), got, back)
+				t.Fatalf("%v (%x) printed as %q, copied back is %v", x, math.Float64bits(x), got, back)
 			}
 			n++
 		}
 	}
-	// 每个 binade 减一个位置的那一个：尾数全 1
+	// The one just below each binade boundary: mantissa all ones
 	for e := -1070; e <= 1022; e++ {
 		v := math.Nextafter(math.Ldexp(1, e), 0)
 		if v == 0 || math.IsNaN(v) {
@@ -74,8 +78,8 @@ func TestFixedOnEveryPowerOfTwo(t *testing.T) {
 	}
 }
 
-// TestFixedOnSubnormals 单独走一遍次正规区：那一片没有隐式那一位，
-// 邻居间隔与正规区不同，最容易把"平手取偶"那条规则算歪。
+// TestFixedOnSubnormals walks the subnormal region on its own: there is no implicit leading bit
+// there, and neighbor spacing differs from the normal region, making it easy to get ties-to-even wrong.
 func TestFixedOnSubnormals(t *testing.T) {
 	for i := uint64(1); i < 1<<12; i++ {
 		v := math.Float64frombits(i)
@@ -91,8 +95,8 @@ func TestFixedOnSubnormals(t *testing.T) {
 	}
 }
 
-// tryFixed 把定长版的 panic 接住并报出是哪个值——宽度算小了这种事必须点名，
-// 不然测试只说"炸了"，人还得自己猜是哪一步撑爆。
+// tryFixed catches the fixed-width version's panic and names the value - a width that is too
+// small must be called out, otherwise the test only says "crashed" and one must guess which step overflowed.
 func tryFixed(v float64) (out string, err error) {
 	defer func() {
 		if r := recover(); r != nil {

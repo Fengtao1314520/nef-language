@@ -37,7 +37,7 @@ console.print(twice(3))       // 6
 
 ```nf-bad
 let xs:list<list<int>> = [[1, 2]]
-xs[0][0] = 7       // 报：中间那个位置读了不拿走，改不到它的下一层：要改就先把它从容器里摘出来
+xs[0][0] = 7       // 报：cannot mutate nested reference through borrowed container element; extract it first
 ```
 
 分成三步就可以了：把内层那一条摘出来，改完再放回去。摘出来的那一条从此由新绑定的名称持有：
@@ -60,7 +60,7 @@ console.print(xs[0][0], length(xs))   // 7 1
 let x:int = 1
 
 if (x > 0) {
-    let x:int = 2      // 报：x 与外层的名字重名：不做内层顶掉外层
+    let x:int = 2      // 报：'x' shadows an outer declaration
 }
 ```
 

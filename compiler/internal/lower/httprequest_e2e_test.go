@@ -16,17 +16,19 @@ import (
 	"testing"
 )
 
-// httprequest_e2e_test.go 覆盖底层一条 `http.request` 与它那两个封装。
+// httprequest_e2e_test.go covers the low-level `http.request` and its two wrappers.
 //
-// 对端仍是本测试进程里用 Go 起的服务器（`httptest`），请求不出本机。TLS 这一回进来了：
-// 最后一条要验证"忽略证书错误"那个开关，自签证书由 `httptest.NewTLSServer` 当场生成。
+// The peer is still a server started with Go in this test process (`httptest`); requests do not
+// leave the machine. TLS is in this time: the last one verifies the "ignore certificate error"
+// switch, with the self-signed certificate generated on the spot by `httptest.NewTLSServer`.
 
-// TestHttpRequestHeadersAndVerb 验证自定义头与方法是真发出去的：服务器那一侧记下方法与两个头，
-// 方法写小写也按大写发出。五个位置的写法（后两个省掉）与七个位置的写法走同一条路。
+// TestHttpRequestHeadersAndVerb: verifies that custom headers and method are actually sent: the
+// server side records the method and two headers; a lowercase method is sent uppercase. The
+// five-position form (last two omitted) and the seven-position form take the same path.
 func TestHttpRequestHeadersAndVerb(t *testing.T) {
 	var gotMethod, gotTrace, gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/thing" { // 只记第一趟：第二趟是另一个方法，别把它盖上去
+		if r.URL.Path == "/thing" { // only record the first trip: the second is a different method, don't overwrite it
 			gotMethod = r.Method
 			gotTrace = r.Header.Get("X-Nef-Trace")
 			gotAuth = r.Header.Get("Authorization")
@@ -43,15 +45,16 @@ console.print(s.status, length(hs))
 `)
 	want := "200 ok\n200 2\n"
 	if got != want || code != 0 {
-		t.Fatalf("这一趟不对：\n got %q 码 %d\nwant %q", got, code, want)
+		t.Fatalf("this trip is wrong:\n got %q code %d\nwant %q", got, code, want)
 	}
 	if gotMethod != "DELETE" || gotTrace != "42" || gotAuth != "Bearer abc123" {
-		t.Fatalf("服务器看到的不对：%s trace=%q auth=%q", gotMethod, gotTrace, gotAuth)
+		t.Fatalf("what the server sees is wrong: %s trace=%q auth=%q", gotMethod, gotTrace, gotAuth)
 	}
 }
 
-// TestHttpWrappersCarryHeaders 钉住封装那两条新加的末尾 headers：get 与 post 都能带认证头发出去，
-// 省掉那一个位置就是不带任何头（旧的两/三参写法照旧）。
+// TestHttpWrappersCarryHeaders: pins the two newly added trailing headers on the wrappers: get
+// and post can both send with auth headers; omitting that position means no headers at all (the
+// old two/three-argument forms work as before).
 func TestHttpWrappersCarryHeaders(t *testing.T) {
 	var gotAuth, gotTrace string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,17 +75,17 @@ let c:Response = http.post("`+urlOf(srv)+`/", "x".to_bytes(), hs, 5000)
 console.print(c.status)
 `)
 	if code != 0 {
-		t.Fatalf("这一趟没成：%q 码 %d", got, code)
+		t.Fatalf("this trip did not succeed: %q code %d", got, code)
 	}
 	if !strings.Contains(got, "200\n200 2\n200") {
-		t.Fatalf("输出不对：%q", got)
+		t.Fatalf("output is wrong: %q", got)
 	}
 	if gotAuth != "Bearer tok9" || gotTrace != "7" {
 		t.Fatalf("封装没把头发出去：auth=%q trace=%q", gotAuth, gotTrace)
 	}
 }
 
-// TestHttpRequestSevenVerbs 七个词都认，大小写不敏感。
+// TestHttpRequestSevenVerbs recognizes all seven verbs, case-insensitively.
 func TestHttpRequestSevenVerbs(t *testing.T) {
 	for _, verb := range []string{"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"} {
 		t.Run(verb, func(t *testing.T) {
@@ -110,33 +113,33 @@ console.print(r.status)
 	}
 }
 
-// TestHttpRequestUnknownVerb 钉住 10108：不认得的方法当场抛，消息里带着写进去的那个词。
+// TestHttpRequestUnknownVerb pins 10108: an unrecognized method raises on the spot with the written verb in the message.
 func TestHttpRequestUnknownVerb(t *testing.T) {
 	got, code := run(t, `
 let r:Response = http.request("GETT", "http://127.0.0.1:9/", null, [], 5000)
 console.print(r.status)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10108）：不认得 GETT 这个方法") {
+	if code != 1 || !strings.Contains(got, "error (10108): method GETT is not supported") {
 		t.Fatalf("方法不认得那一句不对：%q 码 %d", got, code)
 	}
 }
 
-// TestHttpRequestHeaderLineChecked 没有冒号、名字为空、含换行三种各报 10109，
-// 消息里说是第几行；合法那一种两侧空白去掉之后发出去。
+// TestHttpRequestHeaderLineChecked reports 10109 for each of three bad forms: no colon, an empty
+// surrounding whitespace trimmed.
 func TestHttpRequestHeaderLineChecked(t *testing.T) {
 	cases := []struct {
 		name, src, want string
 	}{
 		{"没有冒号", `["Accept: application/json", "没有冒号的一行"]`,
-			"出错了（10109）：第 2 行请求头要写成 名字: 值"},
+			"error (10109): line 2: expected header as name: value"},
 		{"名字为空", `[": 值"]`,
-			"出错了（10109）：第 1 行请求头要写成 名字: 值"},
+			"error (10109): line 1: expected header as name: value"},
 		{"名字全是空白", `["   : 值"]`,
-			"出错了（10109）：第 1 行请求头要写成 名字: 值"},
+			"error (10109): line 1: expected header as name: value"},
 		{"含换行", `["X: 1\nX-Extra: 2"]`,
-			"出错了（10109）：第 1 行请求头要写成 名字: 值"},
+			"error (10109): line 1: expected header as name: value"},
 		{"含回车", `["X: 1\u000DX-Extra: 2"]`,
-			"出错了（10109）：第 1 行请求头要写成 名字: 值"},
+			"error (10109): line 1: expected header as name: value"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -152,7 +155,7 @@ console.print(r.status)
 	}
 }
 
-// TestHttpRequestHeaderTrimmed 验证空白去掉之后服务器收到的是哪一种写法。
+// TestHttpRequestHeaderTrimmed checks which spelling the server receives after whitespace is trimmed.
 func TestHttpRequestHeaderTrimmed(t *testing.T) {
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +173,7 @@ console.print(r.status)
 	}
 }
 
-// TestHttpRequestNullHeaderElem 验证列表里那一条是空句柄时先挡下来，不把空指针交给系统。
+// TestHttpRequestNullHeaderElem checks that a null element in the list is rejected before a null pointer is handed to the system.
 func TestHttpRequestNullHeaderElem(t *testing.T) {
 	got, code := run(t, `
 let hs:list<string> = []
@@ -178,13 +181,13 @@ hs.add(null)
 let r:Response = http.request("GET", "http://127.0.0.1:9/", null, hs, 5000)
 console.print(r.status)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10092）：对着空句柄取成员或调用方法") {
+	if code != 1 || !strings.Contains(got, "error (10092): accessing a member or calling a method on an empty handle") {
 		t.Fatalf("空头那一条要先挡下来：%q 码 %d", got, code)
 	}
 }
 
-// TestHttpRequestMaxBody 超过上限抛 10106 并带上两个数，
-// 上限写 0 就是全部收下，写负数抛 10107。
+// TestHttpRequestMaxBody raises 10106 above the limit with both numbers; a limit of 0 accepts
+// everything, and a negative limit raises 10107.
 func TestHttpRequestMaxBody(t *testing.T) {
 	const n = 20000
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +204,7 @@ func TestHttpRequestMaxBody(t *testing.T) {
 let r:Response = http.request("GET", "`+u+`/", null, [], 10000, false, 1000)
 console.print(r.status)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10106）：应答超过给出的上限（上限 1000，已收 ") {
+	if code != 1 || !strings.Contains(got, "error (10106): response exceeds the size limit (limit 1000, received ") {
 		t.Fatalf("超上限那一句不对：%q 码 %d", got, code)
 	}
 
@@ -225,11 +228,11 @@ console.print(length(r.body))
 let r:Response = http.request("GET", "`+u+`/", null, [], 10000, false, -1)
 console.print(r.status)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10107）：给出的应答上限不能是负数") {
+	if code != 1 || !strings.Contains(got, "error (10107): the response size limit cannot be negative") {
 		t.Fatalf("负上限那一句不对：%q 码 %d", got, code)
 	}
 
-	// 正好等于上限不算超
+	// Exactly at the limit is not over
 	got, code = run(t, `
 let r:Response = http.request("GET", "`+u+`/", null, [], 10000, false, `+strconv.Itoa(n)+`)
 console.print(length(r.body))
@@ -239,8 +242,8 @@ console.print(length(r.body))
 	}
 }
 
-// TestHttpRequestGzip 开了系统自动解压之后，压缩应答返回的是解开的内容。
-// 服务器无条件压缩，所以这一条不依赖调用方写没写 Accept-Encoding。
+// TestHttpRequestGzip checks that with automatic decompression a compressed response yields the uncompressed content.
+// The server always compresses, so this does not depend on the caller setting Accept-Encoding.
 func TestHttpRequestGzip(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "gzip")
@@ -259,8 +262,8 @@ console.print(r.status, text.from_bytes(r.body))
 	}
 }
 
-// TestHttpRequestDeflateZlib 服务器给 zlib 包裹的 deflate（网上多数服务器的那一种）。
-// winhttp 只认 raw deflate，这一种由 @http_inflate 自己解。
+// TestHttpRequestDeflateZlib: the server sends zlib-wrapped deflate, as most servers do.
+// winhttp only accepts raw deflate, so this form is unwrapped by @http_inflate itself.
 func TestHttpRequestDeflateZlib(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "deflate")
@@ -280,7 +283,7 @@ console.print(r.status, text.from_bytes(r.body))
 	}
 }
 
-// TestHttpRequestDeflateRaw 不带包裹的 raw deflate 也认。
+// TestHttpRequestDeflateRaw checks that unwrapped raw deflate is accepted too.
 func TestHttpRequestDeflateRaw(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "deflate")
@@ -300,7 +303,7 @@ console.print(r.status, text.from_bytes(r.body))
 	}
 }
 
-// TestHttpRequestDeflateBig 大正文（动态表加匹配回拷）经 http.get 解开后逐字对得上。
+// for byte after http.get decompresses it.
 func TestHttpRequestDeflateBig(t *testing.T) {
 	var sb strings.Builder
 	for i := 0; i < 500; i++ {
@@ -325,9 +328,9 @@ console.print(r.status, length(r.body))
 	}
 }
 
-// TestHttpRequestDeflateOverLimit 压缩时没超上限、解开后超了，也按超上限抛 10106。
+// after decompression also raises 10106.
 func TestHttpRequestDeflateOverLimit(t *testing.T) {
-	body := strings.Repeat("甲", 5000) // 解开后 15000 字节
+	body := strings.Repeat("甲", 5000) // 15,000 bytes after decompression
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "deflate")
 		var buf bytes.Buffer
@@ -341,12 +344,12 @@ func TestHttpRequestDeflateOverLimit(t *testing.T) {
 let r:Response = http.request("GET", "`+urlOf(srv)+`/", null, [], 5000, false, 100)
 console.print(r.status)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10106）：应答超过给出的上限") {
+	if code != 1 || !strings.Contains(got, "error (10106): response exceeds the size limit") {
 		t.Fatalf("解开后超上限该抛 10106：%q 码 %d", got, code)
 	}
 }
 
-// TestHttpRequestDeflateCorrupt Content-Encoding 说是 deflate，正文却是乱字节，抛 10113。
+// TestHttpRequestDeflateCorrupt: Content-Encoding says deflate but the body is garbage, so 10113 is raised.
 func TestHttpRequestDeflateCorrupt(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "deflate")
@@ -357,13 +360,13 @@ func TestHttpRequestDeflateCorrupt(t *testing.T) {
 let r:Response = http.get("`+urlOf(srv)+`/", [], 5000)
 console.print(r.status)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10113）：应答的压缩正文解不开") {
+	if code != 1 || !strings.Contains(got, "error (10113): cannot decompress the response body") {
 		t.Fatalf("解不开该抛 10113：%q 码 %d", got, code)
 	}
 }
 
-// TestHttpRequestRedirectCredentials 给了凭据头就不自动跟随，30x 原样返回；
-// 没给那三个头的请求照旧跟随到底。
+// TestHttpRequestRedirectCredentials checks that supplying a credentials header disables automatic
+// following and returns the 30x unchanged; requests without those three headers still follow to the end.
 func TestHttpRequestRedirectCredentials(t *testing.T) {
 	var hits int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -400,7 +403,7 @@ console.print(r.status, text.from_bytes(r.body))
 	}
 }
 
-// TestHttpRequestIgnoreCert 自签证书默认拒（10101），第六个位置写 true 就放行。
+// in the sixth slot allows it.
 func TestHttpRequestIgnoreCert(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("加密的"))
@@ -419,13 +422,13 @@ console.print(r.status, text.from_bytes(r.body))
 let r:Response = http.request("GET", "`+srv.URL+`/", null, [], 8000)
 console.print(r.status)
 `)
-	if code != 1 || !strings.Contains(got, "出错了（10101）：连不上这个地址") {
+	if code != 1 || !strings.Contains(got, "error (10101): cannot connect to this address") {
 		t.Fatalf("默认该拒证书：%q 码 %d", got, code)
 	}
 }
 
-// TestHttpRequestPostBody 验证底层那一条发正文与封装 `http.post` 是同一段码：
-// 服务器把收到的字节原样答回来，两头对得上。
+// TestHttpRequestPostBody checks that the low-level body path and the `http.post` wrapper are the
+// same code: the server echoes the bytes it received and both ends agree.
 func TestHttpRequestPostBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -449,9 +452,9 @@ console.print(s.status, text.from_bytes(s.body))
 	}
 }
 
-// TestHttpRequestUrlPortWithoutPath 钉住一处查出来的缺陷：网址写了端口但没写路径时，
-// 拆网址那一段走的是 atColon → digStop → cut，路径起点那个位置从来没被赋值，读的是栈上残留。
-// 残留恰好是 0 时补一个 '/'，非 0 时就拿着一个野指针去扫宽字符。循环里连着发两次最容易撞上。
+// TestHttpRequestUrlPortWithoutPath pins a found defect: when a URL has a port but no path, the
+// splitting code takes atColon → digStop → cut and never assigns the path-start slot, so it reads
+// characters. Two consecutive requests in a loop hit it most easily.
 func TestHttpRequestUrlPortWithoutPath(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("路径是 " + r.URL.Path))
@@ -472,12 +475,12 @@ console.print(total)
 	}
 }
 
-// TestHttpArgTempsReclaimedAtSentenceEnd 钉住"交进组函数的中间值"的归属：正文、头列表、网址
-// 这三个位置运行期只读一次，读完了 caller 这一侧就是唯一的持有者，到这一句尽头就该析构。
-//
-// 这一处从前是漏的：`http.post(url, "甲".to_bytes(), ms)` 每轮留下一个 24 字节的块（HEAD 实测
-// 同一形状每轮 24.0 字节）。规则复用 `dict.add` 的键与 `d.get` 的默认值那一条
-// （`argOwnedByCaller` 判持有者、`releaseIfAny` 发析构），不是为 HTTP 另立一条。
+// TestHttpArgTempsReclaimedAtSentenceEnd pins ownership of "intermediate values handed into a group
+// function": body, header list, and URL are read once at run time, after which the caller is the sole
+// holder and they should be destroyed at end of statement.
+// This spot used to leak: `http.post(url, "a".to_bytes(), ms)` left a 24-byte block per round
+// (HEAD measured 24.0 bytes per round for the same shape). The rule reuses the one for `dict.add`
+// destruction), rather than adding a separate HTTP rule.
 func TestHttpArgTempsReclaimedAtSentenceEnd(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -513,14 +516,14 @@ for (i:int from 0 until @N@) {
 	}
 }
 
-// TestHttpRequestSlope 验证归属：每一圈带着头发一次请求，句尽头该拆的那些一并拆掉。
-//
-// 正文写成一个名字交进去，不写成 `"甲".to_bytes()` 这种式子中间值：后者每轮漏 24 字节，
-// 是 `http.post` 在本条之前就有的那一处（HEAD 实测同一形状每轮 24.0 字节），
-// 归中间值那一本账，不在这一条测试里改；这一条只管头那一族临时块与 `Response` 的两个字段。
+// TestHttpRequestSlope checks ownership: each round sends one request with headers and destroys the
+// temporary blocks that should be dismantled at end of statement.
+// The body uses a name rather than an expression like `"a".to_bytes()`: the latter leaks 24 bytes
+// per round in `http.post` even before this case (HEAD measured 24.0 bytes per round for the same
+// shape) and belongs to the intermediate-value ledger, not this test - here only header temporaries and the two `Response` fields matter.
 func TestHttpRequestSlope(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body) // 正文要读干净：不读的话服务器会提前关掉这一条连接
+		_, _ = io.Copy(io.Discard, r.Body) // read the body fully: otherwise the server closes this connection early
 		_, _ = w.Write([]byte("0123456789"))
 	}))
 	defer srv.Close()
@@ -542,17 +545,17 @@ console.print(total)
 	}
 }
 
-// TestHttpPaddedStructBodyAcrossProfiles 把报告 #9 的走法搬进本机：两个 profile 顺序跑，
-// 每个先登录一次、再发一批带 n 的 GET 与心跳 POST，正文由 `json.from_value` 从 struct 造，
-// 回来的 JSON 解析、读字段、`take` 取值。两种 struct 都带窄字段（`{boolean, int, boolean,
-// string}` 与九字段的心跳 DTO），字段宽度之和比按对齐排出来的布局小——块按和造就冲出块尾，
-// 压进下一块的头（见 `internal/check/layout.go` 里 `BlockSize` 的注释），症状是进程在
-// 某个调用边界上以 `0xC0000005`／`0xC0000409` 直接退出，一句报错也没有。
-//
-// 这一段为什么值得单独一条：`TestStructNarrowPadKeepsItsBlock` 只钉了打印、拷贝与
-// `json.from_value`，没把 struct 送到网络那一侧；而报告里崩的是"HTTP ＋ JSON ＋ 收尾"
-// 叠在一起的那一条路，块在堆上的邻居换成了响应正文与树节点，冲出块尾压坏的东西不同，
-// 露出来的时机也不同（要过好几轮才炸）。
+// TestHttpPaddedStructBodyAcrossProfiles brings a reported failure onto this machine: two profiles
+// run in sequence, each logging in once and then sending a batch of GETs with n and heartbeat POSTs,
+// with bodies built from structs by `json.from_value`; the returned JSON is parsed, fields are read,
+// and values are taken. Both structs have narrow fields (`{boolean, int, boolean, string}` and a
+// nine-field heartbeat DTO) whose width sum is smaller than the aligned layout, so a block built at
+// the sum runs past its end into the next block's header (see the `BlockSize` comment in
+// `internal/check/layout.go`), and the process exits at some call boundary with `0xC0000005` or `0xC0000409` and no message.
+// This deserves its own case: `TestStructNarrowPadKeepsItsBlock` only pins printing, copying, and
+// `json.from_value`, never sending a struct over the network; the reported crash was on the combined
+// HTTP + JSON + cleanup path, where the heap neighbor is a response body or tree node, so the damage
+// and the moment it shows up differ (it takes several rounds to fail).
 func TestHttpPaddedStructBodyAcrossProfiles(t *testing.T) {
 	var beats int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

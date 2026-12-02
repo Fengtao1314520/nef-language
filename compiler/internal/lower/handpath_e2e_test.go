@@ -1,17 +1,22 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// handpath_e2e_test.go 钉住"一条 try 体有好几条出口"这件事：每条出口各欠一条 PopHandler，
-// 一条路上摘过不等于另一条路上也摘过。
+// handpath_e2e_test.go pins the fact that "a try body has several exits": each exit owes one
+// PopHandler; having popped on one path does not mean it was popped on another.
 //
-// 缺陷的样子（issue #10）：`try` 体里第一处 `return` 摘了处理器，账上却记成"这一层已经摘了"，
-// 于是同一层 try 的其余出口——第二处 `return`、体正常走完——都不再发 `PopHandler`。链上因此
-// 留下一条指向刚返回那一帧的记录，帧尾那一次摘链又把这条残留当成自己的清理记录摘掉并归还，
-// 这一帧真正的清理记录反而留在链上。下一个来摘链的人读 `[作废帧+24]` 取"上一条"，那就是野指针：
-// Windows 上表现为 `0xC0000005`，没有任何 Nef 层报错，程序跑到一半就没了。
+// The defect's shape (issue #10): the first `return` in a `try` body popped the handler, but the
+// ledger recorded "this level has already popped", so the remaining exits of the same try - the
+// second `return`, normal completion - no longer emit `PopHandler`. The chain therefore keeps a
+// record pointing at the frame that just returned; the frame-tail chain pop treats that residue
+// as its own cleanup record and pops and returns it, while this frame's real cleanup record stays
+// on the chain. The next person to pop the chain reads `[voided frame+24]` for "previous", which
+// is a wild pointer: on Windows it manifests as `0xC0000005`, with no Nef-level error, and the
+// program dies halfway.
 //
-// 为什么用数指令来钉：链是在运行期连起来的，那个位置什么时候被读到，取决于那一刻栈上
-// 留着什么。同一个形状跑一遍往往看不出来（清理段会把用过的槽位抹成 0，第二次走到是空操作），
-// 所以行为测试只能钉"形状走通"，真正确定的观测点在发出来的指令上。
+// Why pin with instruction counting: the chain is linked at runtime, and when that position is
+// read depends on what is on the stack at that moment. Running the same shape once often does not
+// show it (the cleanup segment zeroes used slots, so the second pass is a no-op), so behavioral
+// tests can only pin "the shape works"; the truly definitive observation point is on the emitted
+// instructions.
 
 package lower_test
 
@@ -20,13 +25,14 @@ import (
 	"testing"
 )
 
-// countInFunc 数一个函数体里某条指令发了几次（`what` 取 "pop handler" 这类写法；
-// `push handler → L0` 这种带落点的按前缀算）。
+// countInFunc counts how many times a certain instruction was emitted in a function body
+// (`what` takes forms like "pop handler"; `push handler → L0` with a landing point is counted by
+// prefix).
 func countInFunc(t *testing.T, dump, fn, what string) int {
 	t.Helper()
 	body, ok := funcBody(dump, fn)
 	if !ok {
-		t.Fatalf("转储里找不到函数 %s", fn)
+		t.Fatalf("function %s not found in dump", fn)
 	}
 	n := 0
 	for _, line := range strings.Split(body, "\n") {
@@ -37,7 +43,7 @@ func countInFunc(t *testing.T, dump, fn, what string) int {
 	return n
 }
 
-// funcBody 切出 `func 名字 (slots=…)` 到下一个 `func ` 之间的那一段。
+// funcBody cuts out the segment from `func name (slots=…)` to the next `func `.
 func funcBody(dump, fn string) (string, bool) {
 	lines := strings.Split(dump, "\n")
 	head := "func " + fn + " ("
@@ -61,20 +67,23 @@ func funcBody(dump, fn string) (string, bool) {
 	return strings.Join(lines[start:end], "\n"), true
 }
 
-// TestTryBodyOwesOnePopPerExit 数 try 体三条出口各欠的那一条 pop。
+// TestTryBodyOwesOnePopPerExit: counts the one pop owed by each of the try body's three exits.
 //
-// 这一个方法有四处 `ret`：体里两处 `return`、接住块里一处 `return`、以及 try 走完之后那一处。
-// 四处各欠一条帧尾的 pop（这一帧挂了一条帧内清理记录）。此外 try 体的三条出口——
-// 两处 `return` 和"体正常走完"——各再欠一条：
+// This method has four `ret` sites: two `return`s in the body, one in the catch block, and one
+// after the try completes. Each owes one frame-tail pop (this frame hangs one frame-scope cleanup
+// record). In addition, the try body's three exits - two `return`s and "normal completion" - each
+// owe one more:
 //
-//	4（帧尾） + 3（体那三条出口） = 7
+//	4 (frame tail) + 3 (body's three exits) = 7
 //
-// 接住块那一处 `return` 不再欠：抛出走到接住块时，运行期走路那一步已经把这一层摘了。
+// The catch block's `return` owes none: when a throw walks to the catch block, the runtime walk
+// step has already popped this level.
 //
-// 修之前这里只有 5 条：第二处 `return` 与"走完"这两条路一条 pop 都没有，链上留一条指向
-// 已作废帧的记录（也就是 issue #10 崩溃的来路）。
+// Before the fix there were only 5 here: the second `return` and "completion" paths had no pop
+// at all, leaving a record on the chain pointing at a voided frame (the source of the issue #10
+// crash).
 //
-// en: One pop is owed per exit of a try body. This method has four `ret` sites: two `return`s in
+// One pop is owed per exit of a try body. This method has four `ret` sites: two `return`s in
 // the body, one in the catch block, and one after the try; each owes the frame-tail pop (this
 // frame hangs one frame-scope cleanup record). The body's three exits - two `return`s and
 // falling off the end - owe one more each: 4 + 3 = 7. The catch block's `return` owes none,
@@ -108,13 +117,10 @@ class R {
 	}
 }
 
-// TestTryBodyPopsSurviveLaterBranches 钉"分支编完要把账恢复回去"这一条：
-// 第一条分支里的 `return` 摘过一层，不影响同层 try 的其余出口，也不影响后面分支里那处 `return`。
-//
-// 三段各一处 `return`，加上接住块那一处、try 之后那一处、以及帧尾那一处：六条帧尾 pop，
-// 加 try 体那四条出口（三处 `return` 与走完）各一条 = 10。
-//
-// en: Pins the restore-after-each-branch rule: a `return` in the first branch does not cancel the
+// Pins the restore-after-each-branch rule: a `return` in the first branch does not cancel the
+// other exits of the same try, nor the later branch's `return`. Three returns plus the frame's
+// tail ret give six frame pops, and the try body's four exits give four more: 10.
+// Pins the restore-after-each-branch rule: a `return` in the first branch does not cancel the
 // other exits of the same try, nor the later branch's `return`. Three returns plus the frame's
 // tail ret give six frame pops, and the try body's four exits give four more: 10.
 func TestTryBodyPopsSurviveLaterBranches(t *testing.T) {
@@ -146,13 +152,11 @@ class R {
 	}
 }
 
-// TestTryReturnsInLoopKeepRunning 是形状那一侧的行为钉子：class 里的方法、try 体里几处 `return`、
-// 在循环里反复调用，之后的一次抛出还能被正常接住。
-//
-// 这条在修之前也是绿的——坏链什么时候被读到取决于栈上留着什么，所以它守不住这个缺陷；
-// 守住的是上面那两条数指令的。留着它是因为它跑的是用户真正写的形状。
-//
-// en: The behaviour-side pin: a method on a class, several `return`s inside a try body, called in a
+// The behaviour-side pin: a method on a class, several `return`s inside a try body, called in a
+// loop, with a later throw still caught properly. This one passes before the fix too - when the
+// broken chain gets read depends on what the stack holds - so the instruction-count tests above
+// are the real guard. It stays because it runs the shape people actually write.
+// The behaviour-side pin: a method on a class, several `return`s inside a try body, called in a
 // loop, with a later throw still caught properly. This one passes before the fix too - when the
 // broken chain gets read depends on what the stack holds - so the instruction-count tests above
 // are the real guard. It stays because it runs the shape people actually write.

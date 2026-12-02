@@ -14,20 +14,13 @@ import (
 	"neflang.org/nf/internal/x64"
 )
 
-// inflate_test.go 直接驱动 @http_inflate：手工构造一段调用它的代码，封成 PE 实际运行，
-// 把解出的字节与 Go 标准库的解压结果逐字节比对。覆盖原样存放块、固定表、动态表、
-// zlib 包裹与 raw deflate、匹配回拷、多块、各压缩档位。
-//
-// en: inflate_test.go drives @http_inflate directly: it hand-builds a snippet that calls the
+// inflate_test.go drives @http_inflate directly: it hand-builds a snippet that calls the
 // routine, packs it into a PE and actually runs it, then compares the unpacked bytes against
 // Go's standard-library decompression byte for byte. It covers stored blocks, fixed tables,
 // dynamic tables, the zlib wrapper and raw deflate, match copy-back, multiple blocks and the
 // various compression levels.
 
-// inflateProbe 喂一段压缩数据，期望解出 want。驱动把结果块逐字节打印成整数，
-// 这里解析回来与 want 比对；返回 0（解不开）或内容不符都判失败。
-//
-// en: inflateProbe feeds one compressed payload, expecting want to come out. The driver prints
+// inflateProbe feeds one compressed payload, expecting want to come out. The driver prints
 // the result block byte by byte as integers; this parses them back and compares against want.
 // Returning 0 (cannot unpack) or any content mismatch is a failure.
 func inflateProbe(t *testing.T, name string, compressed, want []byte) {
@@ -186,7 +179,7 @@ func TestInflateLevels(t *testing.T) {
 }
 
 func TestInflateMultiBlock(t *testing.T) {
-	// 足够大且多样，逼出多个 deflate 块。
+	// Large and varied enough to force multiple deflate blocks.
 	var sb strings.Builder
 	for i := 0; i < 5000; i++ {
 		fmt.Fprintf(&sb, "row %d: %x %x\n", i, i*2654435761, i*40503)

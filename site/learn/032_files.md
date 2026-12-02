@@ -91,7 +91,7 @@ export method helper(i:int):int { return i }
 
 ```nf-bad
 // main.nf
-import { hidden } from "./util.nf"      // 报：./util.nf 里没有导出 hidden
+import { hidden } from "./util.nf"      // 报：'./util.nf' does not export 'hidden'
 
 console.print(hidden(1))
 ```
@@ -145,14 +145,14 @@ dep 的顶层先跑
 
 ```nf-bad
 // one.nf
-import { two } from "./two.nf"    // 报：one.nf 与 ./two.nf 互相引用
+import { two } from "./two.nf"    // 报：circular import between 'one.nf' and './two.nf'
 
 export method one():int { return two() }
 ```
 
 ```nf-bad
 // two.nf
-import { one } from "./one.nf"    // 报：two.nf 与 ./one.nf 互相引用
+import { one } from "./one.nf"    // 报：circular import between 'two.nf' and './one.nf'
 
 export method two():int { return one() }
 ```

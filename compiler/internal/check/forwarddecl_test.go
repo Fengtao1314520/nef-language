@@ -11,14 +11,14 @@ import "testing"
 
 func TestForwardTopLevelLetRefused(t *testing.T) {
 	expectErr(t, "console.print(ahead)\nlet ahead:string = \"declared later\"\n",
-		"ahead has its initialiser on line 2 of this file, but this line reads it first: move this line after that one")
+		"ahead is initialized on line 2 of this file, but this statement reads it first: move this statement after that one")
 	// Other statements in between are also rejected; the criterion is that the initialiser line
 	// comes later
 	expectErr(t, "let n:int = 1\nconsole.print(n, later)\nlet later:list<int> = [1, 2]\n",
-		"later has its initialiser on line 3 of this file, but this line reads it first: move this line after that one")
+		"later is initialized on line 3 of this file, but this statement reads it first: move this statement after that one")
 	// Value types are the same: what is read is the zero value, not "uninitialised" and fine
 	expectErr(t, "console.print(count)\nlet count:int = 7\n",
-		"count has its initialiser on line 2 of this file, but this line reads it first: move this line after that one")
+		"count is initialized on line 2 of this file, but this statement reads it first: move this statement after that one")
 }
 
 func TestTopLevelOrderOKStillPasses(t *testing.T) {

@@ -1,5 +1,5 @@
-// 二十万层的递归：每帧三个槽，一路叫到 n=0 才回头，要的栈远超语言答应的 8 MiB。
-// 两条路（`nf 文件.nf` 与产物）都该撞同一句"调用套得太深，栈用完了"，退出码 1。
+// 200,000 levels of recursion, three slots per frame, called down to n=0 and back; the stack needed is far beyond the promised 8 MiB.
+// Both paths (direct `nf file.nf` and a built executable) must yield the same "call nesting too deep, stack exhausted" message with exit code 1.
 method walk(n:int, seen:int, depth:int):int {
     if (n == 0) {
         return seen + depth;

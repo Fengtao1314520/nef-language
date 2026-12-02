@@ -102,7 +102,7 @@ func TestSampleLineCount(t *testing.T) {
 	for _, l := range strings.Split(strings.TrimSuffix(r.Stdout, "\n"), "\n") {
 		lines[l] = true
 	}
-	want := []string{"长 1 的行有 2 行", "长 2 的行有 1 行", "长 0 的行有 2 行"}
+	want := []string{"length  1 :  2  lines", "length  2 :  1  lines", "length  0 :  2  lines"}
 	for _, w := range want {
 		if !lines[w] {
 			t.Fatalf("linecount.nf跑出来是 %q 码 %d，缺了 %q", r.Stdout, r.Code, w)
@@ -112,21 +112,21 @@ func TestSampleLineCount(t *testing.T) {
 		t.Fatalf("linecount.nf退出码 %d，要 0（输出 %q）", r.Code, r.Stdout)
 	}
 
-	// 一个参数都不给：走 exit (100, …) 那条路径
+	// No argument at all: take the `exit (100, ...)` path
 	none := exetest.Run(t, exe, "linecount.exe")
-	if !strings.Contains(none.Stdout, "要给我一个文件路径") || none.Code != 100 {
+	if !strings.Contains(none.Stdout, "expected a file path") || none.Code != 100 {
 		t.Fatalf("不给参数时得到 %q 码 %d，要含那句提醒、码 100", none.Stdout, none.Code)
 	}
 
-	// 路径给了但读不到：接住之后仍然要报失败，不能印一句就退出 0
+	// Path given but unreadable: after catching it must still fail, not print a line and exit 0
 	bad := exetest.Run(t, exe, "linecount.exe", filepath.ToSlash(filepath.Join(dir, "没有这个文件.txt")))
-	if !strings.Contains(bad.Stdout, "读不了: 10041") || bad.Code != 1 {
-		t.Fatalf("读不到那个文件时得到 %q 码 %d，要含「读不了: 10041」、码 1", bad.Stdout, bad.Code)
+	if !strings.Contains(bad.Stdout, "cannot read:  10041") || bad.Code != 1 {
+		t.Fatalf("读不到那个文件时得到 %q 码 %d，要含「cannot read:  10041」、码 1", bad.Stdout, bad.Code)
 	}
 }
 
-// TestArgsFromCommandLine 实际携带参数运行产物：脚本名本身不计入；中文参数、含空格的一项、
-// 含反斜杠的一项都要原样返回（按 Windows 的参数解析规则）。
+// TestArgsFromCommandLine runs the executable with real arguments: the script name itself does not
+// count; a non-ASCII argument, an argument with a space, and one with a backslash must round-trip unchanged under Windows argument parsing.
 func TestArgsFromCommandLine(t *testing.T) {
 	exe := build(t, `
 console.print(length(args))
@@ -145,8 +145,8 @@ for (i:int from 0 until length(args)) {
 	}
 }
 
-// TestConsoleReadEmpty 没有输入时：第一次读取就应得到 null（不是空文本），不抛出也不阻塞。
-// 空行那一路由 TestConsoleReadLines 钉住。
+// TestConsoleReadEmpty with no input: the first read must return null (not empty text), with no raise and no block.
+// The blank-line path is pinned by TestConsoleReadLines.
 func TestConsoleReadEmpty(t *testing.T) {
 	got, code := runStdin(t, "console.print(console.read() == null)\n", "")
 	if got != "true\n" || code != 0 {

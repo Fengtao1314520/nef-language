@@ -1,7 +1,7 @@
-// check-highlight.mjs 用真实的 TextMate 引擎（VS Code 使用的那一个）把这份语法跑一遍，
-// 核对高亮确实能区分：正则写错、分支顺序错、块注释吞掉其后全部内容，都会在这里当场报失败。
-//
-// 跑法：node tools/check-highlight.mjs（或 npm run check:scope）
+// check-highlight.mjs runs this grammar through the real TextMate engine (the one VS Code uses)
+// and verifies that highlighting really distinguishes forms: a wrong regex, wrong branch order, or a
+// block comment swallowing everything after it all fail here on the spot.
+// Run: node tools/check-highlight.mjs (or npm run check:scope)
 import { createRequire } from 'node:module'
 import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -29,7 +29,7 @@ const registry = new Registry({
 })
 const grammar = await registry.loadGrammar(source.scopeName)
 
-// 一份源码逐行切成记号，块注释与文本跨行的状态往下带。
+// One source file is split line by line into tokens, carrying block-comment and cross-line text state forward.
 function tokenize(text) {
   let ruleStack = null
   const lines = []
@@ -55,10 +55,10 @@ function expectScope(text, scope) {
   }
 }
 
-// expectEveryScope 要求这一个文字出现的每一处都在同一档：定义那一个名字与调用它的那一处
-// 分开着色，屏幕上就是两个不相干的东西。切出来的那一段带着前面的空白，比的时候先去掉——
-// 空白不是文字的一部分，留着就会把"名字前面有一个空格"这一处漏掉。
-//
+// expectEveryScope requires every occurrence of a text to get the same scope: a definition and a call
+// are colored separately and look unrelated on screen. The extracted segment carries leading
+// whitespace, which is trimmed before comparison - whitespace is not part of the text, and keeping it
+// would miss "a space before the name".
 // en: expectEveryScope wants every occurrence of this text in one scope: a definition and its call
 // sites coloured apart read as two unrelated things on screen. A slice carries the whitespace in
 // front of it, so compare without it - the space is not part of the name, and leaving it in lets an
@@ -127,31 +127,31 @@ expectScope('if', 'keyword.control.nf')
 expectScope('while', 'keyword.control.nf')
 expectScope('return', 'keyword.control.nf')
 expectScope('true', 'constant.language.nf')
-// 自己写的类型名与内建类型分两档：内建是 storage.type.primitive，自定义是 entity.name.type
+// User-defined type names and built-in types get different scopes: built-in is storage.type.primitive.nf, user-defined is entity.name.type.
 expectScope('int', 'storage.type.primitive.nf')
 expectScope('string', 'storage.type.primitive.nf')
 expectScope('list', 'storage.type.primitive.nf')
 expectScope('dict', 'storage.type.primitive.nf')
 expectScope('Json', 'storage.type.primitive.nf')
-// `bytes` 同时是类型名与组名，语法文件里类型名的规则先出现，所以它着色成内建类型那一档。
-// 写 `bytes.new(4)` 时两个名字落在同一档，这是这个名字的形状，不是漏了一条组名。
+// `bytes` is both a type name and a group name; the type-name rule appears first in the grammar, so
+// it is scoped as a built-in type. In `bytes.new(4)` both names get that scope - a property of this name, not a missing group-name rule.
 expectScope('bytes', 'storage.type.primitive.nf')
-// 三类名字同一档：两类句柄与内建 `struct`。`Socket`／`Listener` 不是容器里的一种值，
-// 但它们是类型标注上的名字，着色与 `Json`、`bytes` 同一档。
+// Three kinds of names share a scope: both handle kinds and built-in `struct`. `Socket` and `Listener`
+// are not values in a container, but they are names in type annotations and are scoped like `Json` and `bytes`.
 expectScope('Socket', 'storage.type.primitive.nf')
 expectScope('Listener', 'storage.type.primitive.nf')
 expectScope('Response', 'storage.type.primitive.nf')
-// 自定义类型：声明那一个名字、标注那一个、`new` 后面那一个，三处都是 entity.name.type
+// User-defined types: the declared name, the annotated name, and the one after `new` all get entity.name.type
 expectScope('Bag', 'entity.name.type.nf')
-// 声明的名字与方法名分档：`half` 的定义与调用都是 entity.name.function
+// Declared names and method names are scoped separately: both definition and call of `half` get entity.name.function
 expectScope('half', 'entity.name.function.nf')
 expectScope('xs', 'variable.other.readwrite.nf')
 expectScope('one', 'variable.other.readwrite.nf')
-// 参数表与字段表里的名字是 variable.parameter，点号后面取的是 variable.other.property
+// Names in parameter and field lists are variable.parameter; after a dot they are variable.other.property
 expectScope('n', 'variable.parameter.nf')
 expectScope('v', 'variable.parameter.nf')
 expectScope('v', 'variable.other.property.nf')
-// 点号后面的调用（组函数与自己写的方法）都进 entity.name.function
+// Calls after a dot (group functions and user-defined methods) all get entity.name.function
 expectScope('print', 'entity.name.function.nf')
 expectScope('parse', 'entity.name.function.nf')
 expectScope('connect', 'entity.name.function.nf')
@@ -166,8 +166,8 @@ expectScope('||', 'keyword.operator.nf')
 expectScope('<=', 'keyword.operator.nf')
 expectScope('++', 'keyword.operator.nf')
 expectScope('=', 'keyword.operator.nf')
-// 括号、花括号、方括号、冒号、逗号、分号与点号不再是操作符那一档：
-// 它们着成 punctuation.*，主题一般按正文前景处理，满屏同色就是从这里来的。
+// Parentheses, braces, brackets, colons, commas, semicolons, and dots are no longer in the operator
+// scope: they are scoped as punctuation.*, which themes usually treat as plain foreground text - that is where an all-one-color screen comes from.
 expectScope('}', 'punctuation.section.block.end.nf')
 expectScope('{', 'punctuation.section.block.begin.nf')
 expectScope('(', 'punctuation.section.parens.begin.nf')
@@ -181,10 +181,10 @@ expectScope('\\n', 'constant.character.escape.nf')
 expectScope('块注释', 'comment.block.nf')
 expectScope('跨两行', 'comment.block.nf')
 expectScope('尾巴', 'comment.block.nf')
-// 泛型那一族：类型参数（`Item`、`E`）与实例名（`Cell`）都是类型名那一档，
-// `new` 后面那一个、标注后面那一个都照样认得。调用点中间夹了一对尖括号时
-// （`box.take<string>(`、`twice<string>(`），名字定义处与调用处要在同一档里，
-// 不能一处算函数、另一处算字段。
+// The generic family: type parameters (`Item`, `E`) and instance names (`Cell`) all get the type-name
+// scope, including after `new` and after an annotation. When a pair of angle brackets appears at the
+// call site (`box.take<string>(`, `twice<string>(`), the definition and the call must share one scope -
+// one cannot be counted as a function and the other as a field.
 expectScope('Item', 'entity.name.type.nf')
 expectScope('E', 'entity.name.type.nf')
 expectScope('Cell', 'entity.name.type.nf')
@@ -192,9 +192,9 @@ expectEveryScope('take', 'entity.name.function.nf')
 expectEveryScope('twice', 'entity.name.function.nf')
 expectScope('box', 'variable.other.readwrite.nf')
 
-// 十二个组名逐个校验（`bytes` 除外，理由见上一条）：像把 `regex` 改成
-// `regular_expression` 这一类改名，这里也得报失败。
-// `bytes` 不在这一串里：它先是类型名，上面那一条 expectScope 钉的是它着成哪一档。
+// All twelve group names are checked in turn (`bytes` excepted, for the reason above): renaming one
+// such as `regex` to `regular_expression` must also fail here.
+// `bytes` is not in that list: it is a type name first, and the expectScope above pins which scope it gets.
 const groups = ['console', 'text', 'number', 'math', 'time', 'file', 'path', 'environment', 'regular_expression', 'json', 'net', 'http']
 const groupProbe = tokenize(groups.join('\n')).flat()
 for (const g of groups) {
@@ -205,7 +205,7 @@ for (const g of groups) {
   }
 }
 
-// 探针里没有单行注释，单独再来一条检查。
+// The probe has no line comment, so there is a separate check for it.
 const lineComment = tokenize('let n: int = 1 // 到行尾\n')[0]
 if (!lineComment.some((t) => t.scopes.includes('comment.line.double-slash.nf'))) {
   fail.push('单行注释没进 comment.line.double-slash.nf')
@@ -214,8 +214,8 @@ if (lineComment.some((t) => t.text.includes('1') && t.scopes.includes('comment.l
   fail.push('单行注释把前面的代码也吃进去了')
 }
 
-// 三份示例程序都要能完整切分、不异常退出：真实程序行数足够多，
-// 正则回溯或括号不配对的问题会在这里暴露。
+// All three sample programs must tokenize completely without crashing: real programs are long
+// enough that regex backtracking or unbalanced brackets show up here.
 const sampleDir = join(repoRoot, 'samples')
 let sampleLines = 0
 for (const name of readdirSync(sampleDir).filter((n) => n.endsWith('.nf'))) {

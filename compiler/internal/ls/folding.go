@@ -48,9 +48,7 @@ func blockFolds(syms []DocumentSymbol) []FoldingRange {
 	return out
 }
 
-// commentFolds 找两种注释形状：连着两行以上的行注释，以及跨行的块注释。
-//
-// en: commentFolds finds the two comment shapes: two or more consecutive line comments, and a
+// commentFolds finds the two comment shapes: two or more consecutive line comments, and a
 // block comment spanning lines.
 func (s source) commentFolds() []FoldingRange {
 	var out []FoldingRange
@@ -84,9 +82,7 @@ func (s source) commentFolds() []FoldingRange {
 	return out
 }
 
-// importFold 把开头那一串 import 合成一段折叠：文件读到一半想找引了谁，折掉正文只看这一串。
-//
-// en: importFold collapses the run of imports at the top: when a reader is halfway through a file
+// importFold collapses the run of imports at the top: when a reader is halfway through a file
 // and wants to know what it pulls in, the body folds away and that list stays.
 func (s source) importFold() []FoldingRange {
 	for _, f := range s.files() {

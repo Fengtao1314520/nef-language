@@ -12,10 +12,10 @@ import "testing"
 // That copy is a read-only borrow; the container position is still the owner, and writing on it
 // changes a value that does not belong to this name; to change the inner level, do it in three
 // steps: take it out, change it, write it back to the container.
-// When the element is a value type, it is not in this rule: `xs[0].n = 3`, `d["甲"].n = 4`, and a
+// When the element is a value type, it is not in this rule: `xs[0].n = 3`, `d["A"].n = 4`, and a
 // single field read `b.kids[0] = 7` can all be written.
 func TestNestedWritePathRefused(t *testing.T) {
-	const want = "the middle position is read but not taken, so its next level cannot be changed: to change it, first take it out of the container"
+	const want = "cannot mutate nested reference through borrowed container element; extract it first"
 	for _, src := range []string{
 		`let xs:list<list<int>> = [[1, 2]]
 xs[0][0] = 7`,

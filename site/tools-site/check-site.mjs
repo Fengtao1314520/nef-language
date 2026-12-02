@@ -1,12 +1,12 @@
-// 站点的五条硬检查：
-//   1. 高亮器与编译器的词法必须认同一套记号；
-//   2. 站上每个 ```nf 代码块，都得能通过编译器的检查；
-//   3. 每个 ```nf-bad 块（示范错误写法）必须真的被拒绝，且报出作者预期的那句话；
-//   4. config 里每一条 link 都要对上一个真实存在的页面；
-//   5. 站上写死的数字（关键字、Facts 字段、组名动作）与源码逐项对得上，
-//      且已经删掉的旧说法（"只读引用"）一处都不许回来。
+// The site's five hard checks:
+//   1. The highlighter and the compiler must agree on one token set;
+//   2. Every ```nf block on the site must pass the compiler check;
+//   3. Every ```nf-bad block (an example of invalid code) must be rejected with the exact expected message;
+//   4. Every link in config must point to a real page;
+//   5. Hard-coded numbers on the site (keywords, Facts fields, group.action names) must match the source,
+//      and the retired term ("read-only reference") must never reappear.
 //
-// 跑法：node tools-site/check-site.mjs   （或 npm run check）
+// Run: node tools-site/check-site.mjs   (or npm run check)
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -15,8 +15,8 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { tokenize } from '../.vitepress/theme/nef-highlight.mjs'
-// 围栏块怎么切成"一篇"与"一个工程"只有一份规则（example-groups.mjs）：
-// 台账那一头要照着它跑输出，这里要照着它送检查，两处各写一遍会不一致。
+// Fenced blocks are split into a "standalone example" versus "a multi-file project" by one rule set (example-groups.mjs):
+// the ledger runs its output from the same rule, and this checker feeds it the same way; duplicating the rule would drift.
 import { blocks, groupsOf, isEntry, walk } from './example-groups.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -24,10 +24,10 @@ const siteRoot = resolve(here, '..')
 const repoRoot = resolve(siteRoot, '..')
 const nfExe = join(repoRoot, process.platform === 'win32' ? 'nf.exe' : 'nf')
 
-// ---------- 一、高亮器与编译器是否同一套记号 ----------
+// ---------- 1. Do the highlighter and compiler share one token set? ----------
 
-// 与 nf.exe tokens 的比对标准：关键字与保留名都算 name；注释不进比较；
-// 字符串与字符只比类型——编译器返回的是解码后的内容，高亮器看到的是原文。
+// Comparison rule for nf.exe tokens: keywords and reserved names both map to name; comments are excluded;
+// strings and characters compare by type only—the compiler returns decoded text while the highlighter sees the source form.
 function jsTokens(src) {
   const out = []
   for (const t of tokenize(src)) {
@@ -42,8 +42,8 @@ function jsTokens(src) {
   return out
 }
 
-// nf tokens 一行一个 `类型:文字`。字符串解码后的内容里可能真有换行，
-// 那几行续行不带类型前缀，认不出来就丢掉——反正字符串只比类型。
+// nf tokens emit one `kind:text` per line. Decoded string contents may contain real newlines;
+// those continuation lines have no type prefix and are dropped—strings are compared by type only anyway.
 function goTokens(file) {
   const raw = execFileSync(nfExe, ['tokens', file], { encoding: 'utf8' }).replace(/\r/g, '')
   const out = []
@@ -71,7 +71,7 @@ function checkHighlight(files, tmp) {
       try {
         go = goTokens(probe)
       } catch {
-        continue // 词法都过不去的片段由第二项检查报，这里不比
+        continue // Fragments that do not even lex are reported by the second check; skip them here.
       }
       if (js.join('|') !== go.join('|')) {
         bad.push({ file: relative(siteRoot, f), line: b.line, js: js.join(' '), go: go.join(' ') })
@@ -81,9 +81,9 @@ function checkHighlight(files, tmp) {
   return { checked, bad }
 }
 
-// ---------- 二、例子：```nf 必须过检查，```nf-bad 必须被拒绝 ----------
+// ---------- 2. Examples: ```nf must pass the check, ```nf-bad must be rejected ----------
 
-// 块里的 `// 报：xxx` 是作者写下这句时看到的报错，编译器得原样给出。
+// A `// 报：xxx` note in a block is the error the author saw; the compiler must reproduce it verbatim.
 function expectedMsgs(group) {
   const out = []
   for (const it of group.items) {
@@ -107,7 +107,7 @@ function checkExamples(files, tmp) {
       }))
       for (const s of sources) {
         const to = join(dir, s.name)
-        mkdirSync(join(to, '..'), { recursive: true }) // 包那种例子落在 `libs/包名/` 那一层下面
+        mkdirSync(join(to, '..'), { recursive: true }) // Project examples with packages place files under `libs/<package>/`.
         writeFileSync(to, s.body)
       }
       const run = (s) => {
@@ -118,8 +118,8 @@ function checkExamples(files, tmp) {
           return { out: ((e.stdout ?? '') + (e.stderr ?? '')).trim(), failed: true }
         }
       }
-      // 只有摆在工程根的那一片才是入口：命令行只接受一个入口文件，`libs/` 里那些片
-      // 是被引用的一方，单独拿它们跑一遍只会得到一句"这一句引的 libs/x 认不出"。
+      // Only the piece at the project root is the entry point: the command line takes a single entry file, and pieces under `libs/`
+      // are referenced code; running them alone only produces "this import of libs/x is not recognized".
       const entries = sources.filter((s) => !s.name.includes('/') && isEntry(dir, s.name))
       const run1 = entries.map(run)
       if (g.bad) {
@@ -130,17 +130,21 @@ function checkExamples(files, tmp) {
           bad.push({ file: relative(siteRoot, f), line: sources[0].line, out: '标了 nf-bad 的这段，编译器居然没拦' })
           continue
         }
-        // 站上那句 `// 报：…` 要一整行等于编译器那句（前面那个"文件名 第几行第几列："不算在内）。
-        // 只比"输出里出现这一段"的话，一句话的尾巴改了字没人报——读者从站上抄走的就是这一整句。
-        // 消息里偶尔带上这个检查自己造的临时目录（互相引用那一条就写全路径），那一段去掉，它不是读者能看到的东西。
+        // The site's `// 报：…` line must equal the compiler line as a whole (ignoring the leading "filename line N column M:").
+        // Comparing only "the output contains this substring" would miss a changed tail—readers copy the whole line from the site.
+        // Messages sometimes contain this checker's temporary directory (the mutual-import case prints the full path); strip it because readers never see it.
         const flat = dir.replaceAll('\\', '/')
         const said = text.split(/\r?\n/).map((l) => l
           .replaceAll('\\', '/')
           .replaceAll(flat + '/', '')
           .replace(/^.*? 第 \d+ 行第 \d+ 列：/, '')
-          // 装载那一步（开容器、认包根）报的话只带文件名不带行列：那一句也是位置，
-          // 站上写的 `// 报：` 不该把 `main.nf：` 抄进去——读者在自己的工程里看到的也是那一条前缀。
+          // Standard English diagnostics: file:line:col: error: message. Same rule as the Chinese prefix above:
+          // strip the location and severity only, then require the whole remaining message to match exactly.
+          .replace(/^.*?:\d+:\d+: error: /, '')
+          // Load-stage errors (opening the container, finding the package root) carry only a file name, not a line and column: that prefix is also a location,
+          // so the site's `// 报：` must not include `main.nf:`—readers see that same prefix in their own projects.
           .replace(/^.*?\.(nf|json)：/, '')
+          .replace(/^.*?\.(nf|json): /, '')
           .trim())
         for (const w of wanted) {
           if (!said.includes(w)) {
@@ -161,15 +165,15 @@ function checkExamples(files, tmp) {
   return { n, bad }
 }
 
-// ---------- 三、导航与侧栏的链接是否指向存在的页面 ----------
+// ---------- 3. Do nav and sidebar links point to existing pages? ----------
 
-// 死链检查只看 markdown 正文里的链接，`config.mts` 里 nav／sidebar 的 link 它不管。
-// 会漏检的形状：link 写着 '/learn/'、'/reference/'、'/stdlib/' 指向目录页，
-// 而站上没有目录页（板块首页的真名是 /learn/021_index 这一类），各项检查全绿、点上去却 404。
-// 这里把 config 里每条 link 都按"cleanUrls 开着的 VitePress 会怎么找文件"核一遍存在性。
+// The dead-link check only looks at links in markdown body text, not nav/sidebar links in `config.mts`.
+// One missed shape: a link such as '/learn/', '/reference/', or '/stdlib/' points to a directory page,
+// but no such page exists (section home pages are really named /learn/021_index); every check is green while the link 404s.
+// Here every config link is checked for existence according to "how VitePress with cleanUrls resolves a file".
 function checkNavLinks() {
   const cfg = readFileSync(join(siteRoot, '.vitepress/config.mts'), 'utf8')
-  const excluded = new Set(['README.md']) // config 的 srcExclude：这些文件根本不构建
+  const excluded = new Set(['README.md']) // config srcExclude: these files are never built
   const checked = []
   const bad = []
   for (const m of cfg.matchAll(/link:\s*'([^']+)'/g)) {
@@ -186,12 +190,12 @@ function checkNavLinks() {
   return { checked: checked.length, bad }
 }
 
-// ---------- 四、数字与源码、文档三处对齐 ----------
+// ---------- 4. Numbers agree across source, site, and docs ----------
 
-// 站上写死的几个数：关键字与内建名称在语法速查与首页，标准库成员数在总览页，
-// Facts 的字段数与起始行在设计取舍页。源码那一侧各有一个唯一的出处：
-// 关键字表在 internal/lexer 的 init（两串 strings.Fields），Facts 是 check.go 里的结构体，
-// 组名动作是 check/expr.go 的 stdFuncs。改了一处而忘了另一处，读者看到的数字就是错的。
+// Hard-coded numbers on the site: keyword and built-in name counts on the syntax cheat sheet and home page, standard library member count on the overview page,
+// Facts field count and starting line on the design trade-offs page. Each has one authoritative source in the source tree:
+// the keyword table is init in internal/lexer (two strings.Fields calls), Facts is the struct in check.go,
+// and group.action names come from stdFuncs in check/expr.go. Change one without the other and readers see a wrong number.
 
 const NL = String.fromCharCode(10)
 const CR = String.fromCharCode(13)
@@ -205,7 +209,7 @@ function readRepo(rel) {
   return readFileSync(join(repoRoot, rel), 'utf8').split(CR).join('')
 }
 
-// keywordsIn 数 internal/lexer 里那两串 strings.Fields：第一串是关键字，第二串是内建名称。
+// keywordsIn counts the two strings.Fields lists in internal/lexer: the first is keywords, the second is built-in names.
 function keywordsIn(src) {
   const out = []
   for (const m of src.matchAll(/strings\.Fields\(([\s\S]*?)\)\s*\{/g)) {
@@ -215,8 +219,8 @@ function keywordsIn(src) {
   return out
 }
 
-// factsShape 找 check.go 的 `type Facts struct {` 起，数到那一个单独的 `}`：
-// 字段只数导出的（大写开头），起始行是 1 起算的行号。
+// factsShape starts at `type Facts struct {` in check.go and counts up to the lone `}`:
+// only exported fields (uppercase initial) are counted, and the start line is 1-based.
 function factsShape(src) {
   const lines = linesOf(src)
   const at = lines.findIndex((l) => l.startsWith('type Facts struct {'))
@@ -231,7 +235,7 @@ function factsShape(src) {
   return { start: at + 1, count: fields.length, fields }
 }
 
-// stdFuncCount 数 stdFuncs 那张表里的 `"组名.动作":` 条目。
+// stdFuncCount counts the `"group.action":` entries in the stdFuncs table.
 function stdFuncCount(src) {
   const at = src.indexOf('var stdFuncs = map[string]stdSig{')
   if (at < 0) return -1
@@ -255,7 +259,7 @@ function checkCounts() {
     if (doc !== want) bad.push({ file, what, doc, want })
   }
 
-  // 语法速查那一句同时写着关键字、内建名称与两者之和。
+  // The syntax cheat-sheet sentence states keywords, built-in names, and their sum together.
   const mKw = /(\d+) 个关键字，加上 (\d+) 个内建名称，一共 (\d+) 个词不能用作/.exec(syntax)
   if (!mKw) {
     bad.push({ file: 'reference/034_syntax.md', what: '关键字那一句', doc: '没找到', want: `${keywords} + ${reserved}` })
@@ -282,7 +286,7 @@ function checkCounts() {
     same('about/064_design.md', 'Facts 字段数', Number(mFacts[2]), facts.count)
   }
 
-  // 已经删掉的旧说法：站上的散文里一处都不许回来（术语统一成"只读借用"）。
+  // Retired wording: it must not reappear anywhere in the site prose (the term was unified as "read-only borrow").
   for (const f of walk(siteRoot)) {
     const text = readFileSync(f, 'utf8').split(CR).join('')
     linesOf(text).forEach((line, i) => {
@@ -292,7 +296,7 @@ function checkCounts() {
   return { keywords, reserved, actions, facts, bad }
 }
 
-// ---------- 跑 ----------
+// ---------- Run ----------
 
 const mdFiles = [...walk(siteRoot)]
 const tmp = mkdtempSync(join(tmpdir(), 'nf-site-'))

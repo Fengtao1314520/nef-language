@@ -19,7 +19,7 @@ func TestEveryBuiltinParamHasADisplayName(t *testing.T) {
 	for key, sg := range stdFuncs {
 		names, ok := stdParamNames[key]
 		if !ok {
-			t.Errorf("%s 在 params.go 里没有参数名", key)
+			t.Errorf("%s has no parameter names in params.go", key)
 			continue
 		}
 		want := len(sg.params)
@@ -89,7 +89,7 @@ func memberExists(group, name string) bool {
 	return false
 }
 
-// TestSignatureShape 覆盖写出来的那一行长什么样：编程语言的签名，不是散文。
+// TestSignatureShape covers what the written line looks like: a programming-language signature, not prose.
 func TestSignatureShape(t *testing.T) {
 	for _, c := range []struct{ dotName, want string }{
 		{"console.print", "console.print(...values)"},
@@ -108,21 +108,21 @@ func TestSignatureShape(t *testing.T) {
 		{"process.wait", "process.wait(): int"},
 	} {
 		if got := StdSignature(c.dotName); got != c.want {
-			t.Errorf("%s 那一行写成 %q，要 %q", c.dotName, got, c.want)
+			t.Errorf("line for %s was %q, want %q", c.dotName, got, c.want)
 		}
 	}
 
-	// 具体类型在补全里要落成真类型，不是 T。
+	// A concrete type must appear as a real type in completion, not as T.
 	list := Type{Kind: List, Name: "list", Args: []Type{{Kind: Int, Name: "int"}}}
 	if got := detailOfMap(MembersOn("xs", list, nil), "add"); got != "add(value: int)" {
-		t.Errorf("list<int>.add 写成 %q", got)
+		t.Errorf("list<int>.add was %q", got)
 	}
 
-	// 散文式占位不许回来：这一行里出现"东西"或光秃秃的省略号就是退回旧写法。
+	// Prose-style placeholders must not come back: if this line contains "thing" or a bare ellipsis, we have reverted to the old wording.
 	for _, key := range allStdKeys() {
 		s := StdSignature(key)
-		if strings.Contains(s, "东西") {
-			t.Errorf("%s 那一行还写着散文：%q", key, s)
+		if strings.Contains(s, "thing") {
+			t.Errorf("line for %s still reads like prose: %q", key, s)
 		}
 	}
 }

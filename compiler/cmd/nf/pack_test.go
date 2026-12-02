@@ -112,7 +112,7 @@ export method shoutOnce(s:string):string { return s + mark() }
 	}
 }
 
-// 依赖换成已经打好的容器，走的必须是同一条路，条目一字不差。
+// A dependency replaced by an already built container must take the same path, with byte-for-byte identical entries.
 func TestPackSwallowsContainerDependency(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -123,8 +123,8 @@ func TestPackSwallowsContainerDependency(t *testing.T) {
 	write(t, root, "libs/shout/nf.json", `{"name": "shout", "version": "2.0", "deps": {}}`)
 	write(t, root, "libs/shout/shout.nf", `export method shoutOnce(s:string):string { return s + ">" }`)
 
-	// 先把依赖打成容器，容器就放在 greet 旁边那一层（`libs/shout.nfpack`），
-	// 然后把依赖的源文件目录删掉：外层只能从容器里取。
+	// First pack the dependency into a container placed next to greet (`libs/shout.nfpack`),
+	// then delete the dependency's source directory: the outer package can only read from the container.
 	if code, out := nfRunCodeOut(t, exe, "pack", filepath.Join(dep, "shout.nf"), "-o", filepath.Join(root, "libs", "shout"+pkgfmt.Suffix)); code != 0 {
 		t.Fatalf("先打依赖该成：%s", out)
 	}
@@ -149,15 +149,15 @@ export method greet(name:string):string { return shout.shoutOnce(name) }
 		rels = append(rels, f.Rel)
 	}
 	sort.Strings(rels)
-	// 吞进来的那一层带着它自己那份 nf.json：它写的 deps 才是"c 要哪一版"的答案，
-	// 少这一条，再往下引一层就解析不出那个版本（TestNestedDependencyChainRuns 钉的是同一件事）。
+	// The absorbed package carries its own nf.json: its deps answer "which version of c?",
+	// without it a further import cannot resolve the version (TestNestedDependencyChainRuns pins the same behaviour).
 	if strings.Join(rels, " ") != "greet.nf pkg/shout/2.0/nf.json pkg/shout/2.0/shout.nf" {
 		t.Errorf("从容器里吞进来的条目不对：%v", rels)
 	}
 }
 
-// 打成容器之后，工程只写一句 `import greet from "libs/greet"` 就能跑到产物：
-// 这一条钉的是从容器读盘那一路，门面里的 ./ 引入、点号取函数、点号取类型都在这一条里走到。
+// Once packed, the project only needs `import greet from "libs/greet"` to reach a binary:
+// this case covers reading from the container, including relative imports in the facade, dot access to functions and to types.
 func TestPackThenRunFromContainer(t *testing.T) {
 	exe := nfExe(t)
 	packDir := t.TempDir()
@@ -205,15 +205,15 @@ console.print(p.left, greet.twice(21), greet.shout("hi"))
 		t.Errorf("输出不对：got %q", got)
 	}
 
-	// 版本要对得上：清单要的那一版与容器里那一份不一样就拒绝。
+	// Versions must agree: a requested version that differs from the one in the container is rejected.
 	write(t, proj, "nf.json", `{"deps": { "greet": "9.9" } }`)
 	out, code := nfRun(t, exe, "check", filepath.Join(proj, "main.nf"))
-	if code != 1 || !strings.Contains(out, "要 greet 9.9，") || !strings.Contains(out, "里那一份是 1.0") {
+	if code != 1 || !strings.Contains(out, "version mismatch for package greet: required 9.9, found 1.0 in ") {
 		t.Errorf("版本对不上该拦住（%d）：%s", code, out)
 	}
 }
 
-// 源文件目录那一条路：不打包也能引，包作者改一行不用重打。
+// The source-directory path also works without packing, so a package author can edit a line without rebuilding.
 func TestRunFromPackageSourceDir(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -231,10 +231,10 @@ console.print(greet.twice(4))
 	}
 }
 
-// 同一份包被大小写不同的两种写法各引一次，只能算一份：一个文件被多条路径引到时只算一次，
-// 同一个包的顶层也只跑一次。不区分大小写的系统上这两条路径是同一个目录，
-// 而包的身份是一个路径字符串（名字表按"包根 + 原名"区分）——不先规范化写法，
-// 那份包的顶层会跑两遍，它的每一个类型也成两个。
+// The same package imported under two spellings that differ in case counts once: one file reached by several paths is loaded once,
+// and the package top level runs once. On case-insensitive file systems those paths name the same directory,
+// while package identity is a path string (the name table keys on package root plus original name). Without normalising the spelling,
+// the top level runs twice and every type in the package becomes two types.
 func TestPackageReachedByTwoSpellingsLoadsOnce(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("这一条要的是不区分大小写的文件系统；现在只有 Windows 这一头（pkgload.caseInsensitiveFS）")
@@ -253,7 +253,7 @@ export method make():Pair {
 
 console.print("包的顶层跑了一次")
 `)
-	// 另一份工程文件按另一种写法引同一份包。
+	// A second project file imports the same package using the other spelling.
 	write(t, root, "helper.nf", `import Greet from "libs/Greet"
 
 export method viaOtherSpell():int {
@@ -284,17 +284,17 @@ func nfRunCodeOut(t *testing.T, exe string, args ...string) (int, string) {
 	return code, out
 }
 
-// 依赖自己也有依赖（a → b → c）时，那一层一层的 pkg/ 要一路读得通。
+// When a dependency has dependencies of its own (a → b → c), each pkg/ layer along the chain must be readable.
 //
-// 这里钉的是两处容易断的地方：打包若只把依赖的源文件收进来、不收它自己那份 nf.json，
-// b 的 deps 里"要 c 哪一版"到了容器里就没了；读取一侧只按路径结尾识别"容器"，
-// b 所在的那一层（`a.nfpack/pkg/b/1.0`）走的就是在盘上遍历工程 `libs/` 的那条路。
-// 两层都缺的时候，报错说的是"既没有 libs/c.nfpack 这份容器"，指不到根上。
+// This pins two fragile spots: if packing only collects a dependency's sources but not its nf.json,
+// then b's "which version of c?" is lost inside the container; on the reading side, detecting a container by path suffix alone
+// sends b's layer (`a.nfpack/pkg/b/1.0`) down the path that walks the project's `libs/` directory on disk.
+// With both broken, the diagnostic only says "no container libs/c.nfpack" and never points at the root cause.
 func TestNestedDependencyChainRuns(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
 
-	// 最里层那一个包 c。
+	// The innermost package c.
 	write(t, root, "c/nf.json", `{"name": "c", "version": "1.0", "deps": {}}`)
 	write(t, root, "c/c.nf", `export struct Node {
     n:int
@@ -308,7 +308,7 @@ export method twice(k:int):int {
     return k * 2
 }
 `)
-	// 中间层 b：门面把自己的类型交出去，c 的类型留在包内。
+	// The middle layer b: the facade exports its own types, while c's types stay internal to the package.
 	write(t, root, "b/nf.json", `{"name": "b", "version": "1.0", "deps": { "c": "1.0" } }`)
 	write(t, root, "b/libs/c/nf.json", `{"name": "c", "version": "1.0", "deps": {}}`)
 	write(t, root, "b/libs/c/c.nf", `export struct Node {
@@ -338,7 +338,7 @@ export method shout(k:int):int {
     return c.twice(k) + 1
 }
 `)
-	// 最外层 a：引 b，用得到的是 b 自己的类型。
+	// The outermost layer a: it imports b and can use only b's own types.
 	write(t, root, "a/nf.json", `{"name": "a", "version": "1.0", "deps": { "b": "1.0" } }`)
 	write(t, root, "a/libs/b/nf.json", `{"name": "b", "version": "1.0", "deps": { "c": "1.0" } }`)
 	write(t, root, "a/libs/b/libs/c/nf.json", `{"name": "c", "version": "1.0", "deps": {}}`)
@@ -381,7 +381,7 @@ export method total():int {
 		t.Fatalf("打 a 该成：%s", out)
 	}
 
-	// 条目里要看得见中间层自己那份清单——没有它，就无从得知 b 要 c 的哪一版。
+	// The entry must include the middle layer's own manifest - without it there is no way to know which version of c b needs.
 	_, files, err := pkgfmt.Open(filepath.ToSlash(filepath.Join(root, "proj", "libs", "a"+pkgfmt.Suffix)))
 	if err != nil {
 		t.Fatal(err)
@@ -397,14 +397,14 @@ export method total():int {
 
 console.print(a.total())
 `)
-	// 5 + 1 = 6，2×1 + 1 = 3，合起来 9。
+	// 5 + 1 = 6 and 2×1 + 1 = 3, so the total is 9.
 	if got := runEntry(t, exe, filepath.Join(root, "proj/main.nf")); got != "9\n" {
 		t.Fatalf("三层依赖跑出的数不对（要 9）：%q", got)
 	}
 }
 
-// 不带花括号那一种是引包；写成 `./` 起头的本地路径时，那句"既没有 libs/x.nf.nfpack 这份容器"
-// 指不到根上——要改的是那个花括号。
+// The brace-less form imports a package; when the path starts with `./`, the diagnostic "no container libs/x.nf.nfpack"
+// does not point at the root cause - the braces are what needs fixing.
 func TestPackageImportOfLocalFileRefused(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -414,13 +414,13 @@ func TestPackageImportOfLocalFileRefused(t *testing.T) {
 console.print(util.twice(3))
 `)
 	out, code := nfRun(t, exe, "check", filepath.Join(root, "main.nf"))
-	if code != 1 || !strings.Contains(out, `引自己工程里的文件要写 import { 名字 } from "./util.nf"`) {
+	if code != 1 || !strings.Contains(out, `relative import "./util.nf" requires braces`) {
 		t.Errorf("这一句该指到花括号上（%d）：%s", code, out)
 	}
 }
 
-// nfRunIn 与 nfRun 同一条，只是先把工作目录切到 dir 再跑：入口只给一个光文件名，
-// 钉的就是"在工程目录里运行 nf"这一种最常见的用法。
+// nfRunIn behaves like nfRun but changes the working directory to dir first: the entry point gets a bare file name,
+// pinning the most common usage of running nf inside the project directory.
 func nfRunIn(t *testing.T, dir, exe string, args ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command(exe, args...)
@@ -437,9 +437,9 @@ func nfRunIn(t *testing.T, dir, exe string, args ...string) (string, int) {
 	return buf.String(), code
 }
 
-// 一个包引自己的依赖只许写整块挂名那一种（`import shout from "libs/shout"`）：花括号那一种
-// 的路径必须以 ./ 或 ../ 开头，光秃秃的 "libs/shout" 到检查一侧就是错的。打包这一步不收这种
-// 写法：否则交出的容器在使用方编译失败，报错落不到写它的人当场。
+// A package may import its dependency only with a whole-module import (`import shout from "libs/shout"`): the braced form
+// requires a path starting with ./ or ../, and a bare "libs/shout" is invalid at the checker. Packing rejects that spelling,
+// so a delivered container does not fail to compile in the consumer's project with a diagnostic that misses the author.
 func TestPackRefusesBraceDependency(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -449,12 +449,12 @@ func TestPackRefusesBraceDependency(t *testing.T) {
 export method greet(name:string):string { return shoutOnce(name) }
 `)
 	out, code := nfRun(t, exe, "pack", filepath.Join(root, "greet.nf"))
-	if code != 1 || !strings.Contains(out, `包引自己的依赖要写 import 包名 from "libs/包名"`) {
+	if code != 1 || !strings.Contains(out, `package dependency requires import <name> from "libs/<name>"`) {
 		t.Errorf("依赖要走整块挂名那一种（%d）：%s", code, out)
 	}
 }
 
-// run 直接跑一份入口，返回它写出来的全部文字（跑不成就算测试失败）。
+// run executes one entry file and returns everything it prints (a failed run fails the test).
 func runEntry(t *testing.T, exe, entry string) string {
 	t.Helper()
 	cmd := exec.Command(exe, entry)
@@ -466,8 +466,8 @@ func runEntry(t *testing.T, exe, entry string) string {
 	return buf.String()
 }
 
-// 两份包各有一只同名类型，一起用时不该冲突——编得过还要跑得对，
-// 形状表与类型字必须各归各的（挤在一起的话，打印出来的是别人的字段或者干脆把内存拆错）。
+// Two packages declaring a same-named type must not clash when used together: it has to compile and run correctly,
+// with runtime type descriptors and type tags kept separate (if they collide, printing shows another type's fields or memory is decoded wrongly).
 func TestTwoPackagesWithSameTypeName(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
@@ -506,12 +506,12 @@ console.print(x.left, y.name, x, y)
 	}
 }
 
-// 同一个包的两份版本并在一处：各自吞在两份容器里，各有各的包根，跑出来的数各是各的。
+// Two versions of the same package coexist: each is absorbed into its own container with its own package root, and each computes its own numbers.
 func TestTwoVersionsOfOnePackageRun(t *testing.T) {
 	exe := nfExe(t)
 	root := t.TempDir()
 
-	// 先把 c 的两份版本各打成容器，放在两份外层包旁边。
+	// First pack both versions of c and place them next to the two outer packages.
 	write(t, root, "c13/nf.json", `{"name": "c", "version": "1.3.0", "deps": {}}`)
 	write(t, root, "c13/c.nf", `export struct Pair {
     left:int
@@ -570,7 +570,7 @@ console.print(bigA.value(), bigB.value())
 	}
 }
 
-// 打包的拒绝路径：每一个子测试钉一句报错原文与一个退出码。
+// Rejection paths for packing: every subtest pins one diagnostic and one exit code.
 func TestPackRefusals(t *testing.T) {
 	exe := nfExe(t)
 
@@ -578,7 +578,7 @@ func TestPackRefusals(t *testing.T) {
 		root := t.TempDir()
 		write(t, root, "greet.nf", `export method greet():string { return "hi" }`)
 		out, code := nfRun(t, exe, "pack", filepath.Join(root, "greet.nf"))
-		if code != 1 || !strings.Contains(out, "读不到这份清单") {
+		if code != 1 || !strings.Contains(out, "cannot read manifest") {
 			t.Errorf("原话或退出码不对（%d）：%s", code, out)
 		}
 	})
@@ -588,7 +588,7 @@ func TestPackRefusals(t *testing.T) {
 		write(t, root, "nf.json", `{"name": "other", "version": "1.0", "deps": {}}`)
 		write(t, root, "greet.nf", `export method greet():string { return "hi" }`)
 		out, code := nfRun(t, exe, "pack", filepath.Join(root, "greet.nf"))
-		if code != 1 || !strings.Contains(out, "nf.json 里写的名字是 other，门面文件却是 greet.nf：这两处得是同一个名字") {
+		if code != 1 || !strings.Contains(out, "name in nf.json is other, expected greet.nf") {
 			t.Errorf("原话或退出码不对（%d）：%s", code, out)
 		}
 	})
@@ -601,7 +601,7 @@ func TestPackRefusals(t *testing.T) {
 export method greet():string { return shout.shoutOnce("hi") }
 `)
 		out, code := nfRun(t, exe, "pack", filepath.Join(root, "greet.nf"))
-		if code != 1 || !strings.Contains(out, `这一句引了 "libs/shout"，nf.json 的 deps 里却没写 shout 哪一版`) {
+		if code != 1 || !strings.Contains(out, `nf.json: import "libs/shout" has no version for shout in the deps of nf.json`) {
 			t.Errorf("原话或退出码不对（%d）：%s", code, out)
 		}
 	})
@@ -616,13 +616,13 @@ export method greet():string { return shout.shoutOnce("hi") }
 		write(t, root, "libs/shout/nf.json", `{"name": "shout", "version": "2.0", "deps": {}}`)
 		write(t, root, "libs/shout/shout.nf", `export method shoutOnce(s:string):string { return s }`)
 		out, code := nfRun(t, exe, "pack", filepath.Join(root, "greet.nf"))
-		if code != 1 || !strings.Contains(out, "要 shout 9.9，") || !strings.Contains(out, "里那一份是 2.0") {
+		if code != 1 || !strings.Contains(out, "required shout 9.9, but ") || !strings.Contains(out, "contains version 2.0") {
 			t.Errorf("原话或退出码不对（%d）：%s", code, out)
 		}
 	})
 
 	t.Run("相对引入跨出包目录", func(t *testing.T) {
-		// 包目录放在测试的临时目录里面一层：`../outside` 仍落在该测试的临时目录里，随它一起删除。
+		// The package directory sits one level inside the test's temp dir: `../outside` still lands in that temp dir and is removed with it.
 		root := filepath.Join(t.TempDir(), "pkg")
 		write(t, root, "nf.json", `{"name": "greet", "version": "1.0", "deps": {}}`)
 		write(t, root, "greet.nf", `import { far } from "../outside/util.nf"
@@ -631,7 +631,7 @@ export method greet():string { return far() }
 `)
 		write(t, root, "../outside/util.nf", `export method far():string { return "f" }`)
 		out, code := nfRun(t, exe, "pack", filepath.Join(root, "greet.nf"))
-		if code != 1 || !strings.Contains(out, "那是这个包目录外面的东西：包只能带自己的文件") {
+		if code != 1 || !strings.Contains(out, "points outside the package directory; a package can only include its own files") {
 			t.Errorf("原话或退出码不对（%d）：%s", code, out)
 		}
 	})
@@ -640,7 +640,7 @@ export method greet():string { return far() }
 		root := t.TempDir()
 		write(t, root, "nf.json", `{"name": "greet", "version": "1.0", "deps": {}}`)
 		out, code := nfRun(t, exe, "pack", filepath.Join(root, "greet.nf"))
-		if code != 1 || !strings.Contains(out, "这个包没有门面文件 greet.nf") {
+		if code != 1 || !strings.Contains(out, "missing facade file greet.nf") {
 			t.Errorf("原话或退出码不对（%d）：%s", code, out)
 		}
 	})
@@ -649,14 +649,14 @@ export method greet():string { return far() }
 		root := t.TempDir()
 		write(t, root, "nf.json", `{"name": "greet", "version": "1.0", "deps": {}}`)
 		out, code := nfRun(t, exe, "pack", filepath.Join(root, "greet.txt"))
-		if code != 2 || !strings.Contains(out, "门面文件的名字得是 <包名>.nf") {
+		if code != 2 || !strings.Contains(out, "facade file name must be <package name>.nf") {
 			t.Errorf("原话或退出码不对（%d）：%s", code, out)
 		}
 	})
 }
 
-// 一份自己写的容器：清单（meta.Files）与条目内容（entries）各给各的，故意让它们对不上。
-// 不用 nf pack 打，是因为这一条要钉的正是"清单与内容不一致"那种容器。
+// A hand-written container: the manifest (meta.Files) and the entry contents (entries) are deliberately inconsistent.
+// It is not produced by nf pack because this case is specifically about a container whose manifest and contents disagree.
 func writeContainer(t *testing.T, dir, name string, meta pkgfmt.Meta, entries map[string]string) string {
 	t.Helper()
 	full := filepath.Join(dir, name)
@@ -699,8 +699,8 @@ func writeContainer(t *testing.T, dir, name string, meta pkgfmt.Meta, entries ma
 	return full
 }
 
-// 校验值这一条要钉住四种情况：对不上的是哪一条、清单里没有的、清单上有而容器里没有的、
-// 以及整份容器根本没有清单。
+// The checksum guard pins four cases: a mismatched entry, an entry missing from the manifest, a manifest entry missing from the
+// container, and a container with no manifest at all.
 func TestPackChecksumListIsCheckedOnLoad(t *testing.T) {
 	const body = "export method greet():string { return \"hi\" }\n"
 	good := pkgfmt.Meta{Name: "greet", Version: "1.0"}
@@ -716,14 +716,14 @@ func TestPackChecksumListIsCheckedOnLoad(t *testing.T) {
 		if _, _, err := pkgfmt.Open(container); err != nil {
 			t.Fatalf("对得上的容器不该报错：%v", err)
 		}
-		// 把内容改成同长度的另一串：清单上的字节数还对得上，校验值必须把这一条抓出来
+		// Replace the content with another string of the same length: the byte count in the manifest still matches, so the checksum must catch it.
 		tampered := strings.Replace(body, "hi", "yo", 1)
 		bad := writeContainer(t, root, "bad.nfpack", meta, map[string]string{"greet.nf": tampered})
 		_, _, err := pkgfmt.Open(bad)
-		if err == nil || !strings.Contains(err.Error(), "greet.nf 这一条与清单对不上：校验值要") {
+		if err == nil || !strings.Contains(err.Error(), "checksum mismatch for greet.nf: expected ") {
 			t.Fatalf("没抓出被改过的那一条：%v", err)
 		}
-		if !strings.Contains(err.Error(), "校验值要 "+good.Files[0].SHA256+"、得到 ") {
+		if !strings.Contains(err.Error(), "expected "+good.Files[0].SHA256+", got ") {
 			t.Errorf("报错里没给出期望与实际那两串：%v", err)
 		}
 	})
@@ -734,7 +734,7 @@ func TestPackChecksumListIsCheckedOnLoad(t *testing.T) {
 		meta.Files = []pkgfmt.Entry{{Name: "greet.nf", Bytes: 3, SHA256: good.Files[0].SHA256}}
 		container := writeContainer(t, root, "size.nfpack", meta, map[string]string{"greet.nf": body})
 		if _, _, err := pkgfmt.Open(container); err == nil ||
-			!strings.Contains(err.Error(), fmt.Sprintf("greet.nf 这一条与清单对不上：字节数要 3、得到 %d", len(body))) {
+			!strings.Contains(err.Error(), fmt.Sprintf("size mismatch for greet.nf: expected 3 bytes, got %d", len(body))) {
 			t.Fatalf("字节数那一处没报出来：%v", err)
 		}
 	})
@@ -746,7 +746,7 @@ func TestPackChecksumListIsCheckedOnLoad(t *testing.T) {
 			"other.nf": "export method other():int { return 1 }\n",
 		})
 		if _, _, err := pkgfmt.Open(container); err == nil ||
-			!strings.Contains(err.Error(), "other.nf 这一条没有记在清单上") {
+			!strings.Contains(err.Error(), "entry other.nf is missing from manifest 'files'") {
 			t.Fatalf("多出来那一条没报出来：%v", err)
 		}
 	})
@@ -757,7 +757,7 @@ func TestPackChecksumListIsCheckedOnLoad(t *testing.T) {
 		meta.Files = append(meta.Files, pkgfmt.Entry{Name: "gone.nf", Bytes: 1, SHA256: strings.Repeat("0", 64)})
 		container := writeContainer(t, root, "missing.nfpack", meta, map[string]string{"greet.nf": body})
 		if _, _, err := pkgfmt.Open(container); err == nil ||
-			!strings.Contains(err.Error(), "清单上记的 gone.nf 在容器里没有这一条") {
+			!strings.Contains(err.Error(), "manifest entry gone.nf not found in archive") {
 			t.Fatalf("少了那一条没报出来：%v", err)
 		}
 	})
@@ -775,7 +775,7 @@ func TestPackChecksumListIsCheckedOnLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// 把源文件那处 hi 换成 yo：长度一样，清单上的字节数还对得上，但 zip 自己的 CRC 先拦住
+		// Replace the source hi with yo: same length, so the manifest byte count still matches, but the zip's own CRC stops it first.
 		placed := false
 		for i := 0; i+1 < len(raw); i++ {
 			if raw[i] == 'h' && raw[i+1] == 'i' {
@@ -791,7 +791,7 @@ func TestPackChecksumListIsCheckedOnLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, _, err := pkgfmt.Open(container); err == nil ||
-			!strings.Contains(err.Error(), "greet.nf 这一条与打进去的字节对不上") {
+			!strings.Contains(err.Error(), "corrupted archive entry greet.nf:") {
 			t.Fatalf("改过一个字节没报出是哪一条：%v", err)
 		}
 	})
@@ -801,13 +801,13 @@ func TestPackChecksumListIsCheckedOnLoad(t *testing.T) {
 		nosum := pkgfmt.Meta{Name: "greet", Version: "1.0"}
 		container := writeContainer(t, root, "nosum.nfpack", nosum, map[string]string{"greet.nf": body})
 		if _, _, err := pkgfmt.Open(container); err == nil ||
-			!strings.Contains(err.Error(), "这份容器没有校验值清单") {
+			!strings.Contains(err.Error(), "manifest nf.json is missing 'files' checksums (repack with 'nf pack')") {
 			t.Fatalf("没有校验值那一种没报出来：%v", err)
 		}
 	})
 }
 
-// noteOfFor 算出容器里那一条应该记的校验值（与 pkgfmt 内部同一个算法）。
+// noteOfFor computes the checksum that one entry in the container should record (same algorithm as inside pkgfmt).
 func noteOfFor(rel, text string) pkgfmt.Entry {
 	sum := sha256.Sum256([]byte(text))
 	return pkgfmt.Entry{Name: rel, Bytes: len(text), SHA256: hex.EncodeToString(sum[:])}

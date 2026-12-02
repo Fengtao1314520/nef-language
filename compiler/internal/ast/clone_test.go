@@ -125,11 +125,11 @@ func TestCloneKeepsEveryNode(t *testing.T) {
 	}
 }
 
-// TestCloneNilMeansNil 钉住五处靠 nil 说"没写"的形状：不带值的 `return`、没有 else 的 `if`、
-// 没有返回类型的方法、没有默认值的参数、`for` 两种形式里各自不用的那一段。
-// 复制时把 nil 变成非 nil 就是凭空多写了一句。
-//
-// en: TestCloneNilMeansNil pins the five shapes that use nil to mean "not written": a return
+// TestCloneNilMeansNil pins the five shapes that use nil to mean "not written": a return
+// without a value, an if without else, a method with no return type, a parameter with no
+// default, and the half of each for-form that that form does not use. Turning nil into non-nil
+// while copying invents a sentence that was never written.
+// TestCloneNilMeansNil pins the five shapes that use nil to mean "not written": a return
 // without a value, an if without else, a method with no return type, a parameter with no
 // default, and the half of each for-form that that form does not use. Turning nil into non-nil
 // while copying invents a sentence that was never written.
@@ -182,10 +182,10 @@ func TestCloneNilMeansNil(t *testing.T) {
 	}
 }
 
-// TestCloneObjectCarriesMethods 钉住整份声明的副本：字段与方法各是新节点，
-// 方法的名字与位置照旧（报错要指回写它的那一行）。
-//
-// en: TestCloneObjectCarriesMethods pins the copy of a whole declaration: fields and methods get
+// TestCloneObjectCarriesMethods pins the copy of a whole declaration: fields and methods get
+// fresh nodes while method names and positions stay - an error must still point at the line that
+// wrote it.
+// TestCloneObjectCarriesMethods pins the copy of a whole declaration: fields and methods get
 // fresh nodes while method names and positions stay - an error must still point at the line that
 // wrote it.
 func TestCloneObjectCarriesMethods(t *testing.T) {
@@ -213,9 +213,8 @@ func TestCloneObjectCarriesMethods(t *testing.T) {
 	}
 }
 
-// nodeShape 把一棵子树按出现顺序排成节点类型名的一串，供形状比对。
-//
-// en: nodeShape renders a subtree as its node type names in visit order, for the shape compare.
+// nodeShape renders a subtree as its node type names in visit order, for the shape compare.
+// nodeShape renders a subtree as its node type names in visit order, for the shape compare.
 func nodeShape(v any) string {
 	var b strings.Builder
 	walkShape(reflect.ValueOf(v), &b)
@@ -251,9 +250,9 @@ func walkShape(val reflect.Value, b *strings.Builder) {
 	}
 }
 
-// nodePointers 收下一棵子树里所有 AST 节点的地址：副本与原文一个都不能相同。
-//
-// en: nodePointers gathers the address of every AST node in a subtree: not one may match
+// nodePointers gathers the address of every AST node in a subtree: not one may match
+// between the copy and the original.
+// nodePointers gathers the address of every AST node in a subtree: not one may match
 // between the copy and the original.
 func nodePointers(v any) []uintptr {
 	var out []uintptr

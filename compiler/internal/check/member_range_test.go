@@ -11,9 +11,9 @@ import "testing"
 
 func TestSortRefusesUnorderedElements(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"let b:list<boolean> = [true, false]\nb.sort()\n", "boolean cannot be ordered: comparison is only for int, float, byte, unicode, string"},
-		{"class C { i: int }\nlet cs:list<C> = []\ncs.sort()\n", "C cannot be ordered: comparison is only for int, float, byte, unicode, string"},
-		{"struct P { x: int }\nlet ps:list<P> = []\nps.sort()\n", "P cannot be ordered: comparison is only for int, float, byte, unicode, string"},
+		{"let b:list<boolean> = [true, false]\nb.sort()\n", "type boolean cannot be ordered; ordering is only defined for int, float, byte, unicode and string"},
+		{"class C { i: int }\nlet cs:list<C> = []\ncs.sort()\n", "type C cannot be ordered; ordering is only defined for int, float, byte, unicode and string"},
+		{"struct P { x: int }\nlet ps:list<P> = []\nps.sort()\n", "type P cannot be ordered; ordering is only defined for int, float, byte, unicode and string"},
 		{"let xs:list<int> = [3, 1]\nxs.sort()\nlet bs:list<byte> = [3 as byte, 1 as byte]\nbs.sort()\nlet fs:list<float> = [3.0, 1.0]\nfs.sort()\nlet us:list<unicode> = []\nus.sort()\nlet ss:list<string> = []\nss.sort()\n", ""},
 	}
 	for _, c := range cases {
@@ -27,11 +27,11 @@ func TestSortRefusesUnorderedElements(t *testing.T) {
 
 func TestDictEntriesRefuseHandles(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"class C { i: int }\nlet d:dict<string, C> = {}\nconsole.print(d.values())\n", "C cannot hand over its own copy: handing over a C creates two owners, and only value types and text can be handed back"},
-		{"class C { i: int }\nlet d:dict<C, int> = {}\nconsole.print(d.keys())\n", "C cannot hand over its own copy: handing over a C creates two owners, and only value types and text can be handed back"},
-		{"struct P { x: int }\nlet d:dict<string, P> = {}\nconsole.print(d.values())\n", "P cannot hand over its own copy: handing over a P creates two owners, and only value types and text can be handed back"},
-		{"let s:hashset<int> = {1}\nconsole.print(s.keys())\n", "no keys on hashset<int>"},
-		{"let l:list<int> = [1]\nconsole.print(l.keys())\n", "no keys on list<int>"},
+		{"class C { i: int }\nlet d:dict<string, C> = {}\nconsole.print(d.values())\n", "cannot produce an owned copy of C: handing over a C would create two owners; only value types and text can be copied"},
+		{"class C { i: int }\nlet d:dict<C, int> = {}\nconsole.print(d.keys())\n", "cannot produce an owned copy of C: handing over a C would create two owners; only value types and text can be copied"},
+		{"struct P { x: int }\nlet d:dict<string, P> = {}\nconsole.print(d.values())\n", "cannot produce an owned copy of P: handing over a P would create two owners; only value types and text can be copied"},
+		{"let s:hashset<int> = {1}\nconsole.print(s.keys())\n", "hashset<int> has no member keys"},
+		{"let l:list<int> = [1]\nconsole.print(l.keys())\n", "list<int> has no member keys"},
 	}
 	for _, c := range cases {
 		expectErr(t, c.src, c.want)
@@ -57,9 +57,9 @@ console.print(e.keys().index_of(1), e.values().index_of("甲"))
 
 func TestSetOpsRefuseHandles(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"class C { i: int }\nlet s:hashset<C> = {}\nlet t:hashset<C> = {}\nlet u:hashset<C> = s.union(t)\n", "C cannot hand over its own copy: handing over a C creates two owners, and only value types and text can be handed back"},
-		{"struct P { x: int }\nlet s:hashset<P> = {}\nlet t:hashset<P> = {}\nconsole.print(s.intersect(t))\n", "P cannot be a hashset key: field-by-field comparison with mutable fields, the hash value cannot be kept"},
-		{"let l:list<int> = [1, 2]\nlet k:list<int> = [2]\nconsole.print(l.union(k))\n", "no union on list<int>"},
+		{"class C { i: int }\nlet s:hashset<C> = {}\nlet t:hashset<C> = {}\nlet u:hashset<C> = s.union(t)\n", "cannot produce an owned copy of C: handing over a C would create two owners; only value types and text can be copied"},
+		{"struct P { x: int }\nlet s:hashset<P> = {}\nlet t:hashset<P> = {}\nconsole.print(s.intersect(t))\n", "type P cannot be used as hashset key: composite value and container types are not hashable"},
+		{"let l:list<int> = [1, 2]\nlet k:list<int> = [2]\nconsole.print(l.union(k))\n", "list<int> has no member union"},
 	}
 	for _, c := range cases {
 		expectErr(t, c.src, c.want)
@@ -75,10 +75,10 @@ console.print(length(u), length(v))
 
 func TestHeadTailClearOnlyOnList(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"let s:hashset<int> = {1}\nconsole.print(s.first())\n", "no first on hashset<int>"},
-		{"let d:dict<string, int> = {}\nconsole.print(d.last())\n", "no last on dict<string, int>"},
-		{"let s:string = \"甲\"\ns.clear()\n", "no clear on string"},
-		{"let s:hashset<int> = {1}\ns.clear()\n", "no clear on hashset<int>"},
+		{"let s:hashset<int> = {1}\nconsole.print(s.first())\n", "hashset<int> has no member first"},
+		{"let d:dict<string, int> = {}\nconsole.print(d.last())\n", "dict<string, int> has no member last"},
+		{"let s:string = \"甲\"\ns.clear()\n", "string has no member clear"},
+		{"let s:hashset<int> = {1}\ns.clear()\n", "hashset<int> has no member clear"},
 	}
 	for _, c := range cases {
 		expectErr(t, c.src, c.want)
@@ -105,7 +105,7 @@ console.print(d.get("无", miss)[0], length(miss))
 let d:dict<string, list<int>> = {}
 let got:list<int> = d.get("无", [9])
 console.print(length(got))
-`, "the copy read out is a read-only borrow and cannot be taken into a name, written into a field, or handed to the caller: use remove_at, d.take, or j.take to take out a position that can be removed")
+`, "cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at")
 	expectErr(t, `
 let d:dict<string, int> = {}
 console.print(d.get("无", null))
@@ -118,18 +118,18 @@ console.print(d.get(s, 1), s)
 	expectErr(t, `
 let d:dict<string, int> = {}
 console.print(d.get("无"))
-`, "get takes 2 arguments, got 1")
+`, "get takes 2 argument(s), got 1")
 	expectErr(t, `
 let xs:list<int> = [1]
 console.print(xs.get(0, 0))
-`, "no get on list<int>")
+`, "list<int> has no member get")
 }
 
 func TestPadAndFloatArities(t *testing.T) {
-	expectErr(t, `console.print("甲".pad_start(3))`, "pad_start takes 2 arguments, got 1")
+	expectErr(t, `console.print("甲".pad_start(3))`, "pad_start takes 2 argument(s), got 1")
 	expectErr(t, `console.print("甲".pad_end("x", "x"))`, "expected int, got string; types do not convert automatically")
-	expectErr(t, `console.print(text.to_float())`, "to_float takes 1 argument, got 0")
-	expectErr(t, `console.print(math.pi(1))`, "pi takes 0 arguments, got 1")
+	expectErr(t, `console.print(text.to_float())`, "to_float takes 1 argument(s), got 0")
+	expectErr(t, `console.print(math.pi(1))`, "pi takes 0 argument(s), got 1")
 	expectOK(t, `
 console.print("甲".pad_start(3, "○"), "甲".pad_end(3, "○"))
 console.print(text.to_float("1.5"), math.pi(), math.sine(0.0), math.cosine(0.0), math.natural_log(1.0), math.random_float() >= 0.0)

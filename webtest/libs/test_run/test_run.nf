@@ -1,26 +1,26 @@
-// test_run：脚本运行这一层，坐在 web_test 上面。
+// test_run: the script runner, layered on top of web_test.
 //
-// 脚本里认四个概念：组、条、步骤、两种钩子。一份用例文件对应一个组，组里那几条用例各写成
-// 同文件里的一个函数，靠一个整数序号 switch 分派（函数值当时不能进容器，所以清单写不成
-// "标题 → 函数"那张表）。重试写在脚本里，这一层没有"第几遍"这个概念。
+// A script has four concepts: group, case, step, and two kinds of hook. One case file is one group; each case in it is written as
+// a function in the same file and dispatched by an integer index in a switch (function values cannot be stored in containers, so there is no
+// 'title -> function' table). Retries belong to the script; this layer has no notion of a pass number.
 //
-// 三条语言事实决定了下面的写法：
-// ① 参数一律是只读借用，只读、不把值留下；文本给字段、进容器都是共用那一块，交进来之后
-//    原来那一个名字还在脚本那边手上，所以这一层不拷；
-// ② 顶层 `let` 可以在自己写的函数里重新赋值，脚本那边因此能把 `page` 放在顶层、每条用例覆盖一次；
-// ③ 函数的参数名不许与顶层名字重名。
-// 写在开括号里面的内容可以换行（容器与字典的每一项各占一行也收）。
+// Three language facts shape the code below:
+// 1. Parameters are read-only borrows: read but do not keep the value. Text assigned to a field or put in a container shares one block, and after it is passed in
+//    the original name still belongs to the script, so this layer does not copy it.
+// 2. A top-level `let` can be reassigned in a user function, so the script can keep `page` at top level and overwrite it once per case.
+// 3. A parameter name may not shadow a top-level name.
+// Content written inside opening brackets may span lines; one entry per line is accepted in containers and dictionaries.
 //
-// 另一条是编译出来的：包的门面只准交出这个包自己定义的东西（编译器原话
-// "Page 是别的包里的类型：门面只能导出这个包自己定义的类型"）。所以 `case_begin` 与
-// `group_begin` 返回的是**页号**，脚本那边写 `wt.page_at(那一个号)` 取回句柄；
-// 这一层的字段里也不放 `wt.Browser`，要浏览器句柄就当场叫 `wt.current_browser()`。
+// The compiler adds one more rule: a package facade may only export types defined in that package (the compiler says
+// 'Page is a type from another package; a facade can only export types defined in this package'). So `case_begin` and
+// `group_begin` return a **page index**, which the script turns back into a handle with `wt.page_at(index)`;
+// This layer also stores no `wt.Browser`; ask `wt.current_browser()` whenever a browser handle is needed.
 //
-// 产物（都写进 begin_run 给的那个目录，每次跑先清再写）：
-//   report.jsonl   一条用例一行，供机器读取
-//   report.txt     终端那一份，供人阅读
-//   case-3.png     失败那条用例的截图（3 是用例序号）
-//   case-3.txt     同一条用例当时的整页文字
+// Outputs, all written to the directory given to begin_run and cleared before each run:
+//   report.jsonl   one line per case, for machines
+//   report.txt     the terminal copy, for people
+//   case-3.png     screenshot of a failed case (3 is the case index)
+//   case-3.txt     full-page text for that same case
 
 import wt from "libs/web_test"
 
@@ -29,8 +29,8 @@ const state_pass:int = 1
 const state_fail:int = 2
 const state_skip:int = 3
 
-// JSON 里引号内的内容：转义交给标准库，两头加引号由自己完成。
-// 空句柄写成空字符串那一个值，不写 null：读报告的一侧不必防两种空。
+// Content inside JSON quotes: escaping is delegated to the standard library; this layer adds the surrounding quotes.
+// A null handle is written as the empty string, not null: the reader does not need to handle two kinds of empty.
 method quoted(value:string):string {
     if (value == null) {
         return "\"\""
@@ -67,10 +67,9 @@ method mark_of(state_name:string):string {
     return "x"
 }
 
-// 跑一批用例的句柄：记录这一趟的输出目录、当前哪一组、当前哪一条的进度，
-// 步骤、现场、报告都由它写入。脚本那边只调用它的成员，不访问里面的字段。
-// en: The handle that runs a batch of cases: it keeps this run's output directory, which group is current and how far the current case has got, and writes the steps, the scene and the report. The script only calls its members and never touches those fields.
-// 例：
+// A handle for one run of a batch: it records the output directory, the current group, the current case, and progress,
+// The handle that runs a batch of cases: it keeps this run's output directory, which group is current and how far the current case has got, and writes the steps, the scene and the report. The script only calls its members and never touches those fields.
+// Example:
 // let started: tr.Run = tr.begin_run("nf.exe", "profile", "out")
 export class Run {
     dir:string
@@ -94,22 +93,20 @@ export class Run {
     failed:int
     skipped:int
 
-    // —— 挑选 ——
+    // -- Selection --
 
-    // 空清单＝全部跑。名单由脚本那边从命令行解析出标题后交进这里。
-    // en: An empty list means everything runs. The script picks those titles out of its arguments and hands them over here.
-    // 实参是只读借用，留一份要自己拷：`slice` 出来的是新的一条 list，
-    // 里面的文本两边共用。
-    // 例：
-    // run.pick(["登录成功"])
+    // An empty list means everything runs. The script picks those titles out of its arguments and hands them over here.
+    // Arguments are read-only borrows; keeping a copy is explicit: `slice` returns a new list,
+    // while the text inside is shared by both sides.
+    // Example:
+    // run.pick(["login succeeded"])
     method pick(names:list<string>) {
         this.picks = names.slice(0, length(names))
     }
 
-    // 判断这个标题在不在挑选名单里；名单为空时全部算在内。
-    // en: Whether this title is on the picked list; with an empty list everyone is in.
-    // 例：
-    // console.print(run.picked("标题对了"))
+    // Whether this title is on the picked list; with an empty list everyone is in.
+    // Example:
+    // console.print(run.picked("title matches"))
     method picked(title:string):boolean {
         if (length(this.picks) == 0) {
             return true
@@ -122,13 +119,12 @@ export class Run {
         return false
     }
 
-    // —— 组 ——
+    // -- Group --
 
-    // 一组只执行一次的开场：记下组名与起始网址，开一只标签页给组内建立前置用（登录那一类），
-    // 返回那一页的**页号**（句柄由脚本那边 `wt.page_at(页号)` 取）。起始网址为空串时开 about:blank。
-    // en: The once-per-group opening: it records the group name and the start URL and opens one tab to build the group's preconditions (logging in and the like). The answer is that page's number, and the script turns it back into a handle with wt.page_at. An empty start URL opens about:blank.
-    // 例：
-    // let home: int = run.group_begin("登录这一组", "https://example.com/")
+    // A once-per-group opener: record the group name and start URL, then open a tab for group setup such as login,
+    // The once-per-group opening: it records the group name and the start URL and opens one tab to build the group's preconditions (logging in and the like). The answer is that page's number, and the script turns it back into a handle with wt.page_at. An empty start URL opens about:blank.
+    // Example:
+    // let home: int = run.group_begin("login group", "https://example.com/")
     method group_begin(name:string, url:string):int {
         this.group = name
         this.group_url = url
@@ -143,9 +139,8 @@ export class Run {
         return made.index
     }
 
-    // 收尾：关掉组里那只标签页。关不上不算错——组内的前置已经完成它的任务。
-    // en: The group's ending: closes the tab the group opened. Failing to close it is not an error, since the precondition has already done its job.
-    // 例：
+    // The group's ending: closes the tab the group opened. Failing to close it is not an error, since the precondition has already done its job.
+    // Example:
     // run.group_end()
     method group_end() {
         if (this.home_index < 0) {
@@ -160,13 +155,12 @@ export class Run {
         }
     }
 
-    // —— 条 ——
+    // -- Case --
 
-    // 一条用例的开头：在同一只浏览器里另开一只标签页（带着组内的登录态），返回它的页号。
-    // 页号记在这里，所以失败时的截图与整页文字不需要脚本参与。
-    // en: The start of one case: opens another tab in the same browser, so it carries the login the group established, and returns that page's number. The number is kept here, so the screenshot and the page text of a failed case need no help from the script.
-    // 例：
-    // let index: int = run.case_begin("标题对了")
+    // A case opener: open another tab in the same browser (carrying the group's login state) and return its page index.
+    // The start of one case: opens another tab in the same browser, so it carries the login the group established, and returns that page's number. The number is kept here, so the screenshot and the page text of a failed case need no help from the script.
+    // Example:
+    // let index: int = run.case_begin("title matches")
     method case_begin(title:string):int {
         this.order = this.order + 1
         this.case_name = title
@@ -187,18 +181,16 @@ export class Run {
         return made.index
     }
 
-    // 脚本里要记录哪一步就调用一次；通过的用例不打印步骤，失败的用例才列出已完成的步骤。
-    // en: Write one of these for each step you want recorded; a passing case prints nothing, while a failed one lists the steps it got through.
-    // 例：
-    // run.step("点开登录")
+    // Write one of these for each step you want recorded; a passing case prints nothing, while a failed one lists the steps it got through.
+    // Example:
+    // run.step("open login")
     method step(label:string) {
         let ms:int = ((time.elapsed() - this.begun) * 1000.0) as int
         this.steps.add(label + "  " + number.to_string(ms) + " 毫秒")
     }
 
-    // 标记这条用例通过；case_end 打印那一行并续写进报告。
-    // en: Marks this case passed; case_end prints the line and appends it to the reports.
-    // 例：
+    // Marks this case passed; case_end prints the line and appends it to the reports.
+    // Example:
     // run.case_pass()
     method case_pass() {
         if (this.state == state_open) {
@@ -206,10 +198,9 @@ export class Run {
         }
     }
 
-    // 结果以第一个 case_fail 为准；后来的调用（包括收尾里的失败）只追加一行，不改错误号。
-    // en: The first case_fail decides the result, so a later assertion failure cannot overwrite the message from the try/catch that already recorded what happened.
-    // 例：
-    // run.case_fail(205, "没等到那个元素")
+    // The first case_fail decides the result, so a later assertion failure cannot overwrite the message from the try/catch that already recorded what happened.
+    // Example:
+    // run.case_fail(205, "element not found")
     method case_fail(bad_code:int, bad_msg:string) {
         if (this.state == state_skip) {
             return
@@ -224,10 +215,9 @@ export class Run {
         }
     }
 
-    // 失败现场：一张截图、一份整页文字。抓取失败不另报错——报告里对应字段写空，
-    // 终端那句说明没拿到的是哪一样（连不上浏览器这类失败本来就没有页面可截）。
-    // en: The scene of a failure: one screenshot and the page's whole text. Failing to capture them is not reported separately, because the report says what the capture threw.
-    // 例：
+    // Failure scene: a screenshot and the full-page text. A capture failure is not a new error; the report field is left empty,
+    // The scene of a failure: one screenshot and the page's whole text. Failing to capture them is not reported separately, because the report says what the capture threw.
+    // Example:
     // run.take_scene()
     method take_scene() {
         let stem:string = this.dir + "/case-" + number.to_string(this.order)
@@ -252,9 +242,8 @@ export class Run {
         }
     }
 
-    // 一条用例的结尾：打印那一行、续进两份报告、关掉这一条自己的标签页。
-    // en: The end of one case: prints that line, appends the two reports, and closes the tab this case opened.
-    // 例：
+    // The end of one case: prints that line, appends the two reports, and closes the tab this case opened.
+    // Example:
     // run.case_end()
     method case_end() {
         let ms:int = ((time.elapsed() - this.begun) * 1000.0) as int
@@ -285,11 +274,10 @@ export class Run {
         this.close_case_page()
     }
 
-    // 跳过：报告里留一行，说明这条用例存在、本次未验证。跑不跑由脚本侧决定，
-    // 这个方法只负责写下那一行。
-    // en: Skips it: the report keeps one line so a reader can see the case exists and was not checked in this run.
-    // 例：
-    // run.skip("等那块后出来的", "这一条手工验")
+    // Skip: write one report line saying the case exists but was not verified this time. The script decides whether to run it;
+    // Skips it: the report keeps one line so a reader can see the case exists and was not checked in this run.
+    // Example:
+    // run.skip("waits for a later element", "manual check")
     method skip(title:string, reason:string) {
         this.order = this.order + 1
         this.skipped = this.skipped + 1
@@ -297,10 +285,9 @@ export class Run {
         this.write_line(0, title, "skip", reason, "", "", "")
     }
 
-    // 一份结果同时进两处：jsonl 一行、终端文本一行。
-    // en: One result goes to two places at once: a line of jsonl for machines and a line of terminal text for people.
-    // 例：
-    // run.write_line(12, "标题对了", "pass", "", "", "", "")
+    // One result goes to two places at once: a line of jsonl for machines and a line of terminal text for people.
+    // Example:
+    // run.write_line(12, "title matches", "pass", "", "", "", "")
     method write_line(ms:int, title:string, state_name:string, msg:string, shot_path:string, body_path:string, steps_text:string) {
         let group_name:string = this.group
         let record:string = one_line(group_name, title, state_name, ms, this.code, msg, shot_path, body_path, steps_text)
@@ -308,9 +295,8 @@ export class Run {
         this.lines.add("[" + mark_of(state_name) + "] " + group_name + " / " + title + "  " + msg + "  " + shot_path)
     }
 
-    // 关掉这一条自己开的标签页；关闭失败不另报错，收尾那一步会再处理一次。
-    // en: Closes the tab this case opened. A failed close is not reported here; the ending looks once more.
-    // 例：
+    // Closes the tab this case opened. A failed close is not reported here; the ending looks once more.
+    // Example:
     // run.close_case_page()
     method close_case_page() {
         if (this.case_index < 0) {
@@ -325,9 +311,8 @@ export class Run {
         }
     }
 
-    // 收场：打印总结那句、写终端文本报告、关闭浏览器；有失败用例时退出码为 1。
-    // en: The ending: prints the summary, writes the terminal report and closes the browser. A failed case still leaves the exit code at 1, so a batch can tell.
-    // 例：
+    // The ending: prints the summary, writes the terminal report and closes the browser. A failed case still leaves the exit code at 1, so a batch can tell.
+    // Example:
     // run.finish()
     method finish() {
         let total:int = this.passed + this.failed + this.skipped
@@ -343,9 +328,8 @@ export class Run {
     }
 }
 
-// 起一趟：清并建那个输出目录、起浏览器。三个入参与脚本那边从命令行读到的那三个一一对上。
-// en: Starts one run: the output directory is cleared and recreated and the browser is launched. The three arguments line up one for one with the three the script read off the command line.
-// 例：
+// Starts one run: the output directory is cleared and recreated and the browser is launched. The three arguments line up one for one with the three the script read off the command line.
+// Example:
 // let opening: tr.Run = tr.begin_run("nf.exe", "profile", "out")
 export method begin_run(exe:string, profile:string, dir:string):Run {
     let place:string = dir
@@ -355,9 +339,9 @@ export method begin_run(exe:string, profile:string, dir:string):Run {
     file.ensure_directories(place)
     let made:Run = new Run()
     made.dir = place
-    // 起浏览器。返回来的那一只不存：`Browser` 里一个字段也没有，连接与进程握在 web_test
-    // 包内那一份状态里，之后要句柄就当场叫 wt.current_browser()（这一层的字段里放不了
-    // 别的包的类型）。
+    // Start the browser. The returned handle is not stored: `Browser` has no fields; the connection and process are held in web_test's
+    // package-internal state, so ask wt.current_browser() whenever a handle is needed (this layer's fields cannot hold
+    // types from another package).
     wt.start(exe, profile)
     made.group = ""
     made.group_url = ""

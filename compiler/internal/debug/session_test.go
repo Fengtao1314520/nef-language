@@ -127,7 +127,7 @@ func TestStepOutWaitsForAShallowerFrame(t *testing.T) {
 	}
 }
 
-// 单步路上撞到断点也算停：over 本来不会在深一层停，断点说要停就得停。
+// Hitting a breakpoint while stepping counts as a stop: over would not stop in a deeper frame, but when a breakpoint says stop, it stops.
 func TestBreakpointWinsDuringAStep(t *testing.T) {
 	s := debug.New(sites)
 	s.SetBreakpoints("t.nf", []int{2})
@@ -142,8 +142,8 @@ func TestBreakpointWinsDuringAStep(t *testing.T) {
 	}
 }
 
-// 停在被调函数的 return 上再按下一句：函数返回，层数浅了一个位置，这一句要停在 caller 里。
-// 只认"同一层"的话这一条永远等不到，程序会一路跑完（端到端那一条测试就是这么红的）。
+// Stop at the callee's return, then step again: the function returns, the depth decreases by one, and the stop belongs in the caller.
+// Checking only "same depth" would never see this, and the program would run to completion (the end-to-end test is red for exactly that reason).
 func TestStepOverFromAReturnStopsInCaller(t *testing.T) {
 	s := debug.New(sites)
 	s.SetBreakpoints("t.nf", []int{3})
@@ -156,8 +156,8 @@ func TestStepOverFromAReturnStopsInCaller(t *testing.T) {
 	}
 }
 
-// 暂停：编辑器按下暂停键之后，下一条检查点就要停，理由报 pause。
-// 这一条能成立是因为跑的时候每句也回宿主问一次，只是平时答"走"。
+// Pause: after the editor presses pause, the next checkpoint stops with reason pause.
+// This works because every statement checks back with the host during execution, though normally the answer is "go".
 func TestPauseStopsAtTheNextStatement(t *testing.T) {
 	s := debug.New(sites)
 	s.Continue()
@@ -168,7 +168,7 @@ func TestPauseStopsAtTheNextStatement(t *testing.T) {
 	if s.Reason() != "pause" {
 		t.Errorf("停下来的理由该是 pause，得到 %q", s.Reason())
 	}
-	// 停过一次之后牌子要放下：再按继续就该一路跑，不该每句都停。
+	// After one stop the flag must be cleared: resuming should run to completion rather than stopping at every statement.
 	s.Continue()
 	if s.OnHit(2, 0x1000, 1) != debug.Run {
 		t.Error("暂停的牌子没放下")

@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// TestTextActionsRun 覆盖这一批接入的文本动作：大小写、去首尾空白、查找、替换、按码点取子串、
-// 拆成码点 list、把 list 拼接成串。期望串全部来自本机实际运行，不是手工推导。
+// TestTextActionsRun covers the wired-up text actions: case conversion, trimming, searching,
+// splitting into a code-point list, and joining a list back into text. Expected strings all come from actual local runs rather than hand derivation.
 func TestTextActionsRun(t *testing.T) {
 	got, code := run(t, `let mixed:string = "Hello, 世界 Abc"
 console.print(mixed.to_upper())
@@ -43,7 +43,7 @@ console.print(text.join("a,b,c".split(","), "+"))
 	}
 }
 
-// TestTextActionsThrow 固定越界与空句柄那两种运行期错误，错误码与别的检查同一套。
+// TestTextActionsThrow pins the two runtime errors, out of range and a null handle, using the same error codes as other checks.
 func TestTextActionsThrow(t *testing.T) {
 	cases := []struct {
 		name string
@@ -51,35 +51,35 @@ func TestTextActionsThrow(t *testing.T) {
 		want string
 		code int
 	}{
-		{"slice 反着写", "let s:string = \"中文abc\"\nconsole.print(s.slice(3, 1))\n", "出错了（10031）", 1},
-		{"slice 止越界", "let s:string = \"中文abc\"\nconsole.print(s.slice(0, 99))\n", "出错了（10031）", 1},
-		{"slice 起是负的", "let s:string = \"中文abc\"\nconsole.print(s.slice(0 - 1, 2))\n", "出错了（10031）", 1},
-		{"点空文本的东西", "let z:string = null\nconsole.print(z.trim())\n", "出错了（10092）", 1},
-		{"join 里有空句柄", "let z:string = null\nlet xs:list<string> = []\nxs.add(z)\nconsole.print(text.join(xs, \",\"))\n", "出错了（10092）", 1},
+		{"slice 反着写", "let s:string = \"中文abc\"\nconsole.print(s.slice(3, 1))\n", "error (10031)", 1},
+		{"slice 止越界", "let s:string = \"中文abc\"\nconsole.print(s.slice(0, 99))\n", "error (10031)", 1},
+		{"slice 起是负的", "let s:string = \"中文abc\"\nconsole.print(s.slice(0 - 1, 2))\n", "error (10031)", 1},
+		{"点空文本的东西", "let z:string = null\nconsole.print(z.trim())\n", "error (10092)", 1},
+		{"join 里有空句柄", "let z:string = null\nlet xs:list<string> = []\nxs.add(z)\nconsole.print(text.join(xs, \",\"))\n", "error (10092)", 1},
 	}
 	for _, one := range cases {
 		got, c := run(t, one.src)
 		if c != one.code || !strings.Contains(got, one.want) {
-			t.Fatalf("%s：got %q 码 %d，要含 %q 码 %d", one.name, got, c, one.want, one.code)
+			t.Fatalf("%s: got %q 码 %d，要含 %q 码 %d", one.name, got, c, one.want, one.code)
 		}
 	}
 }
 
-// TestJoinRefusesWhatItCannotDo 固定 text.join 的入参类型：它读的是文本句柄，
-// 收一个 list<int> 会在运行期把整数当地址用，所以这一条在编译期拒绝。
+// TestJoinRefusesWhatItCannotDo pins the argument types of text.join: it reads a text handle,
+// and a list<int> would make the runtime use an integer as an address, so this is refused at check time.
 func TestJoinRefusesWhatItCannotDo(t *testing.T) {
 	if err := compileErr("let ns:list<int> = [1, 2]\nconsole.print(text.join(ns, \",\"))\n"); err == nil ||
 		!strings.Contains(err.Error(), "list<string>") {
-		t.Fatalf("join 收非文本list该在编译期拦下：err=%v", err)
+		t.Fatalf("join 收非文本list该在编译期拦下: err=%v", err)
 	}
 	if err := compileErr("console.print(text.join(\"甲\", \",\"))\n"); err == nil ||
 		!strings.Contains(err.Error(), "list<string>") {
-		t.Fatalf("join 收整条文本该在编译期拦下：err=%v", err)
+		t.Fatalf("join 收整条文本该在编译期拦下: err=%v", err)
 	}
 }
 
-// TestTextActionsBorrow 验这些动作确实只读借用：走完原来那个名字还在，还能接着用。
-// 标准库那九组是唯一不接管的一批；这条规则一旦不成立，站上的例子全都得改。
+// TestTextActionsBorrow verifies these actions only take read-only borrows: the original name is still usable afterwards.
+// The nine standard-library groups are the only ones that do not take over a value; if this rule ever stops holding, every example on the site must change.
 func TestTextActionsBorrow(t *testing.T) {
 	got, code := run(t, `let s:string = "  abc  "
 let t1:string = s.trim()
@@ -92,8 +92,8 @@ console.print(text.join(items, "-"), length(items), items[0])
 	if got != want || code != 0 {
 		t.Fatalf("借用不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
-	// 借出去之后原名还能用；"把文本交给一个名字"也是同一道理：那一份是共用的，不作废
+	// After a read-only borrow the original name remains usable; handing text to a name follows the same rule: that value is shared, not invalidated.
 	if err := compileErr("let s:string = \"甲\"\nlet t:string = s\nconsole.print(s.trim())\n"); err != nil {
-		t.Fatalf("交出后的原名再点东西不该被拦：err=%v", err)
+		t.Fatalf("交出后的原名再点东西不该被拦: err=%v", err)
 	}
 }

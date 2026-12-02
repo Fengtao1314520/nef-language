@@ -14,13 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// dap.go 是 `nf dap` 那一条的入口。它有两种角色：不带文件就是跟编辑器说话的那一侧，
-// 带一份 .nf 加 --debuggee 端口号就是被调试的那个子进程（那一种角色在 dap_windows.go）。
-//
-// 分成两个进程是因为程序跑完会自己调用 exit 叫操作系统结束整个进程：
-// 同一进程里，程序一结束，跟编辑器的对话就跟着断了，连"程序结束了"这一句都发不出去。
-//
-// en: dap.go is the entry point of `nf dap`. It has two roles: with no file it is the side that
+// dap.go is the entry point of `nf dap`. It has two roles: with no file it is the side that
 // talks to the editor; with a .nf plus --debuggee and a port it is the debugged child process
 // (that role lives in dap_windows.go). Two processes because a finished program itself calls
 // exit and asks the operating system to end the whole process: inside one process, the moment
@@ -47,12 +41,7 @@ func cmdDAP(args []string) int {
 	return 0
 }
 
-// startDebuggee 起的还是自己这一个可执行文件，只是换了角色。
-// 程序往屏幕与标准错误上写的字逐段转给这一侧，由这一侧报成调试协议里的 output 事件。
-// throwStop 是 launch.json 里 breakOnThrow 那一个开关：它变成子进程自己的一号参数
-// （--break-on-throw），不混进程序的那几段参数里。
-//
-// en: startDebuggee launches the very same executable, only in the other role. The text the
+// startDebuggee launches the very same executable, only in the other role. The text the
 // program writes to the screen and to standard error is forwarded chunk by chunk to this side,
 // which reports it as Debug Adapter Protocol output events. throwStop is launch.json's
 // breakOnThrow switch: it becomes an argument of the child process itself (--break-on-throw)

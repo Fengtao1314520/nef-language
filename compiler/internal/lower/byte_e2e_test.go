@@ -35,7 +35,7 @@ console.print(big)
 	// Overflow check follows the result type: previously dividing two bytes had no check at all,
 	// and a divisor of 0 directly triggered a CPU hardware exception
 	zero, zc := run(t, "let a:byte = 5\nlet b:byte = 0\nconsole.print(a / b)\n")
-	if zc != 1 || !strings.Contains(zero, "error (10022): integer division by 0") {
+	if zc != 1 || !strings.Contains(zero, "error (10022): division by zero") {
 		t.Fatalf("byte divided by 0 should report 10022: got %q code %d", zero, zc)
 	}
 }
@@ -77,12 +77,12 @@ console.print(z)
 	}
 	for _, c := range cases {
 		out, oc := run(t, c.src)
-		if oc != 1 || !strings.Contains(out, "error (10013): out of byte's value range") {
+		if oc != 1 || !strings.Contains(out, "error (10013): value out of range for byte") {
 			t.Fatalf("%s: should throw 10013, got %q code %d", c.name, out, oc)
 		}
 	}
 
-	// 接得住：抛出来的 10013 号能用 catch 接，接住块里报的是那一个号
+	// Catchable: the raised 10013 can be caught, and the catch block reports that code
 	kept, kc := run(t, `
 let m:int = 300
 try {
@@ -92,25 +92,25 @@ try {
     console.print(code, msg)
 }
 `)
-	if kc != 0 || strings.TrimSpace(kept) != "10013 超出了 byte 的值域" {
-		t.Fatalf("10013 号该接得住：got %q 码 %d", kept, kc)
+	if kc != 0 || strings.TrimSpace(kept) != "10013 value out of range for byte" {
+		t.Fatalf("10013 号该接得住: got %q 码 %d", kept, kc)
 	}
 }
 
-// TestByteLiteralStillRefused 覆盖编译期那一半：字面量的值此刻就确定，不必留到运行期验证。
+// TestByteLiteralStillRefused covers the check-time half: a literal's value is already known, so there is no need to wait for run-time validation.
 func TestByteLiteralStillRefused(t *testing.T) {
 	if err := compileErr("console.print(300 as byte)\n"); err == nil ||
-		!strings.Contains(err.Error(), "byte 只能装 0～255，这里是 300") {
-		t.Fatalf("300 as byte 该在编译期就报：err=%v", err)
+		!strings.Contains(err.Error(), "byte can only hold 0-255, got 300") {
+		t.Fatalf("300 as byte 该在编译期就报: err=%v", err)
 	}
 	got, code := run(t, "let b:byte = 200 as byte\nconsole.print(b)\n")
 	if code != 0 || strings.TrimSpace(got) != "200" {
-		t.Fatalf("200 as byte 该照过：got %q 码 %d", got, code)
+		t.Fatalf("200 as byte 该照过: got %q 码 %d", got, code)
 	}
 }
 
-// TestByteFieldHoldsItsRange 说明 guardByte 那句"byte 位置里的值总是合法"的依据：
-// 字段按 1 字节存储，读出来做零扩展；struct 与 class 里的 byte 字段都只会在 0～255 之内。
+// TestByteFieldHoldsItsRange explains the basis of the guardByte check: "a value in a byte slot is
+// always valid" - fields are stored in one byte and read with zero extension, so byte fields in structs and classes only ever hold 0 to 255.
 func TestByteFieldHoldsItsRange(t *testing.T) {
 	got, code := run(t, `
 struct Box {

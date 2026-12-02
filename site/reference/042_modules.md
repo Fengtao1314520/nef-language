@@ -47,7 +47,7 @@ console.print(helper(3))   // 6
 `export const` 导出的是一个改不动的值：任何文件引入之后都只能读取，写入它是编译错误。要让几个文件共用同一个**可变的**值，只有下面 `shared` 这一种写法。
 
 ```nf-bad
-export let count:int = 0     // 报：顶层的 let 不能 export：跨文件共用一份可变的要写 export shared
+export let count:int = 0     // 报：cannot export top-level 'let'; use 'export shared' for shared mutable state
 ```
 
 ## 顶层语句在哪跑

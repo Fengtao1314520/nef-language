@@ -84,10 +84,10 @@ func newTarget() (*debug.Target, []byte) {
 	put64(mem, frame-8, 42)
 	put64(mem, frame-16, textA)
 	put64(mem, frame-24, mathBits(1.5))
-	// Value 收的是"槽在哪"，不是"东西在哪"：句柄那个位置装的才是指针。
+	// Value takes "where the slot is", not "where the object is": the handle's location holds the pointer.
 	put64(mem, frame-48, listA)
 	put64(mem, frame-56, dictA)
-	// 顶层那两个位置：一个是整数，一个是一段文本的句柄。第三格没给地址，该被跳过。
+	// The two top-level locations: one integer and one handle to a text object. The third slot has no address and is skipped.
 	put64(mem, staticA, 7)
 	put64(mem, staticA+8, textA+0x100)
 
@@ -108,7 +108,7 @@ func newTarget() (*debug.Target, []byte) {
 		{Slot: 2, Name: "没摆好", Kind: "int", Type: "int", File: "t.nf", Line: 8},
 	}}
 	tg := debug.NewTarget(debug.Block{Base: base, Bytes: mem}, base, sites, prog)
-	// 槽号 → 地址那一张表由命令行那一侧填（它手里才有映像基址与数据段的起点）。
+	// The slot → address table is filled in by the command-line side, which alone holds the image base and data-section start.
 	tg.Statics = []uintptr{staticA, staticA + 8, 0}
 	return tg, mem
 }
@@ -136,7 +136,7 @@ func TestValueReadsEachKind(t *testing.T) {
 	}
 }
 
-// 顶层那些名字不在任何一帧上，编辑器的"静态"那一栏问的是这一张表；没给地址的那个位置不列。
+// Top-level names are not on any frame; the editor's "static" scope queries this table, and locations without an address are omitted.
 func TestGlobalsListsTheStaticSlots(t *testing.T) {
 	tg, _ := newTarget()
 	got := tg.Globals()
@@ -151,18 +151,18 @@ func TestGlobalsListsTheStaticSlots(t *testing.T) {
 			t.Errorf("%s = %q，要 %q", l.Name, l.Value, w)
 		}
 	}
-	// 悬停问的是同一个名字：帧上没有，就该落到静态槽那一条路上。
+	// Hover asks about the same name: if it is absent from the frame, the lookup must fall through to the static-slot path.
 	f := tg.Stack(frame, codegen.Site{})[0]
 	if v, ok := tg.Evaluate(f, "tag"); !ok || v != `"甲乙"` {
 		t.Errorf("悬停顶层的 tag 该得到 \"甲乙\"，得到 %q（查到没有：%v）", v, ok)
 	}
-	// 帧上的名字优先：同名时看到的是这一帧里那一个，不是顶层的那一个。
+	// A name on the frame wins: with a duplicate name, the frame's value is shown rather than the top-level one.
 	if v, ok := tg.Evaluate(f, "n"); !ok || v != "42" {
 		t.Errorf("悬停帧上的 n 该得到 42，得到 %q（%v）", v, ok)
 	}
 }
 
-// 空句柄就是 null；没写过的槽里是个不像句柄的数，要说清是按整数看的，别装作是个对象。
+// A null handle is null; an unwritten slot holds a number that does not look like a handle, which must be reported as an integer rather than disguised as an object.
 func TestValueOnNullAndGarbage(t *testing.T) {
 	tg, mem := newTarget()
 	put64(mem, frame-32, 0)
@@ -179,7 +179,7 @@ func TestValueOnNullAndGarbage(t *testing.T) {
 	}
 }
 
-// 悬停要能按名字问一个位置：鼠标停在 n 上，编辑器发一条求值请求，这一侧拿名字去那一帧查。
+// Hover must look up a location by name: the mouse rests on n, the editor sends an evaluate request, and this side looks up the name in that frame.
 func TestEvaluateLooksUpANameInAFrame(t *testing.T) {
 	tg, _ := newTarget()
 	frame0 := tg.Stack(frame, codegen.Site{})[0]
@@ -195,7 +195,7 @@ func TestEvaluateLooksUpANameInAFrame(t *testing.T) {
 	}
 }
 
-// 看内存：从某个地址抄一段字节出来，抄不动要说抄不动，别返回一串零。
+// Memory view: copy a run of bytes from an address and report failure if they cannot be read, rather than returning zeros.
 func TestMemoryReadsRawBytes(t *testing.T) {
 	tg, _ := newTarget()
 	got, ok := tg.Memory(frame-8, 4)
@@ -230,8 +230,8 @@ func TestStackWalksTheFrameChain(t *testing.T) {
 	}
 }
 
-// 停在 twice 第 3 行时，栈顶那个位置该说第 3 行，不是把它上一层的行号报上来；
-// 第二帧的位置 = 从第 0 帧的 [rbp+8] 读回来的那一个返回地址（第 0 帧就是在那一句里调用出去的）。
+// Stopped at line 3 of twice, the top frame must report line 3, not the caller's line;
+// the second frame's position is the return address read from frame 0's [rbp+8] (frame 0 made the call at that statement).
 func TestStackTopUsesTheStoppedSite(t *testing.T) {
 	tg, _ := newTarget()
 	top := codegen.Site{ID: 2, Func: "twice", Offset: site1, File: "t.nf", Line: 3, Col: 5}
@@ -244,11 +244,11 @@ func TestStackTopUsesTheStoppedSite(t *testing.T) {
 	}
 }
 
-// TestChildrenListsContainerElements 钉住变量栏展开：一个 list 的三个元素各成一项，
-// 名字是下标、值是元素本身、地址指到数据块里那个位置，编辑器点开还能继续读。
+// TestChildrenListsContainerElements pins variable-pane expansion: each of a list's three elements becomes one item,
+// named by index, valued as the element itself, addressed at its place in the data block, and still expandable by the editor.
 func TestChildrenListsContainerElements(t *testing.T) {
 	tg, mem := newTarget()
-	// 借一个空闲位置放 listA 句柄：Children 读的是"这个位置里存着的句柄"。
+	// Borrow a spare location for the listA handle: Children reads "the handle stored in this location".
 	slot := uintptr(staticA + 0x200)
 	put64(mem, slot, listA)
 	kids := tg.Children(slot, "list<int>")

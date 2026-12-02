@@ -14,17 +14,17 @@ func TestFoldingCoversBlocksCommentsAndImports(t *testing.T) {
 	const text = `import { helper } from "./util.nf"
 import { more } from "./more.nf"
 
-// 这一行是要折的
-// 连着第二行
+// This line folds.
+// This is the second line.
 class Note {
     method shout():string {
         return this.body
     }
 }
 
-/* 块注释
-   第二行还在里面 */
-let body:string = "甲"
+/* block comment
+   still inside on line two */
+let body:string = "a"
 `
 	ranges := FoldingRanges("p.nf", text)
 	var kinds = map[string]int{}

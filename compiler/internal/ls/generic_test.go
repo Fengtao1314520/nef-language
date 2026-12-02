@@ -53,7 +53,7 @@ func TestCompletionAfterDotOnAnInstance(t *testing.T) {
 }
 
 // TestSignatureHelpNamesTheInstance pins that help shows the instance each call reaches:
-// twice(1) reads twice(v: int): int, twice("甲") reads twice(v: string): string.
+// twice(1) reads twice(v: int): int, twice("first") reads twice(v: string): string.
 func TestSignatureHelpNamesTheInstance(t *testing.T) {
 	two := `method twice<Element>(v:Element):Element {
     return v
@@ -78,12 +78,8 @@ let s:string = twice("甲")
 	}
 }
 
-// TestSignatureHelpForMethodWithOwnParameters 钉住方法自己带一层类型参数时的提示：
-// `c.take("乙")` 答的是 `Cell<int>.take(k: string): string`，
-// 括号里再写一格时也是同一只实例（键带着两层实参，展示只给人看的那一串）。
-//
-// en: TestSignatureHelpForMethodWithOwnParameters pins help for a method carrying its own
-// parameters: c.take("乙") answers Cell<int>.take(k: string): string, and the same instance
+// TestSignatureHelpForMethodWithOwnParameters pins help for a method carrying its own
+// parameters: c.take("second") answers Cell<int>.take(k: string): string, and the same instance
 // shows while typing the next slot - the key holds both argument layers, the display only the
 // reader-facing one.
 func TestSignatureHelpForMethodWithOwnParameters(t *testing.T) {
@@ -98,15 +94,10 @@ func TestSignatureHelpForMethodWithOwnParameters(t *testing.T) {
 	}
 }
 
-// TestGenericNamesInEditor 钉住名字那一栏与悬停各答什么：名字栏里 `twice` 只列一条，
-// 写的是模板的签名（`twice(v: Element): Element`，类型参数的名字留着）；
-// 悬停在 `twice(1)` 上答的是这一次调用落到的那一只实例（`twice(v: int): int`），
-// 换成 `twice("甲")` 就换成 `twice(v: string): string`。
-//
-// en: TestGenericNamesInEditor pins what the name column and hover each answer: the column lists
+// TestGenericNamesInEditor pins what the name column and hover each answer: the column lists
 // twice once, with the template's signature (twice(v: Element): Element - the parameter's own name
 // kept), while hover on twice(1) answers the instance that call reaches (twice(v: int): int) and
-// twice("甲") answers twice(v: string): string.
+// twice("first") answers twice(v: string): string.
 func TestGenericNamesInEditor(t *testing.T) {
 	text := genericSrc + "twic\n"
 	got := Completion("/p/sample.nf", text, cursorAfter(text, "twic"))

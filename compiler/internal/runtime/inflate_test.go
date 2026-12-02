@@ -179,7 +179,7 @@ func TestInflateLevels(t *testing.T) {
 }
 
 func TestInflateMultiBlock(t *testing.T) {
-	// 足够大且多样，逼出多个 deflate 块。
+	// Large and varied enough to force multiple deflate blocks.
 	var sb strings.Builder
 	for i := 0; i < 5000; i++ {
 		fmt.Fprintf(&sb, "row %d: %x %x\n", i, i*2654435761, i*40503)

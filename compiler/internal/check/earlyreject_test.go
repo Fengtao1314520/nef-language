@@ -43,9 +43,9 @@ console.print(length(b))`, "length cannot count Bag: only list, dict, hashset, s
 // Placing null in the object position in a declaration is a different matter - that is a nullable
 // reference type, still legal.
 func TestNullCannotBeBoxed(t *testing.T) {
-	expectErr(t, `console.print(null as object)`, "null cannot be boxed: boxing holds that one value, and a null handle has no value to hold")
+	expectErr(t, `console.print(null as object)`, "null cannot be boxed: boxing stores a value, and a null handle has none")
 	expectErr(t, `let p:object = null as object
-console.print(p)`, "null cannot be boxed: boxing holds that one value, and a null handle has no value to hold")
+console.print(p)`, "null cannot be boxed: boxing stores a value, and a null handle has none")
 	expectOK(t, `let p:object = null
 console.print(p)`)
 }
@@ -62,7 +62,7 @@ func TestStructFieldCycleRefused(t *testing.T) {
 struct B {
     a:A
 }
-console.print(1)`, "struct A's fields form a cycle")
+console.print(1)`, "circular field dependency in struct 'A'")
 	// Three looping around also counts; one cycle is reported once, on the shortest-named one in
 	// the cycle closing its field
 	expectErr(t, `struct P {
@@ -74,7 +74,7 @@ struct Q {
 struct R {
     p:P
 }
-console.print(1)`, "struct P's fields form a cycle")
+console.print(1)`, "circular field dependency in struct 'P'")
 	// A field written on an alias: the cycle must be recognized by the name resolved all the way
 	// down
 	expectErr(t, `struct S1 {
@@ -84,7 +84,7 @@ struct S2 {
     s:S1
 }
 type Mid = S2
-console.print(1)`, "struct S1's fields form a cycle")
+console.print(1)`, "circular field dependency in struct 'S1'")
 	for _, src := range []string{
 		// Value types nested layer by layer without looping back still compile
 		`struct Inner {
@@ -95,7 +95,7 @@ struct Outer {
     s:string
 }
 console.print(1)`,
-		// class 那一侧不受这一条约束：字段里放的是句柄，两只互相指着也照样装得完
+		// The class side is not bound by this rule: fields hold handles, so two classes pointing at each other can still be constructed.
 		`class A9 {
     b:B9
 }
@@ -106,12 +106,12 @@ console.print(1)`,
 	} {
 		expectOK(t, src)
 	}
-	// struct 字段放 class 本来就被另一条规则拒绝，这一条确认报的不是环
+	// A struct field holding a class is already rejected by another rule; this test confirms the message is not the cycle one.
 	expectErr(t, `class Leaf {
     v:int
 }
 struct Boxed {
     l:Leaf
 }
-console.print(1)`, "struct 的字段只能放值类型、string 或另一个 struct，这里是 Leaf")
+console.print(1)`, "struct field must be a value type, string, or struct, got Leaf")
 }

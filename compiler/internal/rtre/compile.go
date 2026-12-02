@@ -290,7 +290,7 @@ func (c *compiler) atom() (frag, error) {
 }
 
 // escape recognises the six classes and their uppercase negations; everything else is taken
-// literally (`\\`, `\.`, `\*`, `\[`, `\日` ...).
+// literally (`\\`, `\.`, `\*`, `\[`, `\é` ...).
 func (c *compiler) escape() (frag, error) {
 	r, n := c.r()
 	if r < 0 || n == 0 {

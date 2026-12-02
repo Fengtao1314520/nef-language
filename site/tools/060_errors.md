@@ -97,35 +97,35 @@ hello.nf 第 7 行第 10 列：bag 是 export shared 的名字，只能就地用
 ## 类型与标注
 
 ```nf-bad
-let f:float = 1    // 报：这里要的是 float，给的是 int；类型之间不自动转换
+let f:float = 1    // 报：expected float, got int; types do not convert automatically
 ```
 
 ```nf-bad
-let x = 1    // 报：声明 x 必须标类型
+let x = 1    // 报：declaration of x requires an explicit type annotation
 ```
 
 ```nf-bad
-console.print(7.5 % 2)    // 报：% 两边必须是同一类型：float 与 int
+console.print(7.5 % 2)    // 报：operands of % must have the same type: float and int
 ```
 
 ```nf-bad
-console.print(length(5))    // 报：length 数不了 int：只有 list、dict、hashset、string 与 bytes 这五样有长度
+console.print(length(5))    // 报：length cannot count int: only list, dict, hashset, string, and bytes have a length
 ```
 
 ```nf-bad
-let b:byte = 300    // 报：byte 只能装 0～255，这里是 300
+let b:byte = 300    // 报：byte can only hold 0-255, got 300
 ```
 
 ```nf-bad
-let x:int = 1e9    // 报：数字后面直接跟了名字（1e 认不出）
+let x:int = 1e9    // 报：invalid identifier suffix on numeric literal 1e
 ```
 
 ```nf-bad
-let n:int = 0644    // 报：0644 这种 0 开头的写法不认：没有八进制，要写十进制就照实写
+let n:int = 0644    // 报：leading zero in integer literal 0644 is not allowed (octal literals are not supported)
 ```
 
 ```nf-bad
-console.print(null as object)    // 报：null 装不进盒子：装箱装的是那一个值，空句柄没有值可装
+console.print(null as object)    // 报：null cannot be boxed: boxing stores a value, and a null handle has none
 ```
 
 需要空的盒子时不必装箱：`let p:object = null` 是合法声明，这个类型本身允许空值。
@@ -134,19 +134,19 @@ console.print(null as object)    // 报：null 装不进盒子：装箱装的是
 
 ```nf-bad
 let j:Json = json.parse("1")
-let o:object = j as object    // 报：Json 装不进盒子：盒子只装 class、struct 和值类型，要混装就一个一个装进去
+let o:object = j as object    // 报：cannot box Json: a box holds class, struct, or value types; store each value separately
 console.print(o)
 ```
 
 ```nf-bad
 let o:object = 5 as object
-let xs:list<int> = o as list<int>    // 报：盒子里没有 list<int>：它进不了盒子，也拆不出来
+let xs:list<int> = o as list<int>    // 报：a box cannot contain list<int>: it cannot be boxed or unboxed
 console.print(xs)
 ```
 
 ```nf-bad
 let j:Json = json.parse("1")
-console.print(j is Json)    // 报：is 的右边只能写盒子里可能装的那个类型
+console.print(j is Json)    // 报：the right operand of is must be a type that can be stored in a box
 ```
 
 `as` 的方向也会检查：`enum` 只能取出数值，不能从整数转回枚举。`100 as Err` 报 `int 不能 as 成 Err`。
@@ -155,7 +155,7 @@ console.print(j is Json)    // 报：is 的右边只能写盒子里可能装的�
 
 ```nf-bad
 let x:int = 1
-let x:int = 2    // 报：这一层里已经有 x
+let x:int = 2    // 报：'x' is already declared in this scope
 ```
 
 外层已有 `x` 时，块内再声明一个 `x` 同样不允许，报的是 `x 与外层的名字重名：不做内层顶掉外层`。
@@ -166,7 +166,7 @@ let x:int = 2    // 报：这一层里已经有 x
 class C {
     x:int
 
-    method x(v:int):int { return v }    // 报：x 已经有同名成员（第 2 行）：字段与方法共用一个名字空间
+    method x(v:int):int { return v }    // 报：duplicate member 'x' (previously declared at line 2)
 }
 ```
 
@@ -179,7 +179,7 @@ export method h(i:int):int { return i }
 
 ```nf-bad
 // main.nf
-import { h } from "./util.nf"    // 报：import 了 h 却没用到
+import { h } from "./util.nf"    // 报：imported 'h' is unused
 
 console.print(1)
 ```
@@ -212,7 +212,7 @@ export method make():Pair {
 
 ```nf-bad
 import greet from "libs/greet"
-import { Pair } from "./libs/greet/greet.nf"    // 报：./libs/greet/greet.nf 在包里面：引包要写 import 包名 from "…"，花括号那一套是给工程里的文件用的
+import { Pair } from "./libs/greet/greet.nf"    // 报：'./libs/greet/greet.nf' belongs to a package; use 'import <alias> from "..."' instead of named imports
 
 let p:greet.Pair = greet.make()
 console.print(p.left)
@@ -238,7 +238,7 @@ import { far } from "../../util.nf"
 
 export method value():int {
     return far()
-}    // 报：包里的文件只能引同一个包里的文件：../../util.nf 不在这个包里面
+}    // 报：package file cannot import '../../util.nf' from outside its own package
 ```
 
 ```nf-bad
@@ -261,7 +261,7 @@ console.print(greet.value())
 // libs/cart/cart.nf
 import item from "libs/item"
 
-export method one():item.Pair {    // 报：Pair 是别的包里的类型：门面只能导出这个包自己定义的类型
+export method one():item.Pair {    // 报：package entry file cannot export type 'Pair' from another package
     return item.make()
 }
 ```
@@ -297,13 +297,13 @@ console.print(cart.one().left)
 下面两句把两种引入写法用反了：第一句不带花括号，引入的却是工程里的文件；第二句带花括号，引入的却是包。
 
 ```nf-bad
-import util from "./util.nf"    // 报：引自己工程里的文件要写 import { 名字 } from "./util.nf"，不带花括号那一种是引包
+import util from "./util.nf"    // 报：relative import "./util.nf" requires braces (use 'import { name } from ...')
 
 console.print(1)
 ```
 
 ```nf-bad
-import { twice } from "libs/greet"    // 报：libs/greet：花括号那一种引的是工程里的文件，路径要 ./ 或 ../ 开头；引包写 import 包名 from "libs/包名"
+import { twice } from "libs/greet"    // 报：named import path 'libs/greet' must start with './' or '../'; use 'import <alias> from "..."' to import a package
 
 console.print(1)
 ```
@@ -320,7 +320,7 @@ class Note {
 }
 
 let items:list<Note> = [new Note(body: "甲")]
-let one:Note = items[0]    // 报：读出来的那一份是只读借用，不能收到名字里、写进字段或者交给调用方：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来
+let one:Note = items[0]    // 报：cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at
 ```
 
 元素是文本时这一句写得出来：`let one:string = items[0]` 共用的是同一块，容器那个位置不动。元素是可变的那一种就必须摘出来：`let one:Note = items.remove_at(0)`。
@@ -337,7 +337,7 @@ class Hold {
     item:Bag
 }
 method hand(h:Hold):Bag {
-    return h.item    // 报：参数 h 是只读借用，不能把里面的东西交出去
+    return h.item    // 报：parameter h is a read-only borrow; its contents cannot be handed out
 }
 let h:Hold = new Hold(item: new Bag(n: 1))
 console.print(h.item.n)      // 顺着字段读一次，那个位置不动
@@ -358,7 +358,7 @@ class Bag {
 
 method shout_all(items:list<Bag>, cs:list<Bag>) {
     for (one:Bag in items) {
-        cs.add(one)    // 报：one 是遍历交出的只读借用，不能交给参数
+        cs.add(one)    // 报：one is a read-only borrow from iteration and cannot be passed as an argument
     }
 }
 ```
@@ -367,7 +367,7 @@ method shout_all(items:list<Bag>, cs:list<Bag>) {
 
 ```nf-bad
 method relay(xs:list<list<int>>, one:list<int>) {
-    xs.add(one)    // 报：参数 one 是只读借用，不能交给要拿走的那个参数
+    xs.add(one)    // 报：parameter one is a read-only borrow and cannot be passed to a parameter that takes ownership
 }
 
 relay([], [1])
@@ -400,7 +400,7 @@ class Outer {
 }
 let items:list<Outer> = [new Outer(inner: new Inner(v: 1))]
 for (o:Outer in items) {
-    let a:Inner = o.inner    // 报：遍历交出的 o 是只读借用，不能把里面的东西交出去
+    let a:Inner = o.inner    // 报：o handed out by iteration is a read-only borrow; its contents cannot be handed out
     console.print(a.v)
 }
 ```
@@ -414,7 +414,7 @@ class Bag {
     n:int
 
     method out():Bag {
-        return this    // 报：this 是方法接收者的只读借用，不能交出去
+        return this    // 报：'this' is a read-only borrow of the method receiver and cannot be handed out
     }
 }
 ```
@@ -434,13 +434,13 @@ class Bag {
 ```nf-bad
 method g():int {
     console.print(1)
-}    // 报：g 标了返回类型 int，但有一条路没 return
+}    // 报：missing return in 'g' (expected int)
 ```
 
 实参位置只写一个 `null` 也不行：`null` 是值不是类型，这个位置上没有类型可言：
 
 ```nf-bad
-console.print(null)    // 报：裸的 null 不能当实参：它自己不是一个类型，那一个位置上没有形状。要判空就写 x == null；要打印一个空句柄，先给它一个类型（let none:Bag = null）
+console.print(null)    // 报：a bare null cannot be passed as an argument: null has no type and the parameter has no declared type. test for null with x == null; to print a null handle, give it a type first (let none: Bag = null)
 ```
 
 要判空就写 `if (x == null)`；要输出一个空句柄，先给它类型（`let none:Bag = null`，再 `console.print(none)`）。
@@ -455,7 +455,7 @@ struct P {
     y:int
 }
 
-let p:P = P { x: 1 }    // 报：P 的字段 y 没给值：字面量要把字段列全
+let p:P = P { x: 1 }    // 报：P's field y was not given a value: a literal must list all fields
 ```
 
 `class` 用括号给初值时规则相同，报的是 `new Counter 给了初值就得把字段给全，m 没给`。
@@ -469,7 +469,7 @@ class Note {
 
 struct Holder {
     n:Note
-}    // 报：struct 的字段只能放值类型、string 或另一个 struct，这里是 Note
+}    // 报：struct field must be a value type, string, or struct, got Note
 ```
 
 句柄型的值放进字段后，拷贝对象时只复制这个句柄，两个名称就共用同一个对象。
@@ -485,7 +485,7 @@ class Circle base Shape {
     r:float
 
     method name():string { return "圆" }
-}    // 报：Circle 没写出接口 Shape 声明的 area
+}    // 报：type 'Circle' does not implement interface 'Shape': missing method 'area'
 ```
 
 接口里写 `add(v:int):int`，实现写成 `add(w:int):int` 报 `Bag.add 的第 1 个参数该叫 v`。
@@ -494,7 +494,7 @@ class Circle base Shape {
 
 ```nf-bad
 interface Adder {
-    method add(v:int):int    // 报：接口里的方法声明不写 method，只写签名
+    method add(v:int):int    // 报：interface method declaration must omit 'method' keyword
 }
 ```
 
@@ -509,7 +509,7 @@ struct B {
     a:A
 }
 
-console.print(1)    // 报：struct A 的字段绕成了环
+console.print(1)    // 报：circular field dependency in struct 'A'
 ```
 
 环报在完成环形引用的那个字段上，一个环只报一次。报出的类型名是环上最短的名字，所以 `A` 与 `B` 互相引用时报的是 `struct A 的字段绕成了环`。
@@ -526,53 +526,53 @@ method f(d:D) {
         D.a { console.print(1) }
         D.b { console.print(2) }
     }
-}    // 报：switch 漏了 D 的成员，又没写 default
+}    // 报：non-exhaustive switch on enum 'D'; add missing cases or 'default'
 ```
 
 ```nf-bad
-throw (20000, "x")    // 报：throw 的码从 0 写到 9999，20000 落在语言自己那一段（10000 往上）
+throw (20000, "x")    // 报：throw codes must be between 0 and 9999, 20000 is in the language-reserved range (10000 and above)
 ```
 
 ```nf-bad
-let x:int = throw (100, "a")    // 报：throw 是语句，只能自成一条，不能出现在取值的位置
+let x:int = throw (100, "a")    // 报：throw is a statement and cannot appear in an expression position
 ```
 
 `exit` 的码遵守同一条规则：`exit (10000, "不对")` 报 `exit 的码从 0 写到 9999，10000 落在语言自己那一段（10000 往上）`。这个错误同样发生在编译期，程序不会开始运行。`exit (0, "跑完了")` 是允许的写法：打印一句话，再正常结束。
 
 ```nf-bad
-console.print(1 << 70)    // 报：移位量只能在 0～63 之间，这里写了 70
+console.print(1 << 70)    // 报：shift count must be between 0 and 63, got 70
 ```
 
 ```nf-bad
 let s:int = 8
-console.print(1 << s)    // 报：移位量只能写 byte 或一个 0～255 的整数，这里是 int
+console.print(1 << s)    // 报：shift count must be a byte or an integer from 0 to 255, got int
 ```
 
 ```nf-bad
-let d:dict<float, int> = {}    // 报：float 不能当 dict 的键：NaN 不等于自己，这个键永远查不中
+let d:dict<float, int> = {}    // 报：type float cannot be used as dict key: float keys are not allowed because NaN != NaN
 ```
 
 ```nf-bad
 if (null == 1) {
     console.print(1)
-}    // 报：null 只能和引用类型比，这里是 int
+}    // 报：null can only be compared with a reference type, got int
 ```
 
 ```nf-bad
 enum D { a, b }
 method pick():D {
     return 1 as D
-}    // 报：int 不能 as 成 D
+}    // 报：cannot convert int to D with as
 ```
 
 ```nf-bad
 let s:string = "abc"
-s[0] = 'X'    // 报：string 不可变，不能改其中一格
+s[0] = 'X'    // 报：cannot assign to index of immutable string
 ```
 
 ```nf-bad
 let xs:list<list<int>> = [[1, 2]]
-xs[0][0] = 7    // 报：中间那个位置读了不拿走，改不到它的下一层：要改就先把它从容器里摘出来
+xs[0][0] = 7    // 报：cannot mutate nested reference through borrowed container element; extract it first
 ```
 
 接口名称不能出现在需要类型的地方（变量、参数、返回值、容器元素）：报的是 `Shape 是接口名，不能当类型写`。

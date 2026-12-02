@@ -10,13 +10,13 @@ import (
 	"neflang.org/nf/internal/rtfloat"
 )
 
-// TestFloatToStringMatchesPrint 固定最容易做错的对应关系：`number.to_string(x)`
-// 与 `console.print(x)` 的输出必须逐字相同。两者共用同一算法（putFloat 的两个去向），
-// 差别只在收尾：一个写 stdout，一个把同一串字节包成文本对象。
-//
-// 因此这里不写死期望串，而是三重互查：to_string 的行 == print 的行，
-// 两行都要 == Go 侧逐值核对过的 rtfloat.Shortest。特殊值（±0、±Inf、NaN）也在用例里；
-// 它们走 fixedOut 那条独立出口，是最容易只改一侧的分叉。
+// TestFloatToStringMatchesPrint pins the easiest correspondence to get wrong: `number.to_string(x)`
+// and `console.print(x)` must produce byte-for-byte identical output. They share one algorithm (the
+// two destinations of putFloat), differing only at the end: one writes stdout, the other wraps the
+// same bytes as a text object.
+// So no expected string is hardcoded here; instead there are three cross-checks: to_string's line
+// equals print's line, and both equal rtfloat.Shortest checked value by value on the Go side. Special
+// values (±0, ±Inf, NaN) are in the cases too; they take the separate fixedOut exit, the easiest fork to change on only one side.
 func TestFloatToStringMatchesPrint(t *testing.T) {
 	var one, zero = 1.0, 0.0
 	vals := []float64{
@@ -42,7 +42,7 @@ func TestFloatToStringMatchesPrint(t *testing.T) {
 		asText, asPrint := lines[2*i], lines[2*i+1]
 		ref := rtfloat.Shortest(v)
 		if asText != ref {
-			t.Errorf("第 %d 个值 to_string 与参考实现对不上：got %s want %s", i, trim(asText), trim(ref))
+			t.Errorf("第 %d 个值 to_string 与参考实现对不上: got %s want %s", i, trim(asText), trim(ref))
 		}
 		if asText != asPrint {
 			t.Errorf("第 %d 个值两条路不一样：to_string=%s print=%s", i, trim(asText), trim(asPrint))
@@ -50,8 +50,8 @@ func TestFloatToStringMatchesPrint(t *testing.T) {
 	}
 }
 
-// TestNumberToStringBasicTypes 覆盖其余各类型的转文本：整数（含 int 最小值）、
-// byte、布尔、码点（文本的 length 计的是码点）、enum。
+// TestNumberToStringBasicTypes covers conversion of the remaining types to text: integers (including
+// the minimum int), byte, booleans, code points (text length counts code points), and enum members.
 func TestNumberToStringBasicTypes(t *testing.T) {
 	got, code := run(t, `let n:int = 42
 console.print(number.to_string(n) + "，" + number.to_string(-7))
@@ -71,46 +71,46 @@ console.print(length(number.to_string(9223372036854775807)))
 	}
 }
 
-// TestToStringResultIsAString 验证返回值是真正的文本：能拼接、能切分、能按下标取码点，
-// 也能赋给一个名字继续使用——不是只够打印一行的临时缓冲。
+// TestToStringResultIsAString checks that the result is real text: it can be concatenated, sliced,
+// indexed by code point, and assigned to a name for later use - not just a temporary buffer good for one line.
 func TestToStringResultIsAString(t *testing.T) {
 	got, code := run(t, `let s:string = number.to_string(12024)
 console.print(s + "/" + s)
 let parts:list<string> = s.split("2")
 console.print(length(parts), parts[0], parts[1], parts[2])
 console.print(s[1], length(s))
-let t:string = s        // 文本是共用的：s 交出去一份，自己照旧读得到
+let t:string = s        // text is shared: s hands over a copy and can still be read
 console.print(t, length(t), s)
 `)
 	want := "12024/12024\n3 1 0 4\n2 5\n12024 5 12024\n"
 	if got != want || code != 0 {
 		t.Fatalf("to_string 的结果当文本用不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
-	// 返回值是真正的文本，不是临时缓冲：交出去那一份之后原名还读得到
+	// The result is real text, not a temporary buffer: after handing it over the original name still reads it
 	if err := compileErr("let s:string = number.to_string(1)\nlet t:string = s\nconsole.print(s)\n"); err != nil {
-		t.Fatalf("to_string 的结果共用后该留着原名：err=%v", err)
+		t.Fatalf("to_string 的结果共用后该留着原名: err=%v", err)
 	}
 }
 
-// TestToStringNamesWhatItCannotDo 固定：文本进 `number.to_string` 由**检查**拒绝，
-// 不再进"后端尚未实现"那一组——此前是检查放行、发码那一步才报错，一条语言规则被说成了实现缺口。
-// 容器、盒子、`struct`、`class` 都已实现，见 print_e2e_test.go；int、byte、enum、boolean、
-// unicode、float 这一批各分支都接受，逐种实测过，没有落到发码那句护栏上。
+// TestToStringNamesWhatItCannotDo pins that text into `number.to_string` is refused by **checking**,
+// not by "backend not yet implemented" - previously checking let it through and only code emission
+// reported an error, turning a language rule into an implementation gap. Containers, boxes, `struct`,
+// are accepted in every branch and tested individually, without hitting the code-emission guard.
 func TestToStringNamesWhatItCannotDo(t *testing.T) {
 	err := compileErr(`console.print(number.to_string("甲"))` + "\n")
-	if err == nil || !strings.Contains(err.Error(), "不接 string") {
-		t.Fatalf("文本进 to_string 该点名：err=%v", err)
+	if err == nil || !strings.Contains(err.Error(), "number.to_string does not accept string") {
+		t.Fatalf("text into to_string should be rejected: err=%v", err)
 	}
 	if strings.Contains(err.Error(), "后端还没做到这些") {
 		t.Fatalf("这一条已改成前端规则，不该再进后端那一组：%v", err)
 	}
 }
 
-// TestStructToString 覆盖"按登记的形状打印"：`struct` 返回 `Name { 字段: 值, … }`，
-// 形状与字面量所用的一致，不引入新的记号。
+// TestStructToString covers "printing according to the registered shape": a `struct` returns `Name {
+// field: value, ... }`, using the same shape as its literal with no new notation.
 //
-// 三个重点：嵌套的 struct 要递归拼进去；字段里的小数与布尔值仍走与 `console.print` 相同的分支
-// （同一个 @float_str／@bool_str，不会内外两套写法）；文本字段带引号——否则空文本没有可见形态。
+// Three points matter: a nested struct is recursively joined in; fractions and booleans in fields
+// second spelling); text fields are quoted, otherwise empty text has no visible form.
 func TestStructToString(t *testing.T) {
 	got, code := run(t, `struct Point { x:int
   y:float
@@ -134,9 +134,9 @@ console.print(back.contains("x: 3"), back.contains("1.5"), length(back) > 0)
 	}
 }
 
-// TestClassToString 覆盖 `class` 这一半，重点是默认值：`new Hold()` 里的 `struct` 字段与
-// 文本字段都是空句柄，拼接前必须先判空——判空包住整个"读字段"段，
-// 不是读完再判（空句柄读字段等于拿 0 加偏移）。
+// TestClassToString covers the `class` half, focusing on defaults: the `struct` field and text field
+// in `new Hold()` are both null handles and must be checked before concatenation - the null check
+// of a null handle means adding an offset to zero).
 func TestClassToString(t *testing.T) {
 	got, code := run(t, `struct Point { x:int
   y:int }
@@ -158,9 +158,9 @@ console.print(number.to_string(h))
 	if got != want || code != 0 {
 		t.Fatalf("class 的 to_string 不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
-	// 同一个槽空句柄，直接读它就是 10092 号——与 `null.x` 同一条，不是 to_string 另立规矩
+	// Reading the same slot directly is 10092 - the same rule as `null.x`, not a new to_string rule
 	g2, c2 := run(t, "struct Point { x:int\n  y:int }\nclass Hold { p:Point\n  n:int }\nlet h:Hold = new Hold()\nconsole.print(h.p.x)\n")
-	if c2 != 1 || !strings.Contains(g2, "出错了（10092）") {
-		t.Fatalf("空句柄读字段该 10092 号：got %q 码 %d", g2, c2)
+	if c2 != 1 || !strings.Contains(g2, "error (10092)") {
+		t.Fatalf("空句柄读字段该 10092 号: got %q 码 %d", g2, c2)
 	}
 }

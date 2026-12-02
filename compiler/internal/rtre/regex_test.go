@@ -74,8 +74,8 @@ func TestReplaceAndSplit(t *testing.T) {
 	}
 }
 
-// TestEmptyMatchIsSkipped 覆盖本实现与 Go 有意不同的一处（"空匹配不切、不重复占位"那条规则）：
-// 能匹配空的式子不逐码点拆分，而是跳过空匹配、往前挪一个位置。
+// TestEmptyMatchIsSkipped covers one deliberate difference from Go ("empty matches are not split or given placeholders"):
+// a pattern that can match empty is not split per code point; instead the empty match is skipped and the scan moves one position forward.
 func TestEmptyMatchIsSkipped(t *testing.T) {
 	star, err := Compile(`x*`)
 	if err != nil {
@@ -90,7 +90,7 @@ func TestEmptyMatchIsSkipped(t *testing.T) {
 	if got := star.ReplaceAll("abxc", "-"); got != "ab-c" {
 		t.Errorf(`x* 替身该只动那个 x，got %q`, got)
 	}
-	// 只能匹配空的式子：find 返回空 list、replace 不改动任何字符、split 返回整串
+	// A pattern that can only match empty: find returns an empty list, replace changes no character, and split returns the whole text as one segment.
 	never, err := Compile(`x?y?`)
 	if err != nil {
 		t.Fatal(err)
@@ -104,14 +104,14 @@ func TestEmptyMatchIsSkipped(t *testing.T) {
 	if got := never.Split("甲乙"); strings.Join(got, "|") != "甲乙" {
 		t.Errorf("全是空匹配时切一段就该是原串，got %q", got)
 	}
-	// Match 的判定仍然成立：空匹配也是"匹配得上"
+	// Match still holds for empty matches: matching empty counts as a match
 	if !never.Match("甲乙") {
 		t.Error(`x?y? 该能匹配上（空匹配也算）`)
 	}
 }
 
-// TestDotAndCodepoints 固定"一切按码点走"：`.` 吃一个码点（三个字节也算一个），也吃换行；
-// `\w` 只覆盖 ASCII，中文不属于它，但汉字写进字符组时按一个码点计。
+// TestDotAndCodepoints pins "all code points": `.` consumes one code point (three bytes still count as one), and also consumes newlines;
+// `\w` covers ASCII only, so Han characters are outside it, but a Han character written into a character class counts as one code point.
 func TestDotAndCodepoints(t *testing.T) {
 	dot, err := Compile(`^.$`)
 	if err != nil {
@@ -141,8 +141,8 @@ func TestDotAndCodepoints(t *testing.T) {
 	}
 }
 
-// TestUnsupportedRefuses 固定"写出来就是 10071 号"那一组：不支持的写法要当场拒绝并报错，
-// 不能静默按字面字符处理——那比报错更糟。
+// TestUnsupportedRefuses pins the group that is "10071 as soon as it is written": unsupported syntax must be refused on the spot,
+// not silently treated as literal characters - that would be worse than an error.
 func TestUnsupportedRefuses(t *testing.T) {
 	badPats := []string{
 		`a{2,3}`, `a{2,}`, `a{`, `a*?`, `a+?`, `(?i)ab`, `(?:ab)`, `(?<n>a)`, `\1`,
@@ -158,7 +158,7 @@ func TestUnsupportedRefuses(t *testing.T) {
 			t.Errorf("%q 该交回 *ErrBad（10071 号），got %T：%v", pat, err, err)
 		}
 	}
-	// 合法但容易误判的几条：末尾的 `-` 按字面处理、开头的 `]` 按字面处理、`\-` 按字面处理
+	// Valid forms that are easy to misjudge: a trailing `-` is literal, a leading `]` is literal, and `\-` is literal
 	for _, pat := range []string{`[a-z-]`, `[]a]`, `[-]`, `[\]]`, `\]`, `\\`, `[^\]]`} {
 		if _, err := Compile(pat); err != nil {
 			t.Errorf("%q 该编得过：%v", pat, err)
@@ -166,7 +166,7 @@ func TestUnsupportedRefuses(t *testing.T) {
 	}
 }
 
-// TestAnchors 固定 `^` 与 `$` 的两条规则：只匹配文本开头与文本末尾，没有多行标志。
+// TestAnchors pins the two rules for `^` and `$`: they match only the start and end of the text, with no multiline flag.
 func TestAnchors(t *testing.T) {
 	both, err := Compile(`^ab$`)
 	if err != nil {
@@ -190,14 +190,14 @@ func TestAnchors(t *testing.T) {
 	}
 }
 
-// TestGreedyAndOrder 固定优先级：贪婪、`|` 先写的分支优先、从左往右不重叠。
+// TestGreedyAndOrder pins precedence: greediness, earlier `|` branches first, and non-overlapping matches from left to right.
 func TestGreedyAndOrder(t *testing.T) {
 	greedy, err := Compile(`a*`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := greedy.FindAll("aaabaa"); strings.Join(got, "|") != "aaa||aa" && strings.Join(got, "|") != "aaa|aa" {
-		// 空的那一次按我们的规则被跳过，所以只剩两段非空的
+		// The empty match is skipped under our rule, so only the two nonempty segments remain
 		t.Errorf("`a*` 该取到 aaa 与 aa，got %q", greedy.FindAll("aaabaa"))
 	}
 	alt, err := Compile(`ab|a`)

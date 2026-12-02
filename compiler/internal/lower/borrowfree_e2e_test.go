@@ -41,7 +41,7 @@ probe(box, box.xs[0])
 // to hit the borrow table.
 func TestBorrowedBlockNotReleasedRefused(t *testing.T) {
 	if err := compileErr(borrowFreeProbe); err == nil ||
-		!strings.Contains(err.Error(), "the piece borrowed from box[...] was handed in together with box") {
+		!strings.Contains(err.Error(), "cannot pass element borrowed from 'box' alongside 'box' to a function that mutates it") {
 		t.Fatalf("borrow+rewrite on a field should be refused at the check stage: err=%v", err)
 	}
 }
@@ -87,7 +87,7 @@ method drain(b:Bag, one:Tag) {
 
 let bag:Bag = new Bag(xs: [new Tag(s: "甲"), new Tag(s: "乙")])
 drain(bag, bag.xs[0])
-`); err == nil || !strings.Contains(err.Error(), "the piece borrowed from bag[...] was handed in together with bag") {
+`); err == nil || !strings.Contains(err.Error(), "cannot pass element borrowed from 'bag' alongside 'bag' to a function that mutates it") {
 		t.Fatalf("clear on a field should be refused at the check stage: err=%v", err)
 	}
 }
@@ -113,14 +113,12 @@ drain(bag, bag.xs[0])
 	}
 }
 
-// TestStaticLiteralBorrowIsNotGuarded 借用表里同一个地址来自写死的那一段字面量时不算借出。
-//
-// 库里的真实形状：`press_key(key_name)` 把一段字面量借进去，再交给 `key_by_name(name)`，
-// 那一帧把同一段字面量存进局部量。帧尾归还那一个局部量时，外面那一帧的借用还挂在表上，
-// 两个地址是同一段字面量，护栏于是拦下了一次本来就不会归还任何东西的释放——
-// `@free` 对着头里尺寸是 0 的地址走的是空。
-//
-// en: The same address coming from baked-in text is not a borrow. The library's real shape:
+// The same address coming from baked-in text is not a borrow. The library's real shape:
+// press_key(key_name) borrows a literal in, then hands it to key_by_name(name), and that
+// frame stores the same literal into a local. When the frame tail releases the local the outer
+// frame's entry is still in the table, both addresses are the same literal, and the guard stops a
+// release that returns nothing anyway - @free passes an address whose header size is zero.
+// The same address coming from baked-in text is not a borrow. The library's real shape:
 // press_key(key_name) borrows a literal in, then hands it to key_by_name(name), and that
 // frame stores the same literal into a local. When the frame tail releases the local the outer
 // frame's entry is still in the table, both addresses are the same literal, and the guard stops a

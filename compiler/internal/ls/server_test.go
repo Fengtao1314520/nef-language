@@ -104,7 +104,7 @@ func TestInitializeAnswersCapabilities(t *testing.T) {
 	if res.ServerInfo.Name != "nf" {
 		t.Errorf("服务器名字该是 nf，得到 %q", res.ServerInfo.Name)
 	}
-	// shutdown 回 null，exit 之后不再有任何报文。
+	// shutdown replies null and no further messages are sent after exit.
 	if len(msgs) != 2 {
 		t.Errorf("只该有两条答复（initialize 与 shutdown），得到 %d 条：%+v", len(msgs), msgs)
 	}
@@ -124,12 +124,12 @@ func TestDidOpenPublishesDiagnostics(t *testing.T) {
 	if p.URI != "file:///p/p1.nf" {
 		t.Errorf("诊断发到了别的文件上：%s", p.URI)
 	}
-	if len(p.Diagnostics) != 1 || p.Diagnostics[0].Message != "没有 tru 这个名字" {
+	if len(p.Diagnostics) != 1 || p.Diagnostics[0].Message != "undefined name 'tru'" {
 		t.Fatalf("诊断内容不对：%+v", p.Diagnostics)
 	}
 }
 
-// 改一处就重新算一份：didChange 带的是整份新文本，波浪线要跟着新文本走。
+// A single edit recomputes everything: didChange carries the whole new text, and diagnostics must follow it.
 func TestDidChangeRepublishes(t *testing.T) {
 	msgs := exchange(t,
 		frame(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}`),
@@ -155,7 +155,7 @@ func TestDidChangeRepublishes(t *testing.T) {
 	}
 }
 
-// 关掉页签要把它那个位置擦干净，不然下次打开同一份文件，旧的波浪线还挂在原位。
+// Closing a tab must clear its diagnostics, otherwise reopening the same file leaves the old squiggles in place.
 func TestDidCloseClearsDiagnostics(t *testing.T) {
 	msgs := exchange(t,
 		frame(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}`),
@@ -181,7 +181,7 @@ func TestDidCloseClearsDiagnostics(t *testing.T) {
 	}
 }
 
-// 认不出的方法要按 JSON-RPC 的规矩回 -32601，并且不能因此断掉这一趟对话。
+// An unrecognised method must reply -32601 per JSON-RPC without ending the conversation.
 func TestUnknownMethodRepliesErrorAndKeepsGoing(t *testing.T) {
 	msgs := exchange(t,
 		frame(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}`),
@@ -203,7 +203,7 @@ func TestUnknownMethodRepliesErrorAndKeepsGoing(t *testing.T) {
 	}
 }
 
-// 编辑器那头的 file URI 是 file:///c%3A/… 这种写法，而检查器认的是斜杠路径。
+// The editor's file URI looks like file:///c%3A/... while the checker works with slash paths.
 func TestURIBecomesSlashPath(t *testing.T) {
 	cases := []struct {
 		uri, path string

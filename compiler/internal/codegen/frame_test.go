@@ -98,11 +98,12 @@ func TestProbeSlotsVsOutgoingArgs(t *testing.T) {
 	runExe(t, l, nil).Want(t, "5\n", 0)
 }
 
-// 探针四：把 后二十五 那一次的实际形状钉死——29 格的帧（最深槽是清理记录的一格），
-// 一次带九个实参的调用。第五到第九个参数按新算式全落在帧底空地里；
-// 旧算式只留一格，第九个参数正好砸穿最深那三格槽。
-// 调用之前把最深格填上哨兵、九个参数填 1 到 9，调用回来读哨兵：
-// 打印 0xdeadbeef 才算没盖；打印出别的数就是被第几个参数盖了，当场看得出来。
+// Probe four: pin the actual shape of the "latter twenty-five" call - a 29-slot frame (the deepest
+// slot holds a cleanup record) for a call with nine arguments. By the new layout the fifth through
+// ninth arguments all land in the spare space at the bottom of the frame; the old layout left only one
+// slot, so the ninth argument punched straight through the deepest three slots. Fill the deepest slot
+// with a sentinel before the call and fill the nine arguments with 1 to 9, then read the sentinel after
+// the call: it must print 0xdeadbeef - any other value shows which argument overwrote it.
 func TestProbeNineArgsVsRecordSlots(t *testing.T) {
 	const slots = 29
 	l := NewLinker()
@@ -138,10 +139,10 @@ func TestProbeNineArgsVsRecordSlots(t *testing.T) {
 	runExe(t, l, nil).Want(t, itoa(0xdeadbeef)+"\n", 0)
 }
 
-// 探针二：movdqa 要求地址 16 字节对齐，不齐当场异常。
-// 拿 [rbp-frameSize] 这个地址来试——它数值上就是 rsp，但走 rbp 寻址，
-// 不必让编码器支持 rsp 当基址（那条要 SIB，编码器直接拒了）。
-// 每个槽数都试一遍：算式对不代表 CPU 认。
+// Probe two: movdqa requires a 16-byte-aligned address and faults immediately when it is not.
+// Use [rbp-frameSize] - numerically the same as rsp but addressed through rbp, so the encoder
+// does not need to support rsp as a base (that would require SIB, which the encoder refuses).
+// Every slot count is tried: a correct formula is not enough unless the CPU accepts it.
 func TestProbeStackAlignment(t *testing.T) {
 	for _, slots := range []int{0, 1, 2, 3, 8, 40} {
 		l := NewLinker()
@@ -175,8 +176,8 @@ func itoa(n int) string {
 	return string(bs)
 }
 
-// 探针三：递归 200 层，每层 3 个槽，还要在最深那一层回来之后继续用槽。
-// 帧要是互相覆盖了，sum 就不是 20100。
+// Probe three: recurse 200 levels with 3 slots per level, and keep using slots after returning from the deepest level.
+// If frames overlapped, sum would not be 20100.
 func TestProbeDeepRecursion(t *testing.T) {
 	l := NewLinker()
 	a := l.Asm()
@@ -202,7 +203,7 @@ func TestProbeDeepRecursion(t *testing.T) {
 	a.Mov(x64.RCX, x64.RAX)
 	a.AddImm(x64.RCX, -1) // rcx = n-1
 	a.Call(rec)
-	a.MovStore(x64.RBP, slotOff(1), x64.RAX) // slot1 = 递归结果
+	a.MovStore(x64.RBP, slotOff(1), x64.RAX) // slot1 = recursion result
 	a.MovLoad(x64.RAX, x64.RBP, slotOff(0))
 	a.MovLoad(x64.RDX, x64.RBP, slotOff(1))
 	a.Add(x64.RAX, x64.RDX)

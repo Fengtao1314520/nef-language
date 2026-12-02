@@ -40,6 +40,6 @@ func TestMutableTypesStillMove(t *testing.T) {
 	expectErr(t, "let buf:Bytes = bytes.allocate(8)\nlet keep:Bytes = buf\nconsole.print(length(keep), length(buf))\n",
 		"buf has already been handed out, this name cannot be written again")
 	// Text still cannot enter a box: that rule is unrelated to ownership; unboxing needs to
-	// recognize the type word
-	expectErr(t, "let o:object = \"甲\" as object\n", "as does not go between string and non-string: to make a string write number.to_string, to read back a number write text.to_int")
+	// recognize the runtime type tag
+	expectErr(t, "let o:object = \"甲\" as object\n", "as cannot convert between text and non-text; use number.to_string to produce text and text.to_int to parse a number")
 }

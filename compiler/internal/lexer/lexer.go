@@ -115,23 +115,38 @@ var opBytes = func() [][]byte {
 	return v
 }()
 
+// Error is a lexer diagnostic with a source location. File may be empty when
+// the caller has no path; the rendered form still uses a placeholder file name
+// so it stays in the standard file:line:col format.
 type Error struct {
+	File string
 	Line int
 	Col  int
 	Msg  string
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("%d:%d: error: %s", e.Line, e.Col, e.Msg) }
+func (e *Error) Error() string {
+	file := e.File
+	if file == "" {
+		file = "<input>"
+	}
+	return fmt.Sprintf("%s:%d:%d: error: %s", file, e.Line, e.Col, e.Msg)
+}
 
 type Lexer struct {
+	file string
 	src  []byte
 	pos  int
 	line int
 	col  int
 }
 
-func Lex(src string) ([]Tok, error) {
-	l := &Lexer{src: []byte(src), line: 1, col: 1}
+// Lex tokenizes src without attaching a file name to diagnostics.
+func Lex(src string) ([]Tok, error) { return LexFile("", src) }
+
+// LexFile tokenizes src and records path in every diagnostic.
+func LexFile(path, src string) ([]Tok, error) {
+	l := &Lexer{file: path, src: []byte(src), line: 1, col: 1}
 	var out []Tok
 	for {
 		t, err := l.next()
@@ -165,7 +180,7 @@ func (l *Lexer) advance() byte {
 }
 
 func (l *Lexer) err(format string, args ...any) error {
-	return &Error{Line: l.line, Col: l.col, Msg: fmt.Sprintf(format, args...)}
+	return &Error{File: l.file, Line: l.line, Col: l.col, Msg: fmt.Sprintf(format, args...)}
 }
 
 func (l *Lexer) next() (Tok, error) {
@@ -246,11 +261,11 @@ func (l *Lexer) next() (Tok, error) {
 		}
 		rs := []rune(s)
 		if len(rs) != 1 {
-			return Tok{}, &Error{Line: line, Col: col, Msg: fmt.Sprintf("character literal must contain exactly one character, got %q", s)}
+			return Tok{}, &Error{File: l.file, Line: line, Col: col, Msg: fmt.Sprintf("character literal must contain exactly one character, got %q", s)}
 		}
 		r := rs[0]
 		if r >= 0xD800 && r <= 0xDFFF {
-			return Tok{}, &Error{Line: line, Col: col, Msg: "surrogate code point is not a valid character literal"}
+			return Tok{}, &Error{File: l.file, Line: line, Col: col, Msg: "surrogate code point is not a valid character literal"}
 		}
 		return Tok{Kind: Char, Text: s, Line: line, Col: col}, nil
 	}

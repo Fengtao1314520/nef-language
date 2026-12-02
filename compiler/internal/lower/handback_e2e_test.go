@@ -92,8 +92,8 @@ console.print(fromCell(box))
 	}
 }
 
-// TestReturnOfStaticLiteralIsHarmless 返回值是静态写死在程序里的文本：调用方接住之后照常读取，
-// 覆盖与圈尾那两次释放落在静态占位头上（尺寸位置是 0 → 空操作），无法析构它，也不出错。
+// TestReturnOfStaticLiteralIsHarmless returns text written statically into the program: the caller catches
+// placeholder (size position 0 → no-op), so it cannot be destroyed and no error occurs.
 func TestReturnOfStaticLiteralIsHarmless(t *testing.T) {
 	const tmpl = `method keep():string {
     return "共"
@@ -111,10 +111,10 @@ for (i:int from 0 until @N@) {
 	}
 }
 
-// TestStructFieldReturnStaysUnproven 从 struct 字段读出的那一种不满足证明条件：struct 是值类型，
-// 那一次读取不动源头（同一个字段读两次都还在），那块文本的持有者仍是原来的那个块。
-// 这一段验证"没有被误登记"：连续调用二十次每次都读到同一份，调用方没有提前把它析构掉。
-// （这一段每轮仍留 16 字节——那是值类型实参在调用点拷出来的那一块，属于另一类，见每轮增长表。）
+// TestStructFieldReturnStaysUnproven does not hold for a value read from a struct field: a struct is
+// a value type and that read does not touch the source (reading the same field twice still finds it), so
+// the text's holder remains the original block. This part checks that it was not mistakenly registered:
+// twenty consecutive calls each read the same value, and the caller never destroys it early. This part still leaves 16 bytes per round - that is the copy of a value-type argument made at the call site, a separate case in the per-round growth table.
 func TestStructFieldReturnStaysUnproven(t *testing.T) {
 	const tmpl = `struct P {
     t:string
@@ -133,9 +133,9 @@ console.print(length(q.t))
 	}
 }
 
-// TestStructArgumentCopyIsFreedByCaller：值类型实参在调用点整份拷出来的那一块，
-// 登记为调用方一侧的持有者。两件事一起验证——每轮不多留（每轮增长表第 35 行核同一个数），
-// 而且被调方改的是它那一份副本，调用方的 `q` 保持不变（传参对值类型就是给它一份副本）。
+// TestStructArgumentCopyIsFreedByCaller: the whole copy of a value-type argument made at the call site is
+// registered as a caller-side holder. Two things are checked together - no extra block per round (per-round
+// growth table, row 35, pins the same number) and the callee changing only its copy while the caller's `q` stays unchanged (passing a value type hands over a copy).
 func TestStructArgumentCopyIsFreedByCaller(t *testing.T) {
 	const tmpl = `struct P {
     n:int
@@ -157,7 +157,7 @@ for (i:int from 0 until @N@) {
 	}
 }
 
-// TestRecursiveReturnStaysUnproven 环一律按"证不出来"处理：函数自己调用自己的那一种，本版不收这个位置。
+// TestRecursiveReturnStaysUnproven treats every cycle as "cannot be proved": when a function calls itself, this version does not accept that slot.
 func TestRecursiveReturnStaysUnproven(t *testing.T) {
 	const tmpl = `method down(n:int):list<int> {
     if (n > 0) {

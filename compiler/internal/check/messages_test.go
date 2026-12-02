@@ -50,9 +50,9 @@ type messageRule struct {
 }
 
 var messageRules = []messageRule{
-	{name: "fail", at: 1},                                  // c.fail(位置, "……")
+	{name: "fail", at: 1},                                  // c.fail(position, "…")
 	{name: "err", at: 0, onlyIn: "internal/parser"},        // p.err("……")
-	{name: "strObject", at: 0, onlyIn: "internal/runtime"}, // 运行期那句消息
+	{name: "strObject", at: 0, onlyIn: "internal/runtime"}, // the runtime message
 	{name: "Errorf", at: 0, through: "fmt"},                // fmt.Errorf("……")
 	{name: "New", at: 0, through: "errors"},                // errors.New("……")
 	// lower's errors attach a position first before handing out (c.atError(pos, "…")): the
@@ -106,7 +106,7 @@ func TestErrorMessageList(t *testing.T) {
 		"再跑 go test ./internal/check -run TestErrorMessageList -update")
 }
 
-// compilerRoot 从测试的工作目录（internal/check）往上找到 compiler 那一级。
+// compilerRoot walks up from the test's working directory (internal/check) to the compiler level.
 func compilerRoot(t *testing.T) string {
 	t.Helper()
 	here, err := os.Getwd()
@@ -120,7 +120,7 @@ func compilerRoot(t *testing.T) string {
 	return root
 }
 
-// collectMessages 走一遍源码，按 messageRules 与两处补充写法收集每一句，去重后按文字排序。
+// collectMessages walks the source and collects every message according to messageRules and two additional spellings, deduplicates and sorts by text.
 func collectMessages(t *testing.T, root string) []string {
 	t.Helper()
 	files := goFiles(t, root)
@@ -136,7 +136,7 @@ func collectMessages(t *testing.T, root string) []string {
 			return
 		}
 		if strings.Contains(msg, "%w") {
-			return // 那是把另一句包装进来的写法，自己不是一句话
+			return // that wraps another message and is not a message on its own
 		}
 		set[msg] = true
 	}
@@ -154,8 +154,8 @@ func collectMessages(t *testing.T, root string) []string {
 			}
 			msg, ok := messageText(call.Args[rule.at], consts)
 			if !ok {
-				// 走到这里说明这一处既不是写死的文字、也不是一个查得到值的常量：
-				// 清单收不到它，得改成常量，或把建句子的小函数加进 messageFuncs。
+				// Reaching here means this site is neither literal text nor a constant whose value can be resolved:
+				// the list cannot collect it; turn it into a constant or add the small message-building function to messageFuncs.
 				t.Errorf("%s:%d 那一句不是写死的文字，清单收不到它：%s",
 					f.rel, f.position(call.Pos()).Line, rule.name)
 				continue
@@ -172,7 +172,7 @@ func collectMessages(t *testing.T, root string) []string {
 		}
 	}
 
-	// messageFuncs 里写了名字却没有那个函数：那张表过期了，会有句子悄悄漏掉。
+	// A name listed in messageFuncs with no matching function: that table is stale and some messages will slip through silently.
 	for name := range messageFuncsLeft {
 		t.Errorf("messageFuncs 里的 %s 在源码里找不到：这个检查收不到它，把名字改对或者删掉", name)
 	}
@@ -186,14 +186,14 @@ func collectMessages(t *testing.T, root string) []string {
 }
 
 type goFile struct {
-	rel  string // 相对 compiler 的路径，用正斜杠
+	rel  string // path relative to compiler, using forward slashes
 	file *ast.File
 	fset *token.FileSet
 }
 
 func (g goFile) position(p token.Pos) token.Position { return g.fset.Position(p) }
 
-// goFiles 解析 compiler 下面所有非测试的 .go 文件。
+// goFiles parses all non-test .go files under compiler.
 func goFiles(t *testing.T, root string) []goFile {
 	t.Helper()
 	var out []goFile
@@ -237,7 +237,7 @@ func goFiles(t *testing.T, root string) []goFile {
 	return out
 }
 
-// stringConsts 收全部包里的字符串常量，供 c.fail(at, bareNullMsg) 那一类写法查值。
+// stringConsts collects string constants from all packages so spellings like c.fail(at, bareNullMsg) can be resolved.
 func stringConsts(files []goFile) map[string]string {
 	out := map[string]string{}
 	for _, f := range files {
@@ -263,7 +263,7 @@ func stringConsts(files []goFile) map[string]string {
 	return out
 }
 
-// callExprs 交出这一份文件里所有的调用式。
+// callExprs yields every call expression in this file.
 func callExprs(f goFile) []*ast.CallExpr {
 	var out []*ast.CallExpr
 	ast.Inspect(f.file, func(n ast.Node) bool {
@@ -275,16 +275,16 @@ func callExprs(f goFile) []*ast.CallExpr {
 	return out
 }
 
-// errorLiterals 交出两种不成"调用"的写法里那些句子：
-// 一条是 messageFuncs 那类小函数 return 出去的文字，
-// 一条是 Error{Msg: …} 那种把句子填进 Msg 那个位置的做法。
-// 两处都认 fmt.Sprintf 的第一个参数，因为句子常常是它建起来的。
-// 叫 Error 的那个方法跳过：它是"文件 第几行第几列：那句话"那个打印框架，不是给用户看的一句报错。
+// errorLiterals yields messages in the two spellings that are not "calls":
+// text returned by the small functions in messageFuncs,
+// and text put into the Msg field of `Error{Msg: ...}`.
+// Both forms recognise the first argument of fmt.Sprintf, since messages are often built there.
+// Skip the method named Error: it is the printing framework "file, line, column: message", not a user-facing diagnostic.
 func errorLiterals(f goFile, consts map[string]string) []string {
 	var out []string
 
-	// 认一句写死的文字：字面量、常量、拼起来的、fmt.Sprintf 或 fmt.Errorf 的头一个参数。
-	// 带 %w 的跳过：那一句是把另一句包装进来，自己不算一句话。
+	// Recognise literal text: a string literal, a constant, concatenation, or the first argument of fmt.Sprintf or fmt.Errorf.
+	// Skip ones with %w: that message wraps another one and is not a message on its own.
 	var text func(ast.Expr) (string, bool)
 	text = func(e ast.Expr) (string, bool) {
 		if call, ok := e.(*ast.CallExpr); ok {
@@ -344,11 +344,11 @@ func errorLiterals(f goFile, consts map[string]string) []string {
 	return out
 }
 
-// matchRule 看这一处调用是不是 messageRules 里那一条。
+// matchRule checks whether this call matches one of the rules in messageRules.
 //
-// 带句点的（`c.fail(位置, "…")`、`fmt.Errorf("…")`）与只有名字的（`strObject("…")`）都要识别：
-// 只认前一种，运行期那三十来句就成了清单上的空白。
-// 因此 onlyIn 收紧到各自那个目录，免得谁的 `New()` 也被当成一句报错。
+// Both the dotted form (`c.fail(pos, "…")`, `fmt.Errorf("…")`) and the bare-name form (`strObject("…")`) must be recognised:
+// recognising only the former leaves about thirty runtime messages as blanks in the list.
+// Therefore onlyIn narrows each check to its own directory, so somebody's `New()` is not mistaken for a diagnostic.
 func matchRule(rel string, call *ast.CallExpr) (messageRule, bool) {
 	var name, through string
 	switch fn := call.Fun.(type) {
@@ -377,14 +377,14 @@ func matchRule(rel string, call *ast.CallExpr) (messageRule, bool) {
 	return messageRule{}, false
 }
 
-// placeholderOnly 判的是"这段文字除了一些占位符之外什么都没有"——那不是句子，
-// 是从别处建好递进来的消息（c.fail(位置, "%s", msg)），那种写法看 messageFuncs 那张表。
+// placeholderOnly asks whether "the text is nothing but placeholders" - that is not a message,
+// but a message built elsewhere and passed in (`c.fail(pos, "%s", msg)`); that spelling is covered by the messageFuncs table.
 func placeholderOnly(s string) bool {
 	r := []rune(s)
 	out := make([]rune, 0, len(r))
 	for i := 0; i < len(r); i++ {
 		if r[i] == '%' && i+1 < len(r) {
-			i++ // %s、%q、%T 这一类，跳过去
+			i++ // %s, %q, %T and the like: skip
 			continue
 		}
 		out = append(out, r[i])
@@ -392,8 +392,8 @@ func placeholderOnly(s string) bool {
 	return strings.TrimSpace(string(out)) == ""
 }
 
-// messageText 把一句话读成文字：写死的字符串、拼起来的常量、常量名都算。
-// 返回的仍是带 %s 的位置串（源码里怎么写就怎么记）。
+// messageText reads a message as text: a literal string, a composed constant or a constant name all count.
+// What is returned is still a format string with %s placeholders (recorded exactly as written in the source).
 func messageText(e ast.Expr, consts map[string]string) (string, bool) {
 	switch v := e.(type) {
 	case *ast.BasicLit:

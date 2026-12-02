@@ -82,7 +82,7 @@ interface Shape {
     area():float
 }
 
-method total(s:Shape):float {    // 报：Shape 是接口名，不能当类型写
+method total(s:Shape):float {    // 报：interface 'Shape' cannot be used as a concrete value or variable type
     return s.area()
 }
 ```

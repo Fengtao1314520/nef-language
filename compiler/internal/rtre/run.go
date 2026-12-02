@@ -64,8 +64,8 @@ func nextCP(s string, pos int) int {
 func (p *program) matchAt(s string, start int) (int, bool) {
 	prog := p.prog
 	n := len(s)
-		// mark is "has this position already been entered"; each slot gets a new code (epoch): a thread enters the same position only once.
-		// The array is not reset, only the code is bumped - the same trick as the machine-code version.
+	// mark is "has this position already been entered"; each slot gets a new code (epoch): a thread enters the same position only once.
+	// The array is not reset, only the code is bumped - the same trick as the machine-code version.
 	mark := make([]int, len(prog))
 	epoch := 0
 	sealed := false

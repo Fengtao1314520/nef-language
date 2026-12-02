@@ -65,11 +65,7 @@ console.print(counters.build(7), counters.build("乙"))
 	}
 }
 
-// TestTwoPackagesWithSameGenericName 钉住包根进实例的键：两个包各有一只 `class Cell<T>`，
-// 字段不一样，工程里两只各用一次。键合在一起时打印与析构会按对方的形状走——
-// 这与工程里那只 `Pair` 与包里那只同名 `Pair` 必须分开是同一条道理，带上实参那一段也一样。
-//
-// en: TestTwoPackagesWithSameGenericName pins the package root inside an instance's key: two
+// TestTwoPackagesWithSameGenericName pins the package root inside an instance's key: two
 // packages each define a class Cell<T> with different fields, and the project uses both. Merge
 // the keys and printing and destruction follow the other one's shape - the same rule that keeps
 // a project's `Pair` apart from a package's same-named Pair, brackets and all.
@@ -112,11 +108,7 @@ console.print(x, y)
 	}
 }
 
-// TestGenericPackageRefusesProjectNames 钉住"包看不见工程"这一条不被实例化绕过：
-// 包里的泛型字段写一个只在工程里存在的类型名，报错报在包那份文件里，
-// 由工程这边写出那一只实例把它逼出来。
-//
-// en: TestGenericPackageRefusesProjectNames pins that a package still cannot see the project
+// TestGenericPackageRefusesProjectNames pins that a package still cannot see the project
 // once instantiation is involved: a generic field in the package naming a type only the project
 // defines reports inside the package's file, drawn out by the project building that instance.
 func TestGenericPackageRefusesProjectNames(t *testing.T) {
@@ -146,7 +138,7 @@ method probe(h:inner.Holder<int>) {
 probe(inner.makeHolder(1))
 `)
 	out, code := nfRun(t, exe, "check", filepath.Join(root, "main.nf"))
-	if code == 0 || !strings.Contains(out, "没有 ProjectOnly 这个类型") {
+	if code == 0 || !strings.Contains(out, "undefined type 'ProjectOnly'") {
 		t.Errorf("包里的字段写工程里的类型名该被拦住（%d）：%s", code, out)
 	}
 	if !strings.Contains(out, "inner.nf") {
@@ -154,18 +146,8 @@ probe(inner.makeHolder(1))
 	}
 }
 
-// TestTwoPackagesSameInstanceName 钉的是 `TestTwoPackagesWithSameGenericName` 没走过的那种用法：
-// 两只包各有一只 `class Cell<T>`，字段不一样，工程里两边填的是同一个实参。
-// 那一条测试填的是 `Cell<int>` 与 `Cell<string>`，两只实例的键天然不同；这里两只都叫 `Cell<int>`，
-// 给人看的那一串一模一样，只有带包根的内部键分得开。合成一格的话打印与析构会按对方的形状走，
-// 屏幕上少的是 `b: 7`，重的那一只释放时会按三只字段的形状去拆两只字段的块。
-//
-// 这一条也回答了开工前那句没裁完的问题：那里写着"实例名必须唯一，名字重复要在检查期拒掉，
-// 并且新增一句报错原话"。实测下来不需要那一句——内部键带包根，两只同名的实例本来就不是
-// 同一个位置，所以没有任何一处会重复；这一条钉的就是"本来就不是同一个位置"这一件事。
-// 报错清单因此一句没多。
-//
-// en: TestTwoPackagesSameInstanceName covers the one case TestTwoPackagesWithSameGenericName does
+// TestTwoPackagesSameInstanceName covers the case `TestTwoPackagesWithSameGenericName` does not:
+// TestTwoPackagesSameInstanceName covers the one case TestTwoPackagesWithSameGenericName does
 // not: two packages each declare class Cell<T> with different fields and the project instantiates
 // both with the same argument. There the keys differ by themselves; here both read Cell<int>, so only
 // the package root inside the internal key tells them apart. Merge them and printing loses "b: 7"

@@ -21,7 +21,7 @@ method sink(xs:list<Item>, one:Item) {
 }
 let a:list<Item> = [new Item(tag: "甲")]
 sink(a, a[0])
-`, "the piece borrowed from a[...] was handed in together with a, and the callee rewrites it: that piece may be taken back on the spot")
+`, "cannot pass element borrowed from 'a' alongside 'a' to a function that mutates it")
 	// Argument order reversed, and the callee's parameter order follows: still rejected
 	expectErr(t, writesHead+`
 method sink(one:Item, xs:list<Item>) {
@@ -29,7 +29,7 @@ method sink(one:Item, xs:list<Item>) {
 }
 let a:list<Item> = [new Item(tag: "甲")]
 sink(a[0], a)
-`, "the piece borrowed from a[...] was handed in together with a, and the callee rewrites it: that piece may be taken back on the spot")
+`, "cannot pass element borrowed from 'a' alongside 'a' to a function that mutates it")
 	// A dict set overwrite also releases the old value
 	expectErr(t, writesHead+`
 method sink(one:Item, table:dict<string, Item>) {
@@ -37,7 +37,7 @@ method sink(one:Item, table:dict<string, Item>) {
 }
 let d:dict<string, Item> = {"k": new Item(tag: "甲")}
 sink(d["k"], d)
-`, "the piece borrowed from d[...] was handed in together with d, and the callee rewrites it: that piece may be taken back on the spot")
+`, "cannot pass element borrowed from 'd' alongside 'd' to a function that mutates it")
 }
 
 func TestBorrowedElementWithReadOnlyCalleeAccepted(t *testing.T) {
@@ -75,10 +75,10 @@ method outer(xs:list<Item>, one:Item) {
 
 let a:list<Item> = [new Item(tag: "甲")]
 outer(a, a[0])
-`, "a[...] 借出来的那一份与 a 一起交了进去，而被调方会改写它：那一份可能当场被收回")
+`, "cannot pass element borrowed from 'a' alongside 'a' to a function that mutates it")
 }
 
-// TestWriteSummaryForwardBeforeDefinition 定义写在调用之后也一样：摘要在查任何函数体之前算齐。
+// TestWriteSummaryForwardBeforeDefinition: a definition written after the call still works; summaries are computed before any function body is checked.
 func TestWriteSummaryForwardBeforeDefinition(t *testing.T) {
 	expectErr(t, writesHead+`
 let a:list<Item> = [new Item(tag: "甲")]
@@ -87,12 +87,12 @@ sink(a, a[0])
 method sink(xs:list<Item>, one:Item) {
     xs.clear()
 }
-`, "a[...] 借出来的那一份与 a 一起交了进去，而被调方会改写它：那一份可能当场被收回")
+`, "cannot pass element borrowed from 'a' alongside 'a' to a function that mutates it")
 }
 
-// TestBorrowedElementThroughField 钉住字段那一层：容器挂在 class 字段上时，
-// `box` 与 `box.xs[0]` 不是同一个名字，但被调方写的正是那个字段，检查阶段也要拒。
-// 摘要按形参的字段路径算：`b.xs[0] = v`、`b.xs.clear()` 都记 "xs"。
+// TestBorrowedElementThroughField pins the field layer: when a container hangs off a class field,
+// `box` and `box.xs[0]` are not the same name, but the callee writes exactly that field, so checking must reject it too.
+// Summaries are keyed by the field path of the formal parameter: `b.xs[0] = v` and `b.xs.clear()` both record "xs".
 func TestBorrowedElementThroughField(t *testing.T) {
 	const head = `class Node {
     tag:string
@@ -102,31 +102,31 @@ class Box {
     ys:list<Node>
 }
 `
-	// 字段上的位置被覆盖：拒
+	// A position behind a field is overwritten: reject.
 	expectErr(t, head+`
 method probe(b:Box, n:Node) {
     b.xs[0] = new Node(tag: "乙")
 }
 let box:Box = new Box(xs: [new Node(tag: "甲")], ys: [])
 probe(box, box.xs[0])
-`, "box[...] 借出来的那一份与 box 一起交了进去，而被调方会改写它：那一份可能当场被收回")
-	// 字段上的 clear：拒
+`, "cannot pass element borrowed from 'box' alongside 'box' to a function that mutates it")
+	// clear on a field: reject.
 	expectErr(t, head+`
 method drain(b:Box, n:Node) {
     b.xs.clear()
 }
 let box:Box = new Box(xs: [new Node(tag: "甲")], ys: [])
 drain(box, box.xs[0])
-`, "box[...] 借出来的那一份与 box 一起交了进去，而被调方会改写它：那一份可能当场被收回")
-	// 容器本身就是字段：`box.xs` 与 `box.xs[0]` 也认得出来
+`, "cannot pass element borrowed from 'box' alongside 'box' to a function that mutates it")
+	// The container itself is the field: `box.xs` and `box.xs[0]` are recognised too.
 	expectErr(t, head+`
 method sink(xs:list<Node>, n:Node) {
     xs.clear()
 }
 let box:Box = new Box(xs: [new Node(tag: "甲")], ys: [])
 sink(box.xs, box.xs[0])
-`, "box[...] 借出来的那一份与 box 一起交了进去，而被调方会改写它：那一份可能当场被收回")
-	// 误报护栏：写的是 ys，借出来的是 xs —— 两个不同字段，不能拒
+`, "cannot pass element borrowed from 'box' alongside 'box' to a function that mutates it")
+	// False-positive guard: writing ys while xs is borrowed - two different fields, so it must not be rejected.
 	expectOK(t, head+`
 method drain(b:Box, n:Node) {
     b.ys.clear()
@@ -134,7 +134,7 @@ method drain(b:Box, n:Node) {
 let box:Box = new Box(xs: [new Node(tag: "甲")], ys: [])
 drain(box, box.xs[0])
 `)
-	// 误报护栏：两个字段各自读一份、交给只改第一个字段的函数
+	// False-positive guard: two fields each read a value and pass it to a function that only changes the first field.
 	expectOK(t, head+`
 method bump(b:Box, n:Node) {
     b.xs.clear()

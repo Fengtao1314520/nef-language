@@ -29,8 +29,7 @@ var selftestCounts = []struct {
 	{"site_check.nf", 8, "`site_check.nf`（8 项，打开真实站点"},
 }
 
-// caseLabel recognizes the start of a check: a Chinese-numeral ordinal plus a pause mark at the
-// front of a string literal.
+// caseLabel recognizes the start of a check: a numeric ordinal and a dot at the front of a string literal.
 var caseLabel = regexp.MustCompile(`"([一二三四五六七八九十]+)、`)
 
 func countCaseLabels(t *testing.T, path string) int {

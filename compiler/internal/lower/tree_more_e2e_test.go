@@ -19,9 +19,9 @@ import (
 
 // buildTree constructs the following directory tree:
 //
-//	root/甲.txt
-//	root/乙/丙.txt
-//	root/乙/丁/戊.txt
+//	root/a.txt
+//	root/b/c.txt
+//	root/b/d/e.txt
 func buildTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -81,8 +81,8 @@ for (i:int from 0 until length(xs)) {
 	}
 }
 
-// TestFileWalkDepthCap 验证深度上限：七十层的链条若一次钻到底不会终止，第 64 层是刚设定的上限。
-// 触顶后返回已枚举的层级——既不挂住，也不抛出。
+// TestFileWalkDepthCap checks the depth limit: a seventy-level chain would never terminate if walked all at once, and level 64 is the newly set bound.
+// On reaching the cap it returns the levels already enumerated - neither hanging nor raising.
 func TestFileWalkDepthCap(t *testing.T) {
 	root := t.TempDir()
 	p := root
@@ -99,7 +99,7 @@ let xs:list<string> = file.list_names_tree(root)
 console.print(length(xs))
 console.print(file.is_directory("`+d+`/a/a"))
 `)
-	// 第 64 层的条目仍会被记入名单，只是不再继续递归，所以结果有 65 条而不是 70 条
+	// The entry at level 64 is still recorded in the list, only recursion stops there, so there are 65 entries rather than 70 in the result.
 	if got != "65\ntrue\n" || code != 0 {
 		t.Fatalf("七十层的链得到 %q 码 %d，要 65 条与上一层还在", got, code)
 	}
@@ -125,25 +125,25 @@ console.print(file.exists(root))
 		t.Fatalf("程序说根删掉了，磁盘上还在：%v", err)
 	}
 
-	// 根不存在：10043，与 file.list_names_tree 一致（它内部调用的就是同一条例程）
+	// A missing root: 10043, consistent with file.list_names_tree (it calls the same routine internally)
 	got, code = run(t, `file.remove_tree("`+d+`/没有这一层")`)
-	if code != 1 || !strings.Contains(got, "10043）：打不开这个目录") {
+	if code != 1 || !strings.Contains(got, "10043): cannot open this directory") {
 		t.Fatalf("根不在得到 %q 码 %d，要 10043 那一句", got, code)
 	}
-	// 根是一个文件：同样报 10043，它不是可遍历的目录
+	// A root that is a file: also 10043, since it is not a directory that can be walked
 	fileSide := filepath.ToSlash(t.TempDir())
 	if err := os.WriteFile(filepath.Join(fileSide, "乙.txt"), []byte("一"), 0o644); err != nil {
 		t.Fatalf("备料失败：%v", err)
 	}
 	got, code = run(t, `file.remove_tree("`+fileSide+`/乙.txt")`)
-	if code != 1 || !strings.Contains(got, "10043）：打不开这个目录") {
+	if code != 1 || !strings.Contains(got, "10043): cannot open this directory") {
 		t.Fatalf("根是文件得到 %q 码 %d，要 10043 那一句", got, code)
 	}
 }
 
-// TestEnumerationPatternNotSticky 固定模式串的结尾：`*` 后面的那个 0 必须写。
-// 对同一目录连续查询三次全路径，每次应返回同样的两条；查询过全路径形式之后
-// 再查询只含名字的形式，也仍是两条。v0.2.0 版本这里行为错误：第二次起只返回按残留尾巴筛选出的一条。
+// TestEnumerationPatternNotSticky pins the end of the pattern string: the trailing 0 after `*` must be written.
+// Querying the same directory three times in a row for full paths must return the same two entries each time; after a full-path
+// query, a name-only query must still return two. In v0.2.0 this was broken: from the second query on, only the one entry matching a leftover suffix was returned.
 func TestEnumerationPatternNotSticky(t *testing.T) {
 	d := buildTree(t)
 	got, code := run(t, `
@@ -165,7 +165,7 @@ console.print(length(again))
 		t.Fatalf("连着问三次全路径不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// 遍历完一棵树后再查询另一目录：模式串是同一块缓冲区，遍历期间写入过名字，这里仍应全量返回
+	// After walking one tree, querying another directory must still return everything: the pattern is one shared buffer that was filled with names during the walk.
 	other := filepath.ToSlash(t.TempDir())
 	if err := os.WriteFile(filepath.Join(other, "丙.txt"), []byte("一"), 0o644); err != nil {
 		t.Fatalf("备料失败：%v", err)
@@ -182,7 +182,7 @@ console.print(length(file.list_names_tree("`+other+`")))
 	}
 }
 
-// TestWalkHeap 两万圈各遍历一棵三个条目的树：list、其中每一份文本、栈上的节点都应完整释放。
+// TestWalkHeap walks a three-entry tree 20,000 times: the list, each text in it, and the stack nodes must all be released.
 func TestWalkHeap(t *testing.T) {
 	d := buildTree(t)
 	if used := heapAt(t, `

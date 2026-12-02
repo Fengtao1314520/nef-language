@@ -1,13 +1,13 @@
-// web_test 的第二个例子：用元素列表走完一表格的行，再单独持有一个元素来用。
+// The second web_test example: walk a table's rows with a list of elements, then hold one element for use.
 //
-// 跑法（在仓库根，三个参数同第一个例子）：
+// Run from the repository root with the same three arguments as the first example:
 //
-//	./nf.exe webtest/examples/list_rows.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" /临时/profile <仓库目录>/webtest/fixtures
+//	./nf.exe webtest/examples/list_rows.nf "C:/Program Files/Google/Chrome/Application/chrome.exe" /tmp/profile <repo>/webtest/fixtures
 //
-// 这一份要说明的是元素列表那件事：
-// ① 遍历走 for，元素是只读借用，走完列表还是满的；
-// ② 按位置读那一个交出的是只读借用：`rows[1].read_text()` 顺着读可以，读完那一个位置还在；
-//    文本接给一个名字就是共用同一块，留下来不用拷；可变的那一种才要摘出来（`remove_at`）。
+// This example shows what an element list does:
+// 1. for iteration hands over read-only borrows; the list stays full afterwards;
+// 2. an indexed read also gives a read-only borrow: `rows[1].read_text()` works and the position stays;
+//    text bound to a name shares one block with no copy; only mutable values must be removed (`remove_at`).
 
 import wt from "libs/web_test"
 
@@ -17,53 +17,53 @@ let fixdir:string = args[2]
 
 let browser:wt.Browser = wt.start(exe, profile, 8000, 5000)
 let page:wt.Page = browser.open_page("file:///" + fixdir + "/list.html")
-console.print("这一页：", page.read_title(), "，", page.count_css(".row"), " 行，", page.count_xpath("//a"), " 个链接")
+console.print("this page: ", page.read_title(), ", ", page.count_css(".row"), " rows, ", page.count_xpath("//a"), " links")
 
-// ① 整份列表走一遍：读每一行的字、点每一行一下
+// 1. Walk the whole list: read each row's text and click it
 let rows:list<wt.Element> = page.find_elements_by_css(".row")
 for (row:wt.Element in rows) {
     if (row != null) {
         let line:string = row.read_text()
-        console.print("  一行「", line, "」在页面上的上边是 ", row.read_box()[1])
+        console.print("  row '", line, "' is at y=", row.read_box()[1])
         row.click()
-        console.print("    点它之后提示：", page.read_text_css("#tip"))
+        console.print("    notice after click: ", page.read_text_css("#tip"))
     }
 }
-console.print("走完，列表里还是 ", length(rows), " 个元素")
+console.print("after walking, the list still has ", length(rows), " elements")
 
-// ② 只要读一下那一个元素：读一个位置不拿走它，列表仍是满的
-console.print("读第二行读出来是「", rows[1].read_text(), "」")
+// 2. Only read one element: reading a position does not take it, so the list stays full
+console.print("second row reads as '", rows[1].read_text(), "'")
 
-// 三种定位方式各调用一次
-console.print("按可见文字找那一行：", page.find_element_by_text("第三行").read_text())
-console.print("按 XPath 找第二个链接：", page.find_element_by_xpath("//a[2]").read_attribute("href"))
+// Call all three locator kinds once
+console.print("row by visible text: ", page.find_element_by_text("第三行").read_text())
+console.print("second link by XPath: ", page.find_element_by_xpath("//a[2]").read_attribute("href"))
 
-// 悬停与双击：页面里 mouseenter 才改那个 class、dblclick 才写那句提示
+// Hover and double-click: the page changes the class only on mouseenter and writes the notice only on dblclick
 page.find_element_by_css("#off").hover()
-console.print("悬停之后那个块的 class：", page.find_element_by_css("#off").read_attribute("class"))
+console.print("class after hover: ", page.find_element_by_css("#off").read_attribute("class"))
 let box:wt.Element = page.find_element_by_css("#box")
 box.double_click()
-console.print("双击之后页面上的提示：", page.read_text_css("#tip"))
+console.print("notice after double-click: ", page.read_text_css("#tip"))
 
-// 看得见、能不能用、能不能填字
-console.print("display:none 的那一块看得见么：", page.find_element_by_css("#hidden").is_visible())
-console.print("disabled 的那个按钮能用么：", page.find_element_by_css("#dis").is_enabled())
+// Visible, enabled and writable
+console.print("is display:none visible: ", page.find_element_by_css("#hidden").is_visible())
+console.print("is the disabled button enabled: ", page.find_element_by_css("#dis").is_enabled())
 let search:wt.Element = page.find_element_by_css("#search")
 search.write_text("搜点啥")
 search.click()
 page.press_key("Enter")
-console.print("填进去又按了一下回车，页面记下的是「", search.read_text(), "」与「", page.read_text_css("#keylog"), "」")
+console.print("after writing and Enter, the page recorded '", search.read_text(), "' and '", page.read_text_css("#keylog"), "'")
 
-// 滚到看得见的位置：那一块本来在两千像素之下
+// Scroll into view: that block was a thousand pixels below
 let tail:wt.Element = page.find_element_by_css("#tail")
 let before_y:float = tail.read_box()[1]
 tail.scroll_into_view()
-console.print("滚之前那一块的上边 ", before_y, "，滚之后 ", tail.read_box()[1])
+console.print("y before ", before_y, ", y after ", tail.read_box()[1])
 
-// 一个浏览器可以开好几页；页与页各拿各的定位与动作
+// One browser can open several pages; each page has its own locators and actions
 let form:wt.Page = browser.open_page("file:///" + fixdir + "/form.html")
-console.print("第二页开好了：", form.read_title(), "；这个浏览器现在一共有 ", length(browser.list_pages()), " 个目标")
-console.print("从第二页也能回到同一只浏览器：", page.get_browser().port() == form.get_browser().port())
+console.print("second page opened: ", form.read_title(), "; this browser now has ", length(browser.list_pages()), " targets")
+console.print("the second page reaches the same browser: ", page.get_browser().port() == form.get_browser().port())
 
 browser.close()
 console.print("例子跑完")

@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 import { highlightNef } from './theme/nef-highlight.mjs'
 
-// 「语法参考」这一栏同时挂在 /reference/ 与根路径下的 /reference/034_syntax 上，两处的条目必须一模一样
+// The "Syntax Reference" section is mounted both under /reference/ and at the root-level /reference/034_syntax; the two entries must stay identical.
 const languageSidebar = [
   {
     text: '语法参考',
@@ -42,8 +42,8 @@ const libsSidebar = [
   }
 ]
 
-// base 由构建时的环境变量决定：GitHub Pages 的项目站点要把站点放在仓库名那一段路径下
-// （工作流传 BASE_PATH=/仓库名/），换成自己的域名时不设这个变量，就落在根路径。
+// The base path comes from a build-time environment variable: a GitHub Pages project site is served under the repository-name path segment
+// (the workflow passes BASE_PATH=/<repo>/). Leave it unset for a custom domain and the site is served from the root path.
 const base = process.env.BASE_PATH ?? '/'
 
 export default defineConfig({
@@ -54,14 +54,14 @@ export default defineConfig({
   description: 'Nef 编译为机器码：无运行时依赖、无垃圾回收；类型与所有权在编译期确定。',
   cleanUrls: true,
 
-  // 编号规矩的唯一例外：站点首页的文件名必须留在 `index.md`。全站正文都用
-  // `NNN_名字.md` 的号，唯独这一份不行——实测 frontmatter 的 `route: /` 与 config 的
-  // `rewrites`（试过 'index'、'index.md'、'' 三种目标）都换不来根路径，dist 里只会出
-  // `100_index.html`，`/` 就 404 了。所以首页不编号，其余地址一律跟着文件名走。
+  // The only exception to the numbering rule is the site home page, which must stay `index.md`. Every other page uses
+  // `NNN_name.md`, but this one cannot: in practice neither frontmatter `route: /` nor config
+  // `rewrites` (tried targets 'index', 'index.md', and '') produces the root path; dist only contains
+  // `100_index.html`, and `/` returns 404. Keep the home page unnumbered and let every other URL follow its file name.
   lastUpdated: false,
-  // site/README.md 是站点这一层自己的 readme，给在仓库里翻目录的人看，不是网页。
-  // 不收掉的话站上会多出一个 /README，与首页重复；而且它引用仓库内的其他文档，
-  // 那些路径在 srcDir 之外，会被死链检查判红。
+  // site/README.md is the readme for this directory in the repository, meant for people browsing folders, not a web page.
+  // If it is not excluded, the site gains a /README page that duplicates the home page; it also references other docs
+  // inside the repository, and those paths are outside srcDir and fail the dead-link check.
   srcExclude: ['README.md'],
 
   head: [
@@ -71,7 +71,7 @@ export default defineConfig({
 
   themeConfig: {
     siteTitle: 'Nef',
-    // 以 `/` 起头，VitePress 会替它补上站点前缀；自己再拼一次 base 会变成两段。
+    // Paths starting with `/` get the site prefix from VitePress; adding base again produces a doubled prefix.
     logo: { light: '/logo.svg', dark: '/logo-dark.svg', alt: 'Nef' },
     nav: [
       { text: '入门指南', link: '/learn/021_index', activeMatch: '/learn/' },
@@ -101,8 +101,8 @@ export default defineConfig({
           ]
         },
         {
-          // 这门语言与别的脚本语言分岔的地方，排在控制流与容器之前：
-          // 传参、字段、装箱都要用到它，读到那一课才撞见就太晚了
+          // This is where the language diverges from other scripting languages, so it comes before control flow and containers:
+          // arguments, fields, and boxing all rely on it, and meeting it only in a later lesson would be too late.
           text: '核心思维',
           items: [
             { text: '第 5 课：值的所有权', link: '/learn/026_ownership' },
@@ -168,8 +168,8 @@ export default defineConfig({
     search: { provider: 'local' },
     editLink: undefined,
     socialLinks: undefined,
-    // 句出苏轼《前赤壁赋》："且夫天地之间，物各有主，苟非吾之所有，虽一毫而莫取。"
-    // 后半句说的正是这个语言的那一条：不是自己的名字持有，就交不出值。
+    // The footer quote comes from Su Shi's "First Journey to the Red Cliff": "Between heaven and earth, every thing has its owner; if it is not ours, we should not take even a hair's breadth."
+    // The second half states this language's rule: a value cannot be handed off unless held by its own name.
     footer: { message: '天地之间，物各有主；苟非吾之所有，虽一毫而莫取。' }
   },
 
@@ -178,8 +178,8 @@ export default defineConfig({
     config(md) {
       const upstream = md.options.highlight
       md.options.highlight = (code, lang, attrs) => {
-        // `nef` 用于包与库的示例：这段代码要连同 `libs/` 一起才编译得起来，
-        // 检查脚本只跑 `nf`／`nf-bad`／`nf-frag` 三种标记的块，这里照样交给同一个高亮器。
+        // `nef` is used for package and library examples: the code compiles only together with `libs/`,
+        // while the checker only runs blocks tagged `nf`, `nf-bad`, or `nf-frag`; pass the same highlighter here anyway.
         if (lang === 'nf' || lang === 'nf-frag' || lang === 'nf-bad' || lang === 'nef') return highlightNef(code)
         return upstream ? upstream(code, lang, attrs) : ''
       }

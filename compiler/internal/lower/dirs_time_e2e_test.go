@@ -43,7 +43,7 @@ console.print(file.make_directory(d))
 		t.Fatalf("hitting a same-named file should return false: %q code %d", got, code)
 	}
 	got, code = run(t, `console.print(file.make_directory("`+gone+`"))`)
-	if code != 1 || !strings.Contains(got, "10046): cannot create this level of directory") {
+	if code != 1 || !strings.Contains(got, "10046): cannot create this directory") {
 		t.Fatalf("parent level missing should throw 10046: %q code %d", got, code)
 	}
 }
@@ -91,13 +91,13 @@ console.print(file.exists(o), file.exists(n), file.read(n))
 		t.Fatalf("改名不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 	got, code = run(t, `file.rename("`+filepath.ToSlash(filepath.Join(dir, "没有这个.nf"))+`", "`+newName+`")`)
-	if code != 1 || !strings.Contains(got, "10047）：这个名字改不了") {
+	if code != 1 || !strings.Contains(got, "10047): cannot rename this file") {
 		t.Fatalf("改一个不在的名字该抛 10047：%q 码 %d", got, code)
 	}
 }
 
-// TestFileRemoveDirectory 空目录可删除；目录里有内容就抛 10041 号那句"删不掉这个目录"，
-// 这一版不递归进入子目录，也没有"连带删除其中内容"的行为。
+// TestFileRemoveDirectory: an empty directory can be removed; a nonempty one raises 10041 with the
+// "cannot remove directory" message. This version does not recurse into subdirectories or remove contents with the directory.
 func TestFileRemoveDirectory(t *testing.T) {
 	dir := t.TempDir()
 	full := filepath.Join(dir, "里面有东西")
@@ -119,13 +119,13 @@ console.print(file.is_directory(d))
 		t.Fatalf("空目录那一趟不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 	got, code = run(t, `file.remove_directory("`+filepath.ToSlash(full)+`")`)
-	if code != 1 || !strings.Contains(got, "10041）：删不掉这个目录") {
+	if code != 1 || !strings.Contains(got, "10041): cannot delete this directory") {
 		t.Fatalf("里面有东西该抛 10041 那一句：%q 码 %d", got, code)
 	}
 }
 
-// TestTimeSleep 验证等待真实生效（墙上时间不少于所等毫秒数）；负数参数不会被当成"等四十亿毫秒"：
-// 负的那一侧按 0 处理，程序照常继续执行。
+// TestTimeSleep checks that waiting really happens (wall time is at least the requested milliseconds);
+// a negative argument is not treated as "wait four billion milliseconds" - the negative side is treated as 0 and execution continues.
 func TestTimeSleep(t *testing.T) {
 	began := time.Now()
 	got, code := run(t, `
@@ -134,7 +134,7 @@ console.print("等完了")
 `)
 	spent := time.Since(began)
 	if got != "等完了\n" || code != 0 {
-		t.Fatalf("等一会儿不对：got %q 码 %d", got, code)
+		t.Fatalf("等一会儿不对: got %q 码 %d", got, code)
 	}
 	if spent < 300*time.Millisecond {
 		t.Fatalf("只过了 %v，那 400 毫秒没等", spent)

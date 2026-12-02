@@ -90,7 +90,7 @@ console.print(length(by), sum, by.contains("k199"), by.contains("k200"))
 	}
 }
 
-// TestHashsetGrowHeapText 覆盖同一条路径在 hashset 上的形状（三种容器共用同一张表）。
+// TestHashsetGrowHeapText covers the same path in hashset form (all three containers share one table).
 func TestHashsetGrowHeapText(t *testing.T) {
 	got, code := run(t, `
 let words:list<string> = "红 橙 黄 绿 青 蓝 紫 红 橙 黄 绿 青 蓝 紫 白 黑".split(" ")
@@ -106,10 +106,12 @@ console.print(length(seen), seen.contains("紫"), seen.contains("灰"))
 	}
 }
 
-// TestDictIndexStoreKeyOwnership 钉住 `d[键] = 值` 写新键那一条：键是当场算出来的文本时，
-// 交出去的是那一个位置，名字当场作废。先前只记值那一笔，名字仍然登记着持有者，
-// 作用域尽头把桶里正在用的那块文本拆掉——同一个键写两轮就多出一条记录，按内容查永远查不中。
-// en: TestDictIndexStoreKeyOwnership pins `d[key] = value` when the key is text computed on the
+// TestDictIndexStoreKeyOwnership pins `d[key] = value` when the key is text computed on the
+// spot: the position takes it and the name is voided there and then. Only the value side used to
+// be recorded, so the name stayed a registered holder and its scope-end teardown dismantled the
+// block a bucket was using - two rounds over the same keys grew an extra record each time and a
+// lookup by content could never find it.
+// TestDictIndexStoreKeyOwnership pins `d[key] = value` when the key is text computed on the
 // spot: the position takes it and the name is voided there and then. Only the value side used to
 // be recorded, so the name stayed a registered holder and its scope-end teardown dismantled the
 // block a bucket was using - two rounds over the same keys grew an extra record each time and a
@@ -137,7 +139,7 @@ console.print(length(by), by.contains("key0"), by.get("key4", -1))
 	}
 }
 
-// TestSampleWordFreq 把整份 wordfreq.nf 样例编成真实产物运行一遍，期望输出按实际运行结果写死。
+// TestSampleWordFreq compiles the whole wordfreq.nf sample into a real executable and runs it, with expected output pinned from an actual run.
 func TestSampleWordFreq(t *testing.T) {
 	const path = "../../../samples/wordfreq.nf"
 	raw, err := os.ReadFile(path)
@@ -145,8 +147,8 @@ func TestSampleWordFreq(t *testing.T) {
 		t.Fatalf("读样例失败：%v", err)
 	}
 	r := exetest.Run(t, buildAt(t, path, string(raw)), "wordfreq.exe")
-	want := "词数 14 不同词 10 最多的一共 4\n" +
-		"冠军 the 4\nthe 4\nquick 1\nbrown 1\nfox 2\njumps 1\nover 1\nlazy 1\ndog 1\nand 1\nhound 1\n"
+	want := "words  14  distinct  10  highest count  4\n" +
+		"top  the   4\nthe 4\nquick 1\nbrown 1\nfox 2\njumps 1\nover 1\nlazy 1\ndog 1\nand 1\nhound 1\n"
 	if r.Stdout != want || r.Code != 0 {
 		t.Fatalf("wordfreq.nf跑出来是 %q 码 %d，要 %q 码 0", r.Stdout, r.Code, want)
 	}

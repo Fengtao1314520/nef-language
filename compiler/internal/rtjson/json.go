@@ -48,7 +48,7 @@ const (
 	KObj
 )
 
-// kindNames is the six words json.kind returns; KTrue and KFalse both answer boolean, KInt
+// kindNames is the six words json.kind returns; KTrue and KFalse both returns a boolean value, KInt
 // and KFloat both answer number.
 var kindNames = [...]string{"null", "boolean", "boolean", "number", "number", "string", "array", "object"}
 

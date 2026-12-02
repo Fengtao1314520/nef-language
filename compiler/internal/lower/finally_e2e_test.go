@@ -84,7 +84,7 @@ for (i:int from 0 until 4) {
 }
 console.print("一共", hits)
 `)
-	// 第 0、1 轮走完，第 2 轮 break 之前跑一次，第 3 轮进不到（break 已经出圈）
+	// Rounds 0 and 1 finish; round 2 runs once before break, and round 3 is never entered (break left the loop)
 	want := "跑 0\n收尾 0\n跑 1\n收尾 1\n收尾 2\n一共 3\n"
 	if got != want || code != 0 {
 		t.Fatalf("得到 %q 码 %d，要 %q", got, code, want)
@@ -108,8 +108,8 @@ try {
     console.print("没 catch 也要收尾")
 }
 `)
-	// 第一个 try 的抛出有人接住：接住那一段跑完，收尾跟着跑；第二个没有 catch，收尾跑完把那一条交出去
-	want := "接住: 120 没人接\n接住这一段也要收尾\n这一层没有 catch\n没 catch 也要收尾\n出错了（121）：往外走的那条（在 t.nf 12:5）\n"
+	// catch, so its finally runs and hands the throw outward.
+	want := "接住: 120 没人接\n接住这一段也要收尾\n这一层没有 catch\n没 catch 也要收尾\nerror (121): 往外走的那条 (at t.nf:12:5)\n"
 	if got != want || code != 1 {
 		t.Fatalf("得到 %q 码 %d，要 %q 码 1", got, code, want)
 	}
@@ -136,7 +136,7 @@ try {
 	}
 }
 
-// 收尾那一段里的值要按同一条规矩归还：一圈一圈跑下来不多留一块。
+// Values inside the finally must be returned under the same rule: round after round, not one extra block remains.
 func TestFinallyKeepsHeapFlat(t *testing.T) {
 	const tmpl = `
 let total:int = 0
@@ -157,14 +157,12 @@ console.print(total)
 	}
 }
 
-// TestFinallySeesTheEnclosingBody 钉住"接住块里再抛出、收尾还要读外层那一段"这一条。
-//
-// 接住块里 `throw`，落点仍是本帧那一条"跑完收尾再往外传"的处理器——这一帧还要接着跑
-// `finally`，所以抛出去只许还到**本层这个位置**。按外层那一层还（原先如此）会把包住这层 try
-// 的那一段里声明的名字一起抹成空句柄：收尾读它当场抛 10092，外面接住的是这个新错误码，
-// 原来那一条（9002）就丢了。
-//
-// en: Pins "a throw from the catch block still runs the finally, and the finally can read the
+// Pins "a throw from the catch block still runs the finally, and the finally can read the
+// enclosing body's names". The throw lands on this frame's own "run the cleanup, then pass it
+// out" handler, so unwinding must stop at this layer. Unwinding to the enclosing layer (as it
+// did) zeroed the names declared in the block that wraps this try, and the finally's read of one
+// threw 10092 - the outer catch saw that code instead of the original 9002.
+// Pins "a throw from the catch block still runs the finally, and the finally can read the
 // enclosing body's names". The throw lands on this frame's own "run the cleanup, then pass it
 // out" handler, so unwinding must stop at this layer. Unwinding to the enclosing layer (as it
 // did) zeroed the names declared in the block that wraps this try, and the finally's read of one

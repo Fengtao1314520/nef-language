@@ -82,9 +82,7 @@ func (s source) declNamed(name string) any {
 	return nil
 }
 
-// memberNamed 在一个类型身上的字段与方法里按名字找那一个节点。
-//
-// en: memberNamed looks for that name among the fields and methods on one type.
+// memberNamed looks for that name among the fields and methods on one type.
 func memberNamed(fields []*ast.Field, methods []*ast.Func, name string) any {
 	for _, f := range fields {
 		if f.NameText == name {

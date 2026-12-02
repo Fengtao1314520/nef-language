@@ -30,7 +30,7 @@ func TestSampleStock(t *testing.T) {
 		t.Fatalf("failed to read sample: %v", err)
 	}
 	r := exetest.Run(t, buildAt(t, path, string(raw)), "stock.exe")
-	want := "几种 3 一共 18 最多的一项 12\n"
+	want := "kinds  3  total  18  largest  12\n"
 	if r.Stdout != want || r.Code != 0 {
 		t.Fatalf("stock.nf produced %q code %d, want %q code 0", r.Stdout, r.Code, want)
 	}

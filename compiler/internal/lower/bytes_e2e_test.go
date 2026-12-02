@@ -26,12 +26,12 @@ import (
 
 // TestFileReadBytes uses binary data: the `FF FE`-prefixed segment is not valid UTF-8, `file.read`
 // throws 10044 on it, and this one still returns those ten bytes. 0 and 0x80 are preserved as-is,
-// `\r\n` is not modified, 甲 is still three bytes, and the length is the byte count (`file.size`
+// `\r\n` is not modified, a non-ASCII character is still three bytes, and the length is the byte count (`file.size`
 // being equal to it is exactly this point).
 func TestFileReadBytes(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "raw.bin")
-	// 十个字节：FF FE 打头（不是合法 UTF-8）、`\r\n`、甲（E7 AC AC）、0、80
+	// Ten bytes: FF FE first (not valid UTF-8), `\r\n`, a three-byte character (E7 AC AC), 0, and 80
 	raw := []byte{0xFF, 0xFE, 0x41, 0x0D, 0x0A, 0xE7, 0xAC, 0xAC, 0x00, 0x80}
 	if err := os.WriteFile(p, raw, 0o644); err != nil {
 		t.Fatalf("备料失败：%v", err)
@@ -106,7 +106,7 @@ console.print(back[0], back[255])
 	}
 }
 
-// TestFileBytesEmpty 验证两端都容纳"一个字节都没有"：空文件读回空的块，空的块写出是 0 字节的文件。
+// block, and writing an empty block creates a zero-byte file.
 func TestFileBytesEmpty(t *testing.T) {
 	dir := t.TempDir()
 	in := filepath.Join(dir, "空.bin")
@@ -126,8 +126,8 @@ console.print(file.size("`+out+`"), length(file.read_bytes("`+out+`")))
 	}
 }
 
-// TestFileBytesOverwritesWhole 验证"整个文件写出"那一侧：原来 9 个字节，写出 4 个字节文件就变成 4 个字节，
-// 与 file.write 行为一致（不是从第 0 格起覆盖、后面保留）。
+// TestFileBytesOverwritesWhole checks the whole-file-write side: a nine-byte file written with four bytes
+// becomes four bytes, matching file.write (it is not an overwrite from slot zero with the tail kept).
 func TestFileBytesOverwritesWhole(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "old.txt")
@@ -153,8 +153,8 @@ console.print(back[0], back[1], back[2], back[3])
 	}
 }
 
-// TestFileWriteBytesKeepsBlock 验证交出一侧的行为：一块 bytes 交两次都还能正常使用——标准库收参数是只读借用，
-// 不留值也不析构原持有者。写完立刻读回来比对一次，确认那三个槽位的值没有变化。
+// TestFileWriteBytesKeepsBlock checks the handing-over side: a bytes block can be handed in twice and
+// the original holder. Reading it straight back confirms the three slots did not change.
 func TestFileWriteBytesKeepsBlock(t *testing.T) {
 	dir := t.TempDir()
 	first := filepath.ToSlash(filepath.Join(dir, "甲.bin"))
@@ -176,17 +176,17 @@ console.print(back[0], back[1], back[2])
 	}
 }
 
-// TestFileReadBytesSizes 验证"文件有多大读回来就多长"：1、4、5、9 各来一次。
-// 这一条旧版本对应的是容器容量那一档（`minCap` 与翻倍搬）——换成 `bytes` 之后没有容量这个槽位，
-// 剩下的边界是 `@alloc` 把数据区凑成 8 的倍数那一步：凑出来的余量不许算进 length，
-// 也不许把读进去的字节挤走（4 与 5 各跨一个凑整边界，9 是跨过 8 的那一个）。
+// TestFileReadBytesSizes checks "as long as the file is": 1, 4, 5, and 9 bytes each.
+// The old version of this case measured container capacity (`minCap` and doubling); with `bytes` there
+// is no capacity slot, leaving the boundary at @alloc rounding the data area up to a multiple of eight:
+// padding must not count toward length, nor displace read bytes (4 and 5 each cross a rounding boundary, 9 crosses eight).
 func TestFileReadBytesSizes(t *testing.T) {
 	dir := t.TempDir()
 	sizes := []int{1, 4, 5, 9}
 	for _, n := range sizes {
 		raw := make([]byte, n)
 		for i := range raw {
-			raw[i] = byte(200 - i) // 第一个是 200，往后每个槽位减一
+			raw[i] = byte(200 - i) // the first is 200, and each following slot is one less
 		}
 		if err := os.WriteFile(filepath.Join(dir, "s"+strconv.Itoa(n)+".bin"), raw, 0o644); err != nil {
 			t.Fatalf("备料失败：%v", err)
@@ -208,9 +208,9 @@ func TestFileReadBytesSizes(t *testing.T) {
 	}
 }
 
-// TestFileBytesCodes 验证这一双复用的两个错误码：文件不存在、传入的是目录，读那头都是 10041；
-// 往不存在的目录里写、把目录当文件写，写那头都是 10042（与 file.read／file.write 同一句报错）。
-// 文件本身不存在不算错——写那一侧是 createAlways，新建一份（TestFileBytesRoundTrip 就是这么运行的）。
+// TestFileBytesCodes pins the two reused error codes: a missing file or a directory given to the read
+// side both report 10041; writing into a nonexistent directory or writing a directory as a file both
+// report 10042 (the same messages as file.read/file.write). A missing file itself is not an error on the write side, which uses createAlways (TestFileBytesRoundTrip works this way).
 func TestFileBytesCodes(t *testing.T) {
 	dir := t.TempDir()
 	gone := filepath.ToSlash(filepath.Join(dir, "没有这个文件.bin"))
@@ -222,10 +222,10 @@ func TestFileBytesCodes(t *testing.T) {
 	cases := []struct {
 		src, want string
 	}{
-		{`console.print(length(file.read_bytes("` + gone + `")))`, "10041）：读不到这个文件"},
-		{`console.print(length(file.read_bytes("` + filepath.ToSlash(in) + `")))`, "10041）：读不到这个文件"},
-		{`file.write_bytes("` + deep + `", bytes.allocate(2))`, "10042）：写不进去这个文件"},
-		{`file.write_bytes("` + filepath.ToSlash(in) + `", bytes.allocate(2))`, "10042）：写不进去这个文件"},
+		{`console.print(length(file.read_bytes("` + gone + `")))`, "10041): cannot read this file"},
+		{`console.print(length(file.read_bytes("` + filepath.ToSlash(in) + `")))`, "10041): cannot read this file"},
+		{`file.write_bytes("` + deep + `", bytes.allocate(2))`, "10042): cannot write to this file"},
+		{`file.write_bytes("` + filepath.ToSlash(in) + `", bytes.allocate(2))`, "10042): cannot write to this file"},
 	}
 	for _, c := range cases {
 		got, code := run(t, c.src+"\n")
@@ -235,8 +235,8 @@ func TestFileBytesCodes(t *testing.T) {
 	}
 }
 
-// TestBytesShape 验证这一型看得见的四件事：造出来多长、下标读写、slice 含起不含止、打印出来的形状。
-// 打印格式是 `[65, 255, 0]`——与旧版 `list<byte>` 的输出逐字相同（类型更换改的是内存布局，不是那行输出）。
+// TestBytesShape checks four visible things about this type: length when created, indexed reads and
+// `[65, 255, 0]`, byte-for-byte the old `list<byte>` output (the type change altered memory layout, not that line).
 func TestBytesShape(t *testing.T) {
 	got, code := run(t, `
 let b:Bytes = bytes.allocate(4)
@@ -259,9 +259,9 @@ console.print(b == b, length(same))
 	}
 }
 
-// TestBytesSamePrintAsList 验证"两条路印出来逐字相同"：同一串字节，一条走 `bytes.allocate` 加下标写，
-// 一条走 `list<byte>` 的字面量。这一条是元素级期望类型那组用例在单字节槽位上的重跑——
-// 一个 1 字节的槽位与一个 8 字节的槽位读回来必须是同一个数。
+// TestBytesSamePrintAsList checks "both paths print identically": one path uses `bytes.allocate` plus
+// indexed writes, the other a `list<byte>` literal. This repeats the element-type expectation cases on
+// single-byte slots - a one-byte slot and an eight-byte slot must read back the same number.
 func TestBytesSamePrintAsList(t *testing.T) {
 	got, code := run(t, `
 let b:Bytes = bytes.allocate(3)
@@ -274,15 +274,15 @@ console.print(xs)
 `)
 	lines := strings.Split(strings.TrimRight(got, "\n"), "\n")
 	if code != 0 || len(lines) != 2 {
-		t.Fatalf("两条路都要跑得起来：got %q 码 %d", got, code)
+		t.Fatalf("两条路都要跑得起来: got %q 码 %d", got, code)
 	}
 	if lines[0] != "[255, 0, 65]" || lines[1] != lines[0] {
 		t.Fatalf("同一串字节两条路印得不一样：bytes 那条 %q，list 那条 %q", lines[0], lines[1])
 	}
 }
 
-// TestBytesIndexOutOfBounds 验证下标一侧的三种越界各抛 10031 号（容器与文本同一条规则，bytes 也适用）：
-// 读到最后一个位置之后、读到负数的位置、往越界的位置写。
+// TestBytesIndexOutOfBounds checks three out-of-range indexing forms each raising 10031 (the same rule
+// as containers and text, now applying to bytes): reading past the last slot, reading a negative slot, and writing out of range.
 func TestBytesIndexOutOfBounds(t *testing.T) {
 	cases := []string{
 		`let b:Bytes = bytes.allocate(3)
@@ -294,14 +294,14 @@ b[3] = 1`,
 	}
 	for _, src := range cases {
 		got, code := run(t, src+"\n")
-		if code != 1 || !strings.Contains(got, "10031）：下标越界") {
+		if code != 1 || !strings.Contains(got, "10031): index out of bounds") {
 			t.Fatalf("%s 得到 %q 码 %d，要 10031 那一句", src, got, code)
 		}
 	}
 }
 
-// TestBytesSliceOutOfBounds 验证 slice 的边界与 list／string 遵循同一条规则（含起不含止）：
-// 止越界、负的下标、起大于止都算越界，各抛 10031 号。
+// TestBytesSliceOutOfBounds checks that slice boundaries follow the same rule as list/string (start
+// included, end excluded): an end out of range, a negative index, and a start past the end all raise 10031.
 func TestBytesSliceOutOfBounds(t *testing.T) {
 	cases := []string{
 		`let b:Bytes = bytes.allocate(3)
@@ -313,24 +313,24 @@ console.print(b.slice(2, 1))`,
 	}
 	for _, src := range cases {
 		got, code := run(t, src+"\n")
-		if code != 1 || !strings.Contains(got, "10031）：下标越界") {
+		if code != 1 || !strings.Contains(got, "10031): index out of bounds") {
 			t.Fatalf("%s 得到 %q 码 %d，要 10031 那一句", src, got, code)
 		}
 	}
 }
 
-// TestBytesNegativeSizeIsRefused 验证 `bytes.allocate` 收负数的处理：绕回成大数会一路走到"要不到内存"
-// （10091 号），那句报错说的是这台机器给不出这么多，不是"符号写错了"。
-// 错误码取容器那一段的默认错误码 10030 号。
+// TestBytesNegativeSizeIsRefused checks `bytes.allocate` with a negative size: wrapping to a huge value
+// would reach "cannot get memory" (10091), whose message says this machine cannot supply that much, not
+// "the sign was wrong". The error code is 10030, the default for the container family.
 func TestBytesNegativeSizeIsRefused(t *testing.T) {
 	got, code := run(t, `let b:Bytes = bytes.allocate(0 - 4)
 console.print(length(b))`)
-	if code != 1 || !strings.Contains(got, "10030）：bytes.allocate 要的字节数不能是负数") {
+	if code != 1 || !strings.Contains(got, "10030): the number of bytes requested by bytes.allocate cannot be negative") {
 		t.Fatalf("负的那一头得到 %q 码 %d，要 10030 那一句", got, code)
 	}
 }
 
-// TestBytesNullHandle 验证拿着空句柄访问这一型：三条路各抛 10092 号，与容器行为一致。
+// TestBytesNullHandle checks member access on a null handle: all three paths raise 10092, matching container behavior.
 func TestBytesNullHandle(t *testing.T) {
 	cases := []string{
 		`let none:Bytes = null
@@ -342,7 +342,7 @@ console.print(none.slice(0, 1))`,
 	}
 	for _, src := range cases {
 		got, code := run(t, src+"\n")
-		if code != 1 || !strings.Contains(got, "10092）：对着空句柄取成员或调用方法") {
+		if code != 1 || !strings.Contains(got, "10092): null reference dereference") {
 			t.Fatalf("%s 得到 %q 码 %d，要 10092 那一句", src, got, code)
 		}
 	}
@@ -351,9 +351,9 @@ console.print(none.slice(0, 1))`,
 	}
 }
 
-// TestBytesReleases 验证"块由谁释放"的规则：
-// 每一圈造一块没人接住的、每一圈造一块放进容器再整只析构掉的、每一圈读一个小文件进来的，
-// 两万圈以后累计都应停留在第一块附近——多出来的都是泄漏。
+// TestBytesReleases checks "who releases a block": one uncaught block per round, one block put in a
+// container and destroyed with it, and one small file read per round must all leave cumulative usage
+// near the first block after 20,000 rounds - anything more is a leak.
 func TestBytesReleases(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.ToSlash(filepath.Join(dir, "六十四.bin"))
@@ -408,8 +408,8 @@ console.print(total)`},
 	}
 }
 
-// TestBytesKeptGrows 是上一条的对照：一路把造出来的块存进顶层那个 list，累计必须真的增长。
-// 没有这一条，上一条"累计很小"可能只是根本没造出东西来。
+// TestBytesKeptGrows is the control for the previous case: continuously storing created blocks in a
+// top-level list must really grow the cumulative figure. Without it, "small cumulative" above could just mean nothing was created.
 func TestBytesKeptGrows(t *testing.T) {
 	used := heapAt(t, `
 let keep:list<Bytes> = []
@@ -423,8 +423,8 @@ console.print(length(keep))
 	}
 }
 
-// TestBytesTextRoundTrip 验证文本与 bytes 互换的三条：空文本、非 ASCII、以及"块写进文件再读回来仍是同一串"。
-// 类型更换之前这四个成员返回的是 `list<byte>`，网站上的例子与这里的期望串都是同一串十进制数。
+// TestBytesTextRoundTrip checks three text/bytes conversions: empty text, non-ASCII text, and "writing a
+// returned `list<byte>`; the site examples and the expectations here are the same decimal numbers.
 func TestBytesTextRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.ToSlash(filepath.Join(dir, "文本.bin"))
@@ -445,12 +445,12 @@ console.print(text.from_bytes(back))
 	}
 }
 
-// TestBytesBase64 验证 bytes 与 base64 文本这一对的互转。期望串一律由 Go 的 `encoding/base64`
-// 算出来再比对——不必手写 RFC 4648 那张表的顺序，错一个位置就失败一条。
+// TestBytesBase64 checks conversion between bytes and base64 text. Expectations come from Go's
+// `encoding/base64` and are compared, so there is no need to hand-write RFC 4648 order - a single wrong position fails a case.
 //
-// 覆盖三处：一、`bytes` 里存的是二进制，`/w==` 解出的那个 0xFF 不是合法 UTF-8，
-// 这一条照样返回那一个字节（`text.from_base64` 在同串字节上抛 10044 号，两条路的分界就在这里）；
-// 二、文本那一侧与字节那一侧对同一段字节给出同一个结果；三、解码失败仍是 10014 号那句，不另设新码。
+// Three things are covered: first, `bytes` stores binary data, so the 0xFF decoded from `/w==` is not
+// valid UTF-8, yet this path returns that byte (`text.from_base64` raises 10044 on the same bytes - that
+// failure still reports 10014 rather than a new code.
 func TestBytesBase64(t *testing.T) {
 	cases := [][]byte{
 		{},
@@ -478,7 +478,7 @@ func TestBytesBase64(t *testing.T) {
 		}
 	}
 
-	// 同一段字节，文本那一侧与字节那一侧给出同一个 base64 写法
+	// For the same bytes, the text side and the byte side produce the same base64 text
 	got, code := run(t, `
 let s:string = "甲a"
 console.print(text.to_base64(s), s.to_bytes().to_base64())
@@ -489,23 +489,23 @@ console.print(text.to_base64("a"), text.to_base64("ab"), text.to_base64("abc"), 
 		t.Fatalf("两条路的答复对不上：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// 0xFF 那一串在文本那一侧抛 10044 号，在这一侧是三个字节里最普通的一个数据字节
+	// The 0xFF sequence raises 10044 on the text side; on this side it is just an ordinary data byte in a three-byte block
 	got, code = run(t, `let b:Bytes = bytes.from_base64("/w==")
 console.print(length(b), b[0])`)
 	if got != "1 255\n" || code != 0 {
-		t.Fatalf("非 UTF-8 的那一串要交回一个字节：got %q 码 %d", got, code)
+		t.Fatalf("非 UTF-8 的那一串要交回一个字节: got %q 码 %d", got, code)
 	}
 
 	for _, s := range []string{"YQ", "a=", "Y Q==", "YQ=A", "===="} {
 		got, code = run(t, `console.print(bytes.from_base64("`+s+`"))`)
-		if code != 1 || !strings.Contains(got, "10014）：文本读不成 base64") {
+		if code != 1 || !strings.Contains(got, "10014): text does not parse as base64") {
 			t.Fatalf("%q 得到 %q 码 %d，要 10014 那一句", s, got, code)
 		}
 	}
 
-	// 释放账目：两万圈各写一段 base64、各读回一块字节，接在名字上的那两块都应在语句尽头释放。
-	// 名字要写在圈里——`console.print(f(), g())` 那种无名中转值眼下是"释放后同一槽位无法取回"，
-	// 每轮都算进累计（`s.trim()` 同样摆法，量出来一样是每轮 32 字节），拿它当参照会误报
+	// Release ledger: 20,000 rounds each write a base64 text and read back a bytes block; the two blocks
+	// named in the source should both be released at end of statement. The name must be written inside the
+	// release and count toward the cumulative figure (`s.trim()` measured the same 32 bytes per round), so using it as a control would mislead.
 	if used := heapAt(t, `
 let b:Bytes = "甲a".to_bytes()
 let t:string = b.to_base64()
@@ -518,9 +518,9 @@ for (i:int from 0 until 20000) {
 	}
 }
 
-// TestBytesJoin 验证并块规则：几块连续摆成一块新的，顺序照清单、中间不插内容。
-// 这一条是 web 端自动化测试框架的地基——TCP 上一段一段收来的 WebSocket 帧要连续拼接，
-// 而 `bytes` 的长度在 `bytes.allocate` 那一步定下之后不再增减，"两块并成一块"需要专门的构造操作。
+// TestBytesJoin checks joining blocks: several contiguous blocks become one new block, in list order
+// and with nothing inserted. This is the basis of the web automated-test framework - WebSocket frames
+// `bytes.allocate`, joining two blocks needs a dedicated operation.
 func TestBytesJoin(t *testing.T) {
 	got, code := run(t, `
 let a:Bytes = "甲".to_bytes()
@@ -549,26 +549,26 @@ console.print(length(xs), length(all), xs[0], all)
 		t.Fatalf("并块不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// 清单里那个位置是空句柄：与 `text.join` 同一条规则，10092 号
+	// A slot in the list is a null handle: same rule as `text.join`, error 10092
 	got, code = run(t, `let none:Bytes = null
 let xs:list<Bytes> = [none]
 console.print(bytes.join(xs))`)
-	if code != 1 || !strings.Contains(got, "10092）：对着空句柄取成员或调用方法") {
+	if code != 1 || !strings.Contains(got, "10092): accessing a member or calling a method on an empty handle") {
 		t.Fatalf("空句柄那一格得到 %q 码 %d，要 10092 那一句", got, code)
 	}
 
-	// 二百五十块并起来：长度是各块之和，头一个位置与末一个位置各落在头一块与末一块上
+	// and last blocks respectively.
 	var many strings.Builder
 	many.WriteString("let parts:list<Bytes> = []\n")
 	many.WriteString("for (i:int from 0 until 250) {\n    let one:Bytes = bytes.allocate(3)\n    one[0] = 7\n    one[2] = i as byte\n    parts.add(one)\n}\n")
 	many.WriteString("let all:Bytes = bytes.join(parts)\nconsole.print(length(parts), length(all), all[0], all[747], all[749])\n")
 	got, code = run(t, many.String())
 	if got != "250 750 7 7 249\n" || code != 0 {
-		t.Fatalf("二百五十块并一块：got %q 码 %d", got, code)
+		t.Fatalf("二百五十块并一块: got %q 码 %d", got, code)
 	}
 
-	// 释放账目：清单留着不动，并出来的那一块没人接住就应在语句尽头释放。
-	// 接结果的名字要写在圈里——无名中转值眼下是"释放后同一槽位无法取回"，每轮都算进累计
+	// Release ledger: the list stays put and an uncaught joined block should be released at end of statement.
+	// retrieved after release and count toward the cumulative figure.
 	if used := heapAt(t, `
 let parts:list<Bytes> = ["甲".to_bytes(), "a".to_bytes()]
 for (i:int from 0 until 20000) {
@@ -579,7 +579,7 @@ for (i:int from 0 until 20000) {
 	}
 }
 
-// listOf 把一串字节写成 `console.print` 的那个样子：`[255, 0, 128]`，空的写 `[]`。
+// listOf writes a byte sequence the way `console.print` does: `[255, 0, 128]`, with `[]` for empty.
 func listOf(raw []byte) string {
 	parts := make([]string, len(raw))
 	for i, v := range raw {
@@ -588,8 +588,8 @@ func listOf(raw []byte) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-// TestBytesInClassField 验证 bytes 进得了 `class` 的字段：写进去是交出、覆盖字段把换下来的那一块析构，
-// 与容器适用同一套规则。struct 一侧不收引用类型，不归这一条管。
+// TestBytesInClassField checks that bytes can live in a `class` field: writing one hands over the
+// not accept reference types, so they are outside this case.
 func TestBytesInClassField(t *testing.T) {
 	got, code := run(t, `
 class Holder {

@@ -12,13 +12,13 @@ import (
 )
 
 // TestSpecCodeBlocks takes every ```nef code block in the local spec text and runs it through
-// the lexer and parser. The shapes written in the spec must be notations the compiler
-// recognizes; this test pins the constraint between the spec and the implementation.
+// the lexer and parser. Shapes written in the specification document must be notations the compiler
+// recognizes; this test pins the constraint between that document and the implementation.
 //
 // This test reads the local spec text; a public checkout does not carry this copy. The same
 // thing on the site is done by `site/tools-site/check-site.mjs` - it sends every ```nf block on
 // the site through the compiler for real. So here two situations are distinguished: if the
-// directory containing the spec text does not exist at all, it is a public repository checkout,
+// directory containing the specification document does not exist at all, it is a public repository checkout,
 // skip and explain; if the directory is there but the file cannot be read, something is wrong
 // locally, and the test must fail - once this constraint quietly breaks, it cannot be found.
 func TestSpecCodeBlocks(t *testing.T) {
@@ -66,7 +66,7 @@ func cleanParts(parts []string) []string {
 	return out
 }
 
-// specBlocks 切出所有 ```nef 围栏里的内容。
+// specBlocks extracts the contents of every ```nef fenced block.
 func specBlocks(md string) []string {
 	var out []string
 	lines := strings.Split(md, "\n")
@@ -87,21 +87,21 @@ func specBlocks(md string) []string {
 	return out
 }
 
-// isFragment 识别那些只写了半句的代码块：规范里用来说明形状的片段。
+// isFragment recognizes blocks that only write half a statement: snippets used in the specification document to illustrate a shape.
 func isFragment(b string) bool {
 	s := strings.TrimSpace(b)
 	if s == "" {
 		return true
 	}
-	// 以赋值或表达式开头、没有语句结构的，算片段
+	// Starts with an assignment or expression and has no statement structure: treat as a fragment
 	if strings.Contains(s, "\u0000占位") {
 		return true
 	}
-	// 带中文"一类的"、`...` 省略号说明是形状示意
+	// Markers like "and so on" or an `...` ellipsis indicate a shape sketch
 	if strings.Contains(s, "...") || strings.Contains(s, "一类") {
 		return true
 	}
-	// 括号明显配不平
+	// Parentheses are visibly unbalanced
 	if strings.Count(s, "{") != strings.Count(s, "}") {
 		return true
 	}

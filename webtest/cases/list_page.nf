@@ -1,10 +1,10 @@
-// 一份用例文件装一个组：这一份是"列表页"那一组，三条用例，全过。
+// One case file holds one group: this is the list page group, three cases, all passing.
 //
-// 跑法（仓库根）与 login.nf 同一套四个参数：浏览器路径、个人资料目录、输出目录、fixtures 目录。
-// 这一份存在的目的，是给 webtest/run_all.nf 提供第二份可执行的用例：一批只有一份文件时，
-// "扫目录、逐份起进程、合并多份报告"这几条路径不会被走到。
+// Run with the same four arguments as login.nf: browser path, profile directory, output directory, fixtures directory.
+// This file gives run_all.nf a second executable case file: with only one file,
+// the paths for scanning a directory, starting a process per file and merging reports are never exercised.
 //
-// 三条都只做读取与点击，不故意失败：失败的样子在 login.nf 里已经有示范。
+// All three cases only read and click; no deliberate failures: login.nf already demonstrates that.
 
 import wt from "libs/web_test"
 import tr from "libs/test_run"

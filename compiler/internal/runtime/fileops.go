@@ -273,12 +273,12 @@ func fileList(b *rt) {
 	a.Jcc(x64.NE, body)
 	a.MovZX16(x64.RAX, x64.RSI, 2)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, nxt) // 就是 "."
+	a.Jcc(x64.E, nxt) // just "."
 	a.CmpImm(x64.RAX, '.')
 	a.Jcc(x64.NE, body)
 	a.MovZX16(x64.RAX, x64.RSI, 4)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, nxt) // 就是 ".."
+	a.Jcc(x64.E, nxt) // just ".."
 	a.Mark(body)
 
 	// Names only: translate the string in findBuf directly; full paths: first copy the name
@@ -916,19 +916,6 @@ func fileCopy(b *rt) {
 //
 // Consecutive separators and the leading one are all skipped: the empty segment in `a//b` and
 // the leading segment of `/tmp` are not levels to create.
-//
-// en: @file_mkdirs (rcx = path text): create level by level downward, returning rax = 1 when
-// this path is now a directory, 0 when it could not be built. The difference
-// from the single-level routine is the question it answers: that one asks "did I just create a
-// level" (already present counts as false), this one asks "are the directories along this path
-// in place now" (already complete counts as true). It is done inside kernel32 only: shell32's
-// build-everything routine would mean linking another component, and the product asks kernel32
-// only. The method is to cut the wide-character path at separators one segment at a
-// time and create each, treating "already exists" as passed and returning 0 - not throwing - on
-// any other error (a segment that is a file, insufficient permission): this member has the same
-// shape as file.make_directory, returning true/false and letting the write step report its
-// own code. Runs of separators and a leading one are skipped: the empty segment in `a//b` and
-// the one before `/tmp` are not levels to create.
 func fileMkdirs(b *rt) {
 	const (
 		mI    = 0 // which byte of the whole path has been reached
@@ -1069,19 +1056,6 @@ func fileMkdirs(b *rt) {
 // the frame, each node 24 bytes: [next position][the text of that path][which level].
 // The text pushed is always a copied copy; when popped and used it is @free'd, independent of
 // the element in the list.
-//
-// en: @file_walk (rcx = root): returns rax = the full paths of a whole directory tree in one
-// list. It descends level by level, recording every path reached,
-// directories included - the caller wants "what is under this path", and excluding directories
-// would force it to ask all over again which entries are directories. Every element in the list
-// is a fresh copy of the text, and the list is its only owner. The answers match
-// file.list_names_paths' two: a directory that will not open is the 10043 sentence, a path too long
-// for the wide buffer is the 10051 sentence. Descent stops at level 64: symbolic links and
-// mount points can build a tree that never ends, so capping the depth trades a few missing
-// levels for not blocking the program. The stack is a linked list held by the wTop slot on
-// the frame, 24 bytes per node:
-// [next][this path's text][which level]. The text pushed is always a copy, freed after popping,
-// and unrelated to the element stored in the list.
 func fileWalk(b *rt) {
 	const (
 		wRoot = 0  // the handle passed in, left untouched: a copy is pushed onto the stack first
@@ -1361,16 +1335,7 @@ func itemAt(b *rt, listSlot, iSlot, outSlot int) {
 	b.put(outSlot, x64.RAX)
 }
 
-// @file_remove_tree(rcx=根)：把这个目录连里面的东西一起删掉。
-//
-// 顺序是先删文件、再按发现的反序删目录：@file_walk 返回的那个 list 里父目录排在子目录前面，
-// 倒着走一遍就是子目录先删，轮到父目录时它里面已经空了。根自己不在那份 list 里，
-// 所以在两遍走完之后单独删它——那一条答复与 file.remove_directory 同一条。
-// 删不成用的是现成那两条句子：文件删不掉是"删不掉这个文件"、目录删不掉是"删不掉这个目录"，
-// 都是 10041 号，与 file.remove、file.remove_directory 同两条，不开新号。
-// 根不在是 @file_walk 那一侧报的 10043 号那一句，与 file.list_names_paths 同一条答复。
-//
-// en: @file_remove_tree (rcx = root): delete this directory together with everything inside.
+// @file_remove_tree (rcx = root): delete this directory together with everything inside.
 // The order is files first, then directories in the reverse of discovery:
 // @file_walk's list puts a parent before its children, so walking it backwards dismantles
 // children first and the parent is empty by the time it is reached. The root itself is not in
@@ -1402,7 +1367,7 @@ func fileRemoveTree(b *rt) {
 	a.MovLoad(x64.RAX, x64.RAX, cLen)
 	b.put(rLen, x64.RAX)
 
-	// 第一遍顺着走：是目录的先放着，其余交给 @file_remove
+	// First pass, forward order: keep directories aside, hand everything else to @file_remove.
 	a.Xor(x64.RAX, x64.RAX)
 	b.put(rI, x64.RAX)
 	a.Mark(top1)
@@ -1426,7 +1391,7 @@ func fileRemoveTree(b *rt) {
 	a.Jmp(top1)
 	a.Mark(done1)
 
-	// 第二遍倒着走：子目录先删完，父目录后面删，轮到父目录时里面已经空了
+	// Second pass, reverse order: child directories are removed first, so by the time a parent is reached it is already empty.
 	b.get(x64.RAX, rLen)
 	a.AddImm(x64.RAX, -1)
 	b.put(rI, x64.RAX)
@@ -1438,7 +1403,7 @@ func fileRemoveTree(b *rt) {
 	b.get(x64.RCX, rOne)
 	b.call("@file_is_dir")
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, fileWay) // 文件在第一遍已经删过了
+	a.Jcc(x64.E, fileWay) // file was already removed in the first pass
 	b.get(x64.RCX, rOne)
 	b.call("@file_rmdir")
 	a.Mark(fileWay)
@@ -1448,11 +1413,11 @@ func fileRemoveTree(b *rt) {
 	a.Jmp(top2)
 	a.Mark(done2)
 
-	// 根自己不在那一份 list 里（@file_walk 只交它下面的东西），子目录都删完后单独删它
+	// The root itself is not in that list (@file_walk only yields what is below it), so remove it on its own after all child directories are gone.
 	b.get(x64.RCX, rRoot)
 	b.call("@file_rmdir")
 
-	// 那个 list 与里面每一个位置都是这一条自己造的：先归还每个位置的文本，再归还数据块与容器对象
+	// That list and every position in it were allocated here: return each text first, then the data block and the container object.
 	a.Xor(x64.RAX, x64.RAX)
 	b.put(rI, x64.RAX)
 	a.Mark(freeTop)

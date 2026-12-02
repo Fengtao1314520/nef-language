@@ -1,13 +1,13 @@
-// web_test 这一层里帧的那一段自测：不起浏览器、不联网，只比字节。
+// Self-check for the frame layer: no browser start, no network, only byte comparisons.
 //
-// 跑法（在仓库根）：./nf.exe webtest/selftest/frame_check.nf
-// 全部通过就打印"全部通过"，退出码 0；有一处失败就把那几处打印出来，退出码 1。
+// Run from the repository root: ./nf.exe webtest/selftest/frame_check.nf
+// prints "all passed" with exit code 0, or prints the failing lines with exit code 1.
 //
-// 期望值的两样来源：
-// ① RFC 6455 第 5 节的三个长度档与掩码例子。"Hello" 那一帧的十一个字节是照那份规范手算的：
-//    'H'=0x48^0x37=0x7F、'e'=0x65^0xFA=0x9F、'l'=0x6C^0x21=0x4D、'l'=0x6C^0x58=0x34、'o'=0x6F^0x37=0x58。
-// ② 从本机 Edge 155 与 Chrome 155 实际收到的答复帧：不带掩码、正文是一段 JSON、
-//    长度落在一个字节那一档（第四节那一帧就是它的形状）。
+// The expected values come from two sources:
+// 1. The three length tiers and the mask example in RFC 6455 section 5; the eleven bytes of the "Hello" frame were calculated by hand from that text.
+//    'H'=0x48^0x37=0x7F, 'e'=0x65^0xFA=0x9F, 'l'=0x6C^0x21=0x4D, 'l'=0x6C^0x58=0x34, 'o'=0x6F^0x37=0x58.
+// 2. Reply frames actually received from local Edge 155 and Chrome 155: unmasked, JSON payload,
+//    with a length in the one-byte tier (the frame in section 4 has that shape).
 
 import wt from "libs/web_test"
 
@@ -65,7 +65,7 @@ method check_text(name:string, got:string, want:string):boolean {
 
 let bad:int = 0
 
-// 一、带掩码那一帧：长度小的一档，掩码密钥用 RFC 例子里那四个字节
+// 1. A masked frame in the small length tier, using the four-byte mask key from the RFC example.
 let key1:Bytes = from_numbers([0x37, 0xFA, 0x21, 0x58])
 let want1:Bytes = from_numbers([0x81, 0x85, 0x37, 0xFA, 0x21, 0x58, 0x7F, 0x9F, 0x4D, 0x34, 0x58])
 let got1:Bytes = wt.build_frame("Hello", key1)
@@ -74,7 +74,7 @@ if (!ok1) {
     bad = bad + 1
 }
 
-// 二、130 字节要走两个字节那一档的长度；掩码密钥全 0，遮与不遮结果一样
+// 2. 130 bytes take the two-byte length tier; a zero mask key leaves the payload unchanged.
 let zeros:Bytes = from_numbers([0, 0, 0, 0])
 let mid:Bytes = wt.build_frame("A".repeat(130), zeros)
 let ok2:boolean = check_int("二、总长 2+2+4+130", length(mid), 138)
@@ -101,7 +101,7 @@ if (!ok6) {
     bad = bad + 1
 }
 
-// 三、七万字节要走八个字节那一档
+// 3. A 70,000-byte payload takes the eight-byte length tier.
 let big_zeros:Bytes = from_numbers([0, 0, 0, 0])
 let big:Bytes = wt.build_frame("B".repeat(70000), big_zeros)
 let ok7:boolean = check_int("三、总长 2+8+4+70000", length(big), 70014)
@@ -121,7 +121,7 @@ if (!ok9) {
     bad = bad + 1
 }
 
-// 四、拆一帧不带掩码的（浏览器发给我们的就是这个样子）
+// 4. Decode an unmasked frame (this is what the browser sends us).
 let buf4:Bytes = from_numbers([0x81, 0x05, 72, 105, 33, 63, 33])
 let one:wt.Frame = wt.read_frame(buf4)
 let ok10:boolean = check_true("四、拆开了", one.ready)
@@ -147,7 +147,7 @@ if (!ok14) {
     bad = bad + 1
 }
 
-// 五、拆一帧带掩码的：拿第一节那十一个字节反过来读
+// 5. Decode a masked frame by reading back the eleven bytes from section 1.
 let buf5:Bytes = from_numbers([0x81, 0x85, 0x37, 0xFA, 0x21, 0x58, 0x7F, 0x9F, 0x4D, 0x34, 0x58])
 let two:wt.Frame = wt.read_frame(buf5)
 let ok15:boolean = check_true("五、拆开了", two.ready)
@@ -160,7 +160,7 @@ if (!ok16) {
     bad = bad + 1
 }
 
-// 六、还不够一帧：剩下的那一些抄一份留着
+// 6. An incomplete frame: the remainder is copied and retained.
 let buf6:Bytes = from_numbers([0x81, 0x05, 72])
 let part:wt.Frame = wt.read_frame(buf6)
 let ok17:boolean = check_true("六、说还没成一帧", part.ready == false)
@@ -173,7 +173,7 @@ if (!ok18) {
     bad = bad + 1
 }
 
-// 七、两块连在一起：头一块吃掉之后，剩下的正好是第二块
+// 7. Two blocks back to back: after the first is consumed, the remainder is exactly the second.
 let a7:Bytes = from_numbers([0x81, 0x02, 65, 66])
 let b7:Bytes = from_numbers([0x81, 0x05, 72, 105, 33, 63, 33])
 let joined:Bytes = bytes.join([a7, b7])
@@ -196,7 +196,7 @@ if (!ok21) {
     bad = bad + 1
 }
 
-// 八、拼出去的大帧再拆回来：130 那一档两头都走一遍
+// 8. Encode a large frame and decode it again; the 130-byte tier is exercised in both directions.
 let key8:Bytes = from_numbers([1, 2, 3, 4])
 let frame8:Bytes = wt.build_frame("A".repeat(130), key8)
 let round:wt.Frame = wt.read_frame(frame8)
@@ -220,4 +220,4 @@ console.print("—— 自测跑完，失败", bad, "处")
 if (bad > 0) {
     exit (1, "帧的编码与解码有 " + number.to_string(bad) + " 处不对")
 }
-console.print("全部通过")
+console.print("all passed")

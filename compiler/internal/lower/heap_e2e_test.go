@@ -87,7 +87,7 @@ func heapSrc(decls, keeps string) string {
 // within the first block.
 func TestHeapFreedIsReused(t *testing.T) {
 	out, used := runHeap(t, heapSrc("", ""))
-	// 圈数 20000，每轮 total 加的是 i：0+1+…+19999
+	// 20,000 rounds, adding i to total each round: 0+1+...+19,999
 	if strings.TrimSpace(out) != "199990000" {
 		t.Fatalf("数不对：%q", out)
 	}
@@ -96,10 +96,10 @@ func TestHeapFreedIsReused(t *testing.T) {
 	}
 }
 
-// TestHeapKeptGrows 用同一段负载把对象全部保留：三个 keep 外层 list 是顶层名字，落在静态槽上，
-// 作用域到整个程序跑完才结束——二十万圈里它们一直被持有，所以内存占用持续增长、
-// 扩出多块新内存，到程序结束才一次释放（堆用量记录的是峰值，释放不会让它回落）。
-// 两条一起看才是"每轮释放"与"一路持有"的对照，单看任何一条都不足以说明问题。
+// TestHeapKeptGrows keeps every object with the same workload: the three keep outer lists are
+// top-level names in static slots, whose scope lasts until the whole program finishes, so they stay
+// held for all 200,000 rounds; usage keeps growing, several new blocks are allocated, and everything is
+// released only at exit (the heap log records the peak, which does not drop after a release). Read together, the two cases contrast releasing each round with holding all the way - neither alone proves the point.
 func TestHeapKeptGrows(t *testing.T) {
 	decls := `let keepA:list<list<int>> = []
 let keepD:list<dict<string, int>> = []
@@ -114,8 +114,8 @@ let keepR:list<Row> = []`
 	}
 }
 
-// TestHeapQuietWithoutFlag 验证这条自检不改动正常输出：未设置环境变量时不额外打印任何内容。
-// 网站上每段示例的输出都按实际运行核对，多出一行就会全部对不上。
+// TestHeapQuietWithoutFlag checks that this self-check does not change normal output: with no variable set, nothing extra is printed.
+// Every example output on the site is checked against a real run, so one extra line would break all of them.
 func TestHeapQuietWithoutFlag(t *testing.T) {
 	t.Setenv("NEF_HEAP", "")
 	os.Unsetenv("NEF_HEAP")
@@ -125,20 +125,20 @@ func TestHeapQuietWithoutFlag(t *testing.T) {
 	}
 }
 
-// 按种类度量：每一类各跑两种圈数，算出"每多一圈多要几个字节"。
+// Measured by kind: each kind runs with two round counts to compute "extra bytes per extra round".
 //
-// 度量每轮增量而不是绝对值的原因：`heapFrom` 落在哪儿、第一块多大都由本机决定，绝对值换台
-// 机器就会漂移；而"每轮漏几个字节"只与程序本身有关——正常释放是 0，未释放是一整块的大小。
-// 两个阈值（释放 < 40 字节／未释放 > 28 字节）之间留出的是同类差额的最小长度：一个空容器
-// 连头带对象最小也有 40 字节，一段两个汉字的新文本 32 字节，所以两档之间不会混淆。
+// The increment rather than the absolute value is measured because where `heapFrom` lands and how
+// large the first block is depend on the machine, so absolute numbers drift; "bytes leaked per round"
+// depends only on the program: zero when released, a whole block when not. The threshold pair (released < 40 bytes /
+// with its header is at least 40 bytes, and a two-character text is 32, so the two bands cannot be confused.
 func heapAt(t *testing.T, src string) int64 {
 	t.Helper()
 	_, used := runHeap(t, src)
 	return used
 }
 
-// heapSlope 返回每多一圈多要的字节数。圈数取 200 与 5000：两端都远离单圈的字节量级，
-// 一两个块大小的噪声不会改变增量的正负。
+// heapSlope returns the extra bytes per extra round. Rounds are 200 and 5,000: both are far from
+// single-round byte counts, so one- or two-block noise cannot change the sign of the increment.
 func heapSlope(t *testing.T, tmpl string) float64 {
 	t.Helper()
 	const few, many = 200, 5000
@@ -194,9 +194,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 下面几类是设计上**故意不释放**的：登记条件不满足，宁可留下少量泄漏。
-		// 每一笔都对应一条规则，任何把它们改小的实现改动都会在这里暴露。
-		// 交进一个"不带走"的参数（只读一下长度）：出了被调方无人持有，调用方登记为持有者。
+		// The following kinds are **deliberately not released** by design: the registration condition is not
+		// satisfied, so a small leak is preferable. Every entry corresponds to a rule, and any implementation
+		// (only reading its length) leaves nobody in the callee holding it, and the caller is registered as holder.
 		{"交给不带走的函数", true, `
 method use(xs:list<int>):int {
     return length(xs)
@@ -208,9 +208,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 同一段负载只差一处：那一个名字把值交进字段那一个位置。释放判据是"这一块从此由那个位置持有，
-		// 源名字交出之后就作废"（`Facts.Taken`／`Facts.Moved` 那两份记录）。
-		// 旧规则里"被调方把参数原样 return 出去"那一行已经写不出来了：实参是只读借用。
+		// The same workload differs in one place: that name hands the value into a field slot. The release
+		// rule is "from now on the block is held by that slot, and the source name is invalid after handing
+		// can no longer be written: an actual argument is a read-only borrow.
 		{"写进 class 字段那一个位置", true, `
 class Holder {
     data:list<int>
@@ -240,12 +240,12 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 覆盖容器的那个位置：被换下来的旧值与没被收下的键都当场析构。
-		// 三条各覆盖一种：dict 的 class 值、list 里的文本、add 命中已有键时交进来的那个键。
-		// 每一轮都只覆盖、不再去读那个位置——读了不拿走，读出来的那一份归谁另有单独的覆盖点
-		// （下面那一条验证它），混在这里就测不出覆盖这一步了。
-		// 那一个键当场造、当场放进位置，除那一个位置没人拿着它，所以不写共享的标记；
-		// 先给一个名字再放进去的形状在下面"共用过的文本键"那一条里量。
+		// Overwriting a container slot destroys the replaced old value and any key not taken in, on the spot.
+		// Three cases each cover one form: a dict class value, text in a list, and a key handed in by add
+		// when it hits an existing key. Each round only overwrites and never reads the slot again - reading does
+		// not take the value, and who owns the read value has a separate case below; mixing it in would hide
+		// the overwrite step. That key is created and put in the slot on the spot and nobody else holds it,
+		// so no shared mark is written; the shape with a name first is measured below as "shared text key".
 		{"覆盖 dict 的那个位置（换下来的 class 值）", true, `
 class Row {
     n:int
@@ -277,8 +277,8 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 散列表扩容时，位置里的文本键与文本值都要跟着搬：这一条只添加一次、不覆盖、不读回，
-		// 专门验证"容器是该位置里那块内存唯一的持有者"。
+		// When a hash table grows, text keys and text values in slots must move with it: this case only adds
+		// once, without overwrite or read-back, to verify that the container is the sole holder of the block in the slot.
 		{"装进去的文本键与文本值（再散列时一起走）", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -288,9 +288,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 先给一个名字、再放进容器那一个位置的文本：那一块从这一句起是共用的，块头带着标记，
-		// 名字到尽头不还、容器到尽头也不还——每轮漏的就是那一个键的 32 字节。
-		// 这一条钉的是共享那一步的代价：文本不可变，宁可留一块内存，也不多拆一次。
+		// Text that is first given a name and then placed in a container slot becomes shared from that
+		// statement on, so its header carries a mark. Neither the name nor the container returns it, and the
+		// block is preferable to dismantling it one more time.
 		{"共用过的文本键（名字与位置各拿一份，两块都不还）", false, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -301,9 +301,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 这两个形状此前只有文字描述、没有可复跑的源码，这里把源码固定进测试：
-		// 以后复测直接跑这一条，不必重新构造。
-		// list 每轮增长到 20 格（`@list_add` 一路翻倍、搬完把旧的几块释放）⇒ 应当释放。
+		// These two shapes previously had only written descriptions and no rerunnable source; the source is
+		// pinned here so a future recheck can just run this case instead of rebuilding it.
+		// A list grows to 20 slots per round (`@list_add` doubles and releases the old blocks) ⇒ it should be released.
 		{"list 每轮长到 20 个位置再整条释放", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -315,9 +315,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 计算得到的三段文本存进**顶层** dict ⇒ 键仍被持有，堆用量按圈增长是预期行为。
-		// 这一行验证反方向：不要把"仍被持有"当成"泄漏"去多余释放（容器位置会析构，
-		// 但这本 dict 到程序结束才散，中间每一圈的键都还在它手里）。
+		// Three computed texts stored in a **top-level** dict ⇒ keys are still held, so heap usage growing with
+		// rounds is expected. This line checks the reverse: do not treat "still held" as a leak and release it
+		// anyway (slots do destroy values, but this dict is scattered only at exit, so each round's keys stay in its hands).
 		{"算出来的三段文本存进顶层 dict（键还活着，该涨）", false, `
 let d:dict<string, int> = {}
 for (i:int from 0 until @N@) {
@@ -328,19 +328,19 @@ for (i:int from 0 until @N@) {
 }
 console.print(length(d))
 `},
-		// 一处**早就存在**的泄漏，根因查到底后确认：**不是"位置里那块没析构"，而是空闲链表
-		// 整块交出不拆两半**。
-		// 一个文本键的块是 32 字节（头 8 ＋ 字节数 8 ＋ 码点数 8 ＋ UTF-8），`Row2` 的块是 24（头 8 ＋ 两个 int），
-		// 两块同在上界 32 那一档。拆表时先释放键再释放值 ⇒ 链头是那块小的；下一圈先要 32 的那一笔，
-		// 链头只有 24 ⇒ 按空闲链表的既有规矩原样挂回去、这一笔改走 bump ⇒ **每轮多切一块 32**。
-		// 八条对照把这条固定住：两块一样大（三个 int 的 class＝32）0／键换成八个字节（还是 32）32／
-		// 键换成四个码点（40，另一档）0／值换成一个 int 的 class（16，另一档）0／值换成 int 0／
-		// `hashset<string>` 只一块 0／`list<Row2>` 只一块 0。一块都没漏还，只是堆用量每轮涨一档。
-		// **"大块拆两半"的方案治不到这个位置**：余量只有 24−16＝8 字节，装不下一个新的块头加
-		// 8 字节的挂链处（`freeSplitMin`），无法拆分 ⇒ 照旧整块给出去（`runtime` 那条测试里"无法拆分"
-		// 那一半验证的就是这个）。收掉它的做法是**低段按 8 字节精确分档**：一档一种尺寸
-		// ⇒ 24 与 32 分属两档，互不占用。改分档前后这一行的实测：幂档 32 字节／圈、精确档 0
-		// （把 `heapClass` 换回单段翻倍，这一行立刻回到 32——已跑给测试看过，不必再反向验证）。
+		// A leak that **existed long ago**; tracing it to the root showed it is **not "the block in the slot was
+		// not destroyed", but that the free list hands out a whole block without splitting it**.
+		// A text key's block is 32 bytes (8 header + 8 byte count + 8 code-point count + UTF-8), and `Row2`'s
+		// is 24 (8 header + two ints), both in the 32-byte upper band. Destroying the table frees the key first
+		// and then the value, so the free-list head is the smaller block; the next round needs 32 bytes, the
+		// head is only 24 ⇒ under the existing free-list rule it is put back whole and the request goes to bump ⇒
+		// **one extra 32-byte block per round**. Eight controls pin this: same size (a three-int class = 32) 0 /
+		// key changed to eight bytes (still 32) 32 / key to four code points (40, another band) 0 / value to a
+		// one-int class (16, another band) 0 / value to int 0 / `hashset<string>` with one block 0 / `list<Row2>`
+		// with one block 0. Nothing leaks; only heap usage rises by one band per round. **Splitting large
+		// blocks in two does not fix this spot**: the remainder is only 24−16=8 bytes, too small for a new
+		// block header plus the 8-byte linkage (`freeSplitMin`), so it is handed out whole (the "cannot split"
+		// after the change: 32 bytes per round with power bands, 0 with exact bands.
 		{"同一档里差 8 字节的两大一小交替要块（低段精确分档）", true, `
 class Row2 {
     n:int
@@ -354,11 +354,11 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 与上一条同族（同一档里两种尺寸差 8 字节 ⇒ 无法拆分）：换下来的旧值确实被析构了
-		// （"覆盖 dict 的那个位置（换下来的 class 值）"那条量着 0），这里每格再要一次"大小交替"，
-		// 所以是 2 × 32 而不是 1 × 32。
-		// 对照：同样两个槽位、把 `kids` 换成八个元素（那块进入另一档）⇒ 每轮 32，不是 64。
-		// 同样由低段精确分档收掉：改分档前后这一行 64 → 0。
+		// Same family as the previous case (two sizes 8 bytes apart in one band ⇒ cannot split): the replaced
+		// old value really is destroyed (the "overwrite a dict slot with a class value" row measures 0), but
+		// here each slot asks once more for an alternating size, so it is 2 × 32 rather than 1 × 32.
+		// Control: same two slots but `kids` has eight elements (that block is in another band) ⇒ 32 per round, not 64.
+		// The exact low-range bands fix this too: this row went from 64 to 0 with the change.
 		{"覆盖 dict 的那个位置（换下来的 class 连着 list，同属低段精确分档那一族）", true, `
 class Row {
     n:int
@@ -373,10 +373,10 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 一处历史遗留：`xs[0]`、`d[k]` 这种读法交出的句柄原先落在**没名字的临时槽**上——
-		// `claim` 只管有名字的、`takeArg` 只管交给用户函数的，两头都不沾，量着 32 字节／圈。
-		// 这个位置先收进释放规则（交给只读借用的那一步当场释放），现在整条改掉：
-		// 读一个位置不再交出值，那个位置上还留着，标准库读完谁都不必释放它，量出来还是 0。
+		// A historical issue: reads like `xs[0]` or `d[k]` used to leave the handle in an **unnamed temporary
+		// slot** - `claim` only covers named ones and `takeArg` only covers values handed to user functions, so
+		// neither applied and 32 bytes were lost per round. That slot was first brought under the release rule
+		// over its value, the value stays in the slot, and standard-library readers need not release it - still 0.
 		{"按下标读出来交给标准库的那一步", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -385,10 +385,10 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 字段这一侧与容器那个位置适用同一套规则：覆盖字段就把换下来的那一个析构。
-		// 早前"读字段不算交出，所以字段那头不许析构"是旧规则；现行规则下
-		// 读字段只在"多出一个新持有者"的那几处算交出，而覆盖字段不产生新持有者——
-		// 被换下来的那一个除这个位置外无人持有，析构它是安全的。
+		// Fields follow the same rules as container slots: overwriting a field destroys the replaced value.
+		// The old rule "reading a field is not handing over, so the field side must not destroy" is obsolete.
+		// Under the current rule a field read counts as handing over only where a new holder appears, while
+		// overwriting a field creates none - nobody but that slot holds the replaced value, so destroying it is safe.
 		{"覆盖 class 的字段（旧的那一块当场拆掉）", true, `
 class Row {
     n:int
@@ -404,8 +404,8 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 早退路径上的退出清理代码。三条早退路各一条用例：return、throw、break。
-		// 没有清理代码时这三条每条都会整块泄漏——最初量得 return 一侧为每轮 40 字节。
+		// Exit-cleanup code on early-return paths. One case for each of the three early exits: return, throw, break.
+		// Without cleanup each would leak a whole block; the return side originally measured 40 bytes per round.
 		{"函数以 return 收场（帧里登记过的靠退出清理代码还）", true, `
 method make(n:int):int {
     let xs:list<int> = [n]
@@ -433,8 +433,8 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 接住块的第四个名字（调用链那一份文本）每轮排一份：那是一块新要到的堆，
-		// 登记在接住那一段的作用域上，走到尽头当场还掉，所以每轮该是 0 字节。
+		// The catch block's fourth name (the call-chain text) is allocated once per round: it is a fresh heap
+		// block registered in the catch scope and returned at its end, so the expected increment is 0 bytes.
 		{"每轮抛一次、接住时取走链的那一份文本", true, `
 method risky(n:int) {
     throw (120, "每圈都抛")
@@ -460,8 +460,8 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 跨帧抛出：中间那一帧与接住块自己 try 体里那一笔都没走过本帧的退出清理代码。
-		// 补上帧内清理记录之前这一条实测每轮 176 字节（中间那一帧与 try 体里各一个 list），补完是 0。
+		// A throw across frames: neither the intermediate frame nor the try body inside the catch block ran the
+		// (one list in the intermediate frame and one in the try body); now it is 0.
 		{"跨两帧抛（中间那一帧＋接住块那一层）", true, `
 method deep(n:int) {
     throw (130, "跨帧抛")
@@ -482,7 +482,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 没有名字的新造块直接当实参：调用点上这个位置登记持有者。
+		// A freshly created block handed straight in as an argument: the call site registers the holder for that slot.
 		{"直接交一只新造的list（不带走）", true, `
 method use(xs:list<int>):int {
     return length(xs)
@@ -503,8 +503,8 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 同一段负载把那一块交给容器那一个位置：写进去之后由那个位置持有，圈尾随容器一起散。
-		// 旧规则里"被调方把参数原样 return 出来"那一行写不出来了（实参是只读借用）。
+		// The same workload hands the block into a container slot: that slot holds it after the write, and it is
+		// be written now (the argument is a read-only borrow).
 		{"当场新造的一块交给容器那个位置", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -514,10 +514,10 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 被调方**自己新造**一个值 `return` 给调用方时，调用方原本不敢释放（被调方也许还把
-		// 同一块写在别处），所以每一圈那 88 字节无人认领。上面两行交出去的位置由那一个位置
-		// 单独持有，出处只有一处，所以是 0。这一行覆盖的写法需要为每条函数证明"返回的那一块
-		// 没有别的持有者"才敢收窄；该证明规则实现后这一族量回 0。
+		// When a callee **creates a new value itself and returns it**, the caller did not dare release it (the
+		// callee might have written the same block elsewhere), so those 88 bytes were unowned each round. The
+		// slots handed over in the two rows above are held by a single place, so they measure 0. This row covers
+		// can be narrowed; once that proof rule is implemented this family measures 0 again.
 		{"被调方新造一个值 return 给调用方（证明返回块无其他持有者后调用方可释放）", true, `
 method build(n:int):list<int> {
     return [n]
@@ -529,13 +529,13 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 旧规则下这一条是 104 字节／圈：`return h.peer` 只把字段里那个句柄复制一份给调用方，
-		// `h` 那一侧还持有同一块，所以整帧不许释放，多出的是 Holder 自身那 16 字节。
-		// 实参一律改成只读借用之后 `h` 是只读借用的参数，`return h.peer` 要把字段里那一份交给调用方，
-		// 编译期就拒；字段没有摘出来的写法（可变数据那一段留着之后，可变字段那一读照旧交出，
-		// 但只在字段所属的那个类型自己的方法里交得出去）。这一行改走字典那一个位置（字典那一个位置摘出来的写法
-		// `take`）：摘出来的那一份归接住它的名字，桶里那一个位置读回来是 null。剩下的 88 来自
-		// "被调方自己新造一个值 return 给调用方时调用方不敢释放"，同一族上面两行已经把它证掉 ⇒ 0。
+		// Under the old rule this was 104 bytes per round: `return h.peer` only copied the field handle to the
+		// caller, while `h` still held the same block, so the whole frame could not be released and the extra 16
+		// bytes were the Holder itself. With arguments always read-only borrows, `h` is a borrowed parameter and
+		// `return h.peer` - handing the field value to the caller - is refused at check time; a field without a
+		// take-out form cannot be handed over either (the mutable-data change kept mutable field reads as handing
+		// over only inside methods of the type owning the field). This row uses a dict slot with `take`: the taken
+		// "a callee-created value returned to a caller that did not dare release it", already proven by the two rows above ⇒ 0.
 		{"从字典那一个位置摘出来交给调用方", true, `
 method hand(n:int):list<int> {
     let d:dict<string, list<int>> = {"甲": [n]}
@@ -548,9 +548,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// ---- 先度量这三族的每轮字节，不改实现 ----
-		// 读出来的那一份进了运算式：`xs[0] + "丙丁"` 左边是借来的那一份，只读着拼出新的一段，
-		// 拼出来的那一段交给外层那一步（`length(...)`）用完再释放。该规则实现后量回 0。
+		// ---- First measure the per-round bytes of these three families; no implementation change ----
+		// A value read out of a container enters an expression: in `xs[0] + "tail"` the left operand is a
+		// once implemented this measures 0.
 		{"读出来的文本进加法", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -559,10 +559,10 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 读走的那一个句柄进盒子：`class` 装箱交出的是同一份句柄，盒子就是新持有者。
-		// 曾量得 248 字节／圈——大头不在归属规则，而是**打印机每打印一次复合值就泄漏一整段
-		// 攒出来的文本**（一路 `@str_cat` 把前一段丢了）。改为每拼一次释放一次（print.go 的
-		// catFree）之后，这一条回到 0。
+		// The read-away handle goes into a box: `class` boxing hands over the same handle and the box is the new
+		// holder. This measured 248 bytes per round - the bulk was not an ownership rule but the printer leaking
+		// a whole assembled text on each compound print (each `@str_cat` dropped the previous segment). Releasing
+		// on every concatenation (catFree in print.go) brings this row back to 0.
 		{"读出来的 class 进盒子", true, `
 class Note {
     n:int
@@ -575,7 +575,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 同一份负载把装箱去掉，只打印字段：用于分离 248 字节里由装箱那一步贡献的部分。
+		// contributed by boxing.
 		{"对照：读出来的 class 只读字段就印", true, `
 class Note {
     n:int
@@ -588,7 +588,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 同一份负载一次都不读走，整个容器直接打印。
+		// The same workload with no read-away at all, printing the whole container.
 		{"对照：整只 list 直接印，不读里面的位置", true, `
 class Note {
     n:int
@@ -601,7 +601,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 读出来的那一份直接交给只读借用的参数：被调方读完就还，容器那个位置也不空，每轮 0 字节。
+		// the container slot stays intact, so 0 bytes per round.
 		{"读出来的 class 交给只读借用的参数", true, `
 class Note {
     n:int
@@ -616,7 +616,7 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 从容器那一个位置摘出来、经被调方 `return` 转手回来，由接住它的那一个 `let` 位置持有；实现后回到 0。
+		// slot; once implemented this returns to 0.
 		{"摘出来的 class 转手回来", true, `
 class Note {
     n:int
@@ -632,9 +632,9 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// `class` 里那条文本：析构那一步不往串里走。规则把"读 class 的引用类型字段"
-		// 改成算交出之后，字段就是那块文本唯一的持有者、这一族本可以正常析构；这条语言规则
-		// 已裁定维持原样，所以这一行验证"故意不释放"仍然生效：数值一旦归零就说明规则被改动。
+		// Text in a `class`: destruction does not follow into the string. The rule that a read of a reference-type
+		// class field counts as handing over would have let this family be destroyed normally; the decision was
+		// number ever reaches zero, the rule has changed.
 		{"class 里的文本字段（设计上不释放）", false, `
 class Box {
     v:string
@@ -646,10 +646,10 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 度量交出一族时新查出来的一行：把 struct 交给一条函数，调用点要整份拷贝一块
-		// （传参对值类型就是"给它一份副本"），那一块是这一刻为这一个位置造的，
-		// 除了被调方那个位置无人持有 ⇒ 调用方登记成持有者。收掉之前两万圈 320,184 字节（每轮 16），
-		// `release/v0.2.0/nf.exe` 同一段是 320,200——这一族早就存在，不是新引入的。
+		// Found while measuring the handing-over family: handing a struct to a function requires a full copy
+		// at the call site (passing a value type gives it a copy), created at that moment for that slot and
+		// held by nobody else ⇒ the caller registers as holder. Before the fix: 320,184 bytes over 20,000 rounds
+		// (16 per round); `release/v0.2.0/nf.exe` measured 320,200 for the same workload, so this family existed already.
 		{"值类型实参在调用点拷出来的那一块", true, `
 struct P {
     t:string
@@ -664,10 +664,10 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// 一个式子中间那几步读走的值，落在没名字的中转位置上，此前的规则只看得到最外面那一个值。
-		// 下面每一行收掉之前都是每轮 88 或 16 字节（一个 list 连头带那一串位置、或一个 class 对象），
-		// 九种写法各覆盖一处落点：这一句无人接、声明的初值、赋值两侧、return、遍历所用的那一条、
-		// 计数边界、读出来作方法接收者、字典位置的下标访问。
+		// Intermediate values in an expression land in unnamed staging slots; the previous rule only saw the
+		// outermost value. Below, every row measured 88 or 16 bytes per round before the fix (a list with its
+		// header and slots, or a class object), and nine forms each cover a landing spot: an uncaught statement,
+		// method receiver read, and a subscript access to a dict slot.
 		{"这一句没人接住、中间那一步读出来的那一条（xs[0][0]）", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -761,8 +761,8 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// `bytes` 那一档的四行：一块连续存放的字节，每格宽一个字节。
-		// 这四行各覆盖一处"谁持有这一块"：名字作废、容器的那个位置、字段被换下、slice 造出的那一片。
+		// The four rows for `bytes`: one contiguous block of bytes, one byte per slot.
+		// piece produced by a slice.
 		{"每一轮造一块 bytes，名字到尽头就散", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
@@ -813,15 +813,15 @@ console.print(total)
 	}
 }
 
-// TestHeapSlopeHandles 覆盖新增的一类资源：句柄不是堆上的一块内存，名字到作用域尽头调用一次
-// `closesocket`，所以每轮多出来的字节应为 0；漏关的那种写法暴露的是"连不上"，不是字节数。
-//
-// 单独成一条而不并入上面那张表：那几条的源码只有一个 @N@ 要填，这几条还需要一个本机监听端——
-// 端口由测试进程现场取得，填入的是第二个位置 @P@。
+// TestHeapSlopeHandles covers a new resource kind: a handle is not a heap block, and the name calls
+// `closesocket` once at end of scope, so extra bytes per round should be 0; a leak shows up as a failed
+// connection, not as a byte count.
+// This is a separate case rather than a row in the table above: those sources only need one @N@ filled
+// filled into the second placeholder, @P@.
 func TestHeapSlopeHandles(t *testing.T) {
 	echo, stopEcho := echoServe(t)
 	defer stopEcho()
-	bind := freePort(t) // listen 那条用例绑定的端口：现场取得，测试进程释放后立即归还系统
+	bind := freePort(t) // the port used by the listen case: obtained on the spot and returned to the system as soon as the test releases it
 	rows := []struct {
 		name string
 		port int

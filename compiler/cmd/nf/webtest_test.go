@@ -149,16 +149,16 @@ func browserPath(t *testing.T) string {
 	return ""
 }
 
-// fileURL 把仓库里那一份页面写成浏览器认的那种网址。反斜杠要换成正斜杠：
-// file:///C:/... 那一种写法 Chrome 与 Edge 都收，带反斜杠的收不下来。
+// fileURL turns a page in the repository into a URL the browser accepts. Backslashes must become forward slashes:
+// both Chrome and Edge accept the file:///C:/... spelling, but not one containing backslashes.
 func fileURL(t *testing.T, name string) string {
 	t.Helper()
 	return "file:///" + filepath.ToSlash(filepath.Join(webtestDir(t), "fixtures", name))
 }
 
-// TestWebTestLiveCheck 实际启动一个浏览器走一遍：启动进程、等它写下调试端口、连上去、
-// 不带 Origin 握手、两条浏览器层的命令按编号认答复、开一页并附加到它、读得出标题、
-// 截一张图落成 png、收尾把自己起的那个进程带走。
+// TestWebTestLiveCheck actually launches a browser: start the process, wait for it to write its debug port, connect,
+// handshake without an Origin header, match replies by sequence number for the two browser-level commands, open and attach to a page,
+// read its title, capture a screenshot as png, and tear down the process it started.
 func TestWebTestLiveCheck(t *testing.T) {
 	browser := browserPath(t)
 	nf := nfExe(t)
@@ -172,10 +172,10 @@ func TestWebTestLiveCheck(t *testing.T) {
 	}
 }
 
-// TestWebTestElementCheck 真起一个浏览器把页面与元素那一面走一遍：三种定位与复数那一份、
-// 点两下与悬停与滚、填与读、属性与方框、看得见与不能用、五种断言与两种等不到的错误号、
-// 两页同时在手里、截图、重新加载、等一条通知、关掉一页，三十九项。
-// 这一条也是"库导出的成员每一个都实际被调用过"那份名单。
+// TestWebTestElementCheck launches a browser to exercise pages and elements: three locators plus the plural form,
+// clicks, hover and scroll, fill and read, attributes and boxes, visibility and disabled state, five assertions and two not-found error codes,
+// two pages open at once, screenshots, reload, waiting for a notification, and closing a page - thirty-nine checks.
+// It also serves as the inventory proving that every member exported by the library is actually called.
 func TestWebTestElementCheck(t *testing.T) {
 	browser := browserPath(t)
 	nf := nfExe(t)
@@ -186,8 +186,8 @@ func TestWebTestElementCheck(t *testing.T) {
 	}
 }
 
-// TestWebTestExamples 真起一个浏览器把 webtest/examples 那两份跑一遍。
-// 那两份是"用这门语言自己写的代码驱动浏览器"给人看的样子，跑不动的例子等于没例子。
+// TestWebTestExamples launches a browser to run the two programs in webtest/examples.
+// They show what it looks like to drive a browser with code written in this language itself; an example that cannot run is no example.
 func TestWebTestExamples(t *testing.T) {
 	browser := browserPath(t)
 	nf := nfExe(t)
@@ -204,12 +204,12 @@ func TestWebTestExamples(t *testing.T) {
 	}
 }
 
-// TestWebTestSiteCheck 访问一个真实网站（https://example.com）走一遍：读标题与整页文字、
-// 按 CSS 数链接、读那一个链接的 href、点它跳到另一家、在跳到的那一页上截一张图。
+// TestWebTestSiteCheck visits a real site (https://example.com): read the title and full page text,
+// count links by CSS, read that link's href, click it to navigate elsewhere, and capture a screenshot on the resulting page.
 //
-// 这一条需要网络，失败也不跳过。它同时是"鼠标动作要先把元素滚进视口"
-// 那一条改动的凭据：无头浏览器的视口只有 800×600，那一页的链接在上边 657 像素那一行，
-// 不先滚一下的话鼠标事件送过去什么也不发生（本地那两份页面都在一屏之内，测不出来）。
+// This check needs network access and is not skipped on failure. It is also evidence for the change that mouse actions must
+// scroll an element into view first: a headless browser has an 800x600 viewport and that page's link sits at y=657,
+// so a mouse event sent without scrolling does nothing (both local pages fit on one screen and cannot show this).
 func TestWebTestSiteCheck(t *testing.T) {
 	browser := browserPath(t)
 	nf := nfExe(t)
@@ -220,11 +220,11 @@ func TestWebTestSiteCheck(t *testing.T) {
 	}
 }
 
-// TestWebTestRunCheck 实际启动一个浏览器把 webtest/cases/login.nf 那一组跑一遍（测试脚本运行那一层）。
-// 五条用例走出六行结果：通过、通过、通过、跳过、失败、重试之后通过；两份报告都写得下来，
-// 失败的那一条带着截图与整页文字。这一条该失败的时候是退 1（那一条故意等 20 毫秒必然失败），不是崩溃。
+// TestWebTestRunCheck launches a browser to run the suite in webtest/cases/login.nf (the test-runner layer).
+// Five cases produce six result lines: pass, pass, pass, skip, fail, pass after retry; both reports are written,
+// and the failed case carries a screenshot and the full page text. A failing run must exit 1 (the case deliberately waits 20 ms and cannot pass), not crash.
 //
-// 后半截再跑一次挑跑：命令行里给一个标题，报告里就只剩那一行，退 0。
+// The second half runs a filtered pass: give one title on the command line, and only that line remains in the report, with exit 0.
 func TestWebTestRunCheck(t *testing.T) {
 	browser := browserPath(t)
 	nf := nfExe(t)
@@ -271,7 +271,7 @@ func TestWebTestRunCheck(t *testing.T) {
 		t.Fatalf("report.txt 不对：%q，err %v", text, err)
 	}
 
-	// 挑跑那一条：只给它一个标题，报告里就只剩那一行，全过退 0。
+	// The filtered pass: give a single title and only that line appears in the report, exiting 0 when it passes.
 	pickDir := filepath.Join(t.TempDir(), "out")
 	pickProfile := filepath.Join(t.TempDir(), "profile")
 	picked, pickCode := runNf(t, nf, script, browser, pickProfile, pickDir, fixtures, "错密码进不去")
@@ -288,13 +288,13 @@ func TestWebTestRunCheck(t *testing.T) {
 	}
 }
 
-// TestWebTestRunAllCheck 钉的是再上面那一层：webtest/run_all.nf 扫 cases 目录、一份起一个
-// nf.exe 跑完、把每份 report.jsonl 读回来拼成 all.jsonl 与 all.txt。这一层本身也是这门语言写的
-// （file.list_names、process.start／wait、file.read ＋ json.parse、exit），所以它同时是"用这门语言
-// 跑一批用例"给人看的那一份。
+// TestWebTestRunAllCheck pins the layer above: webtest/run_all.nf scans the cases directory, runs each case in its own
+// nf.exe, reads every report.jsonl back and combines them into all.jsonl and all.txt. That layer is itself written in this language
+// (file.list_names, process.start/wait, file.read plus json.parse, exit), so it also demonstrates running a batch of cases
+// in the language itself.
 //
-// 第一趟全跑：两份九条，退出码 1（login.nf 里那一条是故意等不到的），总的报告十行（九条加一行总结），
-// 每份自己那个位置的报告与那张截图都在。第二趟给第五个参数挑跑：只剩一份三条，退 0。
+// The first pass runs everything: two files, nine cases, exit code 1 (one case in login.nf is deliberately unpassable), ten lines in the overall report
+// (nine cases plus a summary), with each file's own report and screenshot present. The second pass filters with the fifth argument: one file, three cases, exit 0.
 func TestWebTestRunAllCheck(t *testing.T) {
 	browser := browserPath(t)
 	nf := nfExe(t)
@@ -340,7 +340,7 @@ func TestWebTestRunAllCheck(t *testing.T) {
 		t.Fatalf("失败的那一条的截图不对：%v，尺寸 %+v", err, shot)
 	}
 
-	// 挑跑那一份：第五个参数是文件名（不带 .nf），逗号分隔。
+	// The filtered pass: the fifth argument is a file name (without .nf), comma-separated.
 	pickedDir := filepath.ToSlash(filepath.Join(t.TempDir(), "picked"))
 	picked, pickCode := runNf(t, nf, filepath.Join(root, "webtest", "run_all.nf"), browser, cases, pickedDir, filepath.ToSlash(nf), "list_page")
 	if pickCode != 0 {
@@ -362,9 +362,9 @@ func TestWebTestRunAllCheck(t *testing.T) {
 	}
 }
 
-// TestWebTestFromContainer 钉"给别人用"那一条路：`nf pack` 把这份包打成一份容器，
-// 另一个工程放进自己的 libs/ 里 import 得到、跑得对。
-// 门面漏了东西、包内文件没吞进容器，都会在这一条红掉。
+// TestWebTestFromContainer pins the "for others" path: `nf pack` turns the package into one container,
+// and another project drops it into its own libs/ and can import and run it.
+// A missing facade export or a file not absorbed into the container makes this test fail.
 func TestWebTestFromContainer(t *testing.T) {
 	nf := nfExe(t)
 	proj := t.TempDir()
@@ -387,7 +387,7 @@ func TestWebTestFromContainer(t *testing.T) {
 	if err := os.WriteFile(mainPath, []byte(main), 0o644); err != nil {
 		t.Fatalf("写主文件失败：%v", err)
 	}
-	// 掩码密钥是 37 FA 21 58 时，"Hi" 那一帧按 RFC 6455 的算法是 81 82 + 密钥 + 7F 93
+	// With mask key 37 FA 21 58, the "Hi" frame is 81 82 + key + 7F 93 by the RFC 6455 algorithm.
 	ran, ranCode := runNf(t, nf, mainPath)
 	if ranCode != 0 {
 		t.Fatalf("用容器里那份包没跑过：退出码 %d，输出 %q", ranCode, ran)
@@ -398,8 +398,8 @@ func TestWebTestFromContainer(t *testing.T) {
 	}
 }
 
-// tail 取最后 200 个字节，报错的时候只带尾巴：整份输出前头全是"过  …"那一串，
-// 出了错要看的是最后那几行。
+// tail takes the last 200 bytes so a failure report carries only the end: the start of the full output is a long run of "pass" lines,
+// and what matters when something breaks is the final few lines.
 func tail(s string) string {
 	if len(s) <= 200 {
 		return s

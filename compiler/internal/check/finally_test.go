@@ -11,16 +11,16 @@ import "testing"
 // name" sentence covers that, and nothing new was added.
 func TestFinallyRefusals(t *testing.T) {
 	expectErr(t, "method pick():int {\n    try {\n        return 1\n    } finally {\n        return 2\n    }\n}\n",
-		"cannot return in a finally block: to change the exit, write it in try or catch")
+		"cannot use 'return' inside 'finally'")
 	expectErr(t, "for (i:int from 0 until 3) {\n    try {\n        console.print(i)\n    } finally {\n        break\n    }\n}\n",
-		"cannot break in a finally block: to break out of a loop, write it in try or catch")
+		"cannot use 'break' inside 'finally'")
 	expectErr(t, "for (i:int from 0 until 3) {\n    try {\n        console.print(i)\n    } finally {\n        continue\n    }\n}\n",
-		"cannot continue in a finally block: to move to the next iteration, write it in try or catch")
+		"cannot use 'continue' inside 'finally'")
 	expectErr(t, "try {\n    throw (120, \"甲\")\n} catch (code, msg, at) {\n    console.print(code)\n} finally {\n    console.print(msg)\n}\n",
-		"no name called msg")
+		"undefined name 'msg'")
 	// The fourth name (the full call chain text) is not readable, using the same sentence
 	expectErr(t, "try {\n    throw (120, \"甲\")\n} catch (code, msg, at, trace) {\n    console.print(trace)\n} finally {\n    console.print(trace)\n}\n",
-		"no name called trace")
+		"undefined name 'trace'")
 
 	// Both the normal path and the catch path are legal; in a layer without catch, a return in the
 	// try body counts as reaching the end

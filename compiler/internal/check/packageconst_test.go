@@ -62,7 +62,7 @@ func TestPackageConstRefused(t *testing.T) {
 
 console.print(greet.priv)
 `)
-		expectMsg(t, errs, "priv in greet does not have export written: a package only hands out exported things")
+		expectMsg(t, errs, "greet member priv is not exported; packages only expose exported members")
 	})
 
 	t.Run("called as a function", func(t *testing.T) {
@@ -70,7 +70,7 @@ console.print(greet.priv)
 
 console.print(greet.LIMIT())
 `)
-		expectMsg(t, errs, "LIMIT is a package-exported number and cannot be called with parentheses")
+		expectMsg(t, errs, "LIMIT is a package-exported number and cannot be called")
 	})
 
 	t.Run("shared still not readable", func(t *testing.T) {
@@ -78,7 +78,7 @@ console.print(greet.LIMIT())
 
 console.print(greet.counter)
 `)
-		expectMsg(t, errs, "counter in greet is export shared: it is only shared inside the package and cannot be read outside")
+		expectMsg(t, errs, "greet member counter is 'export shared': it is shared only inside the package and cannot be read outside")
 	})
 
 	t.Run("往它里面写", func(t *testing.T) {
@@ -87,7 +87,7 @@ console.print(greet.counter)
 greet.LIMIT = 3
 console.print(greet.LIMIT)
 `)
-		expectMsg(t, errs, "greet.LIMIT 是 const，声明之后不可改")
+		expectMsg(t, errs, "cannot assign to const 'greet.LIMIT'")
 	})
 
 	t.Run("自增减", func(t *testing.T) {
@@ -96,6 +96,6 @@ console.print(greet.LIMIT)
 greet.LIMIT++
 console.print(greet.LIMIT)
 `)
-		expectMsg(t, errs, "greet.LIMIT 是 const，不能自增减")
+		expectMsg(t, errs, "cannot increment or decrement const 'greet.LIMIT'")
 	})
 }

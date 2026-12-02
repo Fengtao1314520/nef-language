@@ -86,7 +86,7 @@ console.print(row.to_json())
 	}
 }
 
-// TestJSONFromValue 钉"程序里的一个值变成一棵树"：原生容器逐层走形状表。
+// TestJSONFromValue pins "a value in the program becomes a tree": native containers are walked level by level through the runtime type descriptor table.
 func TestJSONFromValue(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"五种标量各成一个节点", `
@@ -145,8 +145,8 @@ console.print(back["a"].kind(), length(back["a"]), back["b"].kind())
 	}
 }
 
-// TestJSONWriteOwnership 钉三件归属：交进树的那个名字作废、覆盖与删除换下来的那棵当场拆掉、
-// 两万圈一块内存不留。
+// TestJSONWriteOwnership pins three ownership facts: the name handed into the tree becomes invalid, a
+// tree replaced by an assignment or removal is dismantled on the spot, and 20,000 rounds leave no block behind.
 func TestJSONWriteOwnership(t *testing.T) {
 	if err := compileErr(`
 let inner:Json = json.empty_array()
@@ -154,11 +154,11 @@ inner.add(1)
 let outer:Json = json.empty_object()
 outer.set("list", inner)
 console.print(inner.to_json())
-`); err == nil || !strings.Contains(err.Error(), "inner 已经交出去了") {
+`); err == nil || !strings.Contains(err.Error(), "inner has already been handed out, this name cannot be written again") {
 		t.Errorf("交进树的那一个名字应当当场作废，实际得到：%v", err)
 	}
 
-	// 每轮造一棵新的、拆一棵旧的：覆盖与摘出来换下来的那一棵都要拆干净。
+	// taking out a slot must be dismantled completely.
 	cases := []struct {
 		name, tmpl string
 	}{
@@ -201,19 +201,19 @@ for (i:int from 0 until @N@) {
 	}
 }
 
-// TestJSONShapeMismatch 钉形状用错那一档：10114 号，以及下标越界仍回到容器那一条 10031 号。
+// TestJSONShapeMismatch pins the wrong-shape band: 10114, while an out-of-range index still reports 10031 from the container path.
 func TestJSONShapeMismatch(t *testing.T) {
 	cases := []struct {
 		src, want string
 	}{
 		{`let row:Json = json.empty_array()
-row.set("k", 1)`, "10114）：这一棵 Json 不是那一种形状"},
+row.set("k", 1)`, "10114): invalid operation on JSON value: expected object or array"},
 		{`let body:Json = json.empty_object()
-body.add(1)`, "10114）：这一棵 Json 不是那一种形状"},
+body.add(1)`, "10114): invalid operation on JSON value: expected object or array"},
 		{`let body:Json = json.empty_object()
-body.remove_at(0)`, "10114）：这一棵 Json 不是那一种形状"},
+body.remove_at(0)`, "10114): invalid operation on JSON value: expected object or array"},
 		{`let row:Json = json.empty_array()
-row.insert_at(5, 1)`, "10031）：下标越界"},
+row.insert_at(5, 1)`, "10031): index out of bounds"},
 	}
 	for _, c := range cases {
 		got, code := run(t, c.src+"\n")
@@ -223,8 +223,8 @@ row.insert_at(5, 1)`, "10031）：下标越界"},
 	}
 }
 
-// TestHttpPostJsonBody 钉正文那一个位置多收的那一种：写一棵树进去，发出去的是渲染好的
-// 那一段文本；树上那个位置一个字节都不动，两次发的还是同一段。
+// TestHttpPostJsonBody pins the extra handling of the body slot: writing a tree into it sends the
+// rendered text, leaving that slot of the tree byte-for-byte unchanged, so a second send uses the same text.
 func TestHttpPostJsonBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -257,8 +257,8 @@ console.print(row.to_json())
 	}
 }
 
-// TestHttpJsonBodySlope 钉那一趟的内存：正文由树渲染出来的是两块中转（文本与字节块），
-// 发完就在这一句里还掉，两万圈一块不留。
+// TestHttpJsonBodySlope pins the memory of that path: rendering the body from a tree uses two
+// intermediates (text and a bytes block), both released in that statement after sending; 20,000 rounds leave nothing behind.
 func TestHttpJsonBodySlope(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -280,19 +280,19 @@ console.print(total)
 	}
 }
 
-// TestJSONWriteRefused 钉检查阶段就拒绝的几种写法：不是到了运行期才交一个 null。
+// TestJSONWriteRefused pins forms refused at check time rather than handed in as null at run time.
 func TestJSONWriteRefused(t *testing.T) {
 	cases := []struct{ src, want string }{
 		{`let b:Bytes = bytes.allocate(2)
-console.print(json.from_value(b).to_json())`, "Bytes 写不成 JSON"},
+console.print(json.from_value(b).to_json())`, "cannot convert Bytes to JSON: bytes is contiguous memory and has no JSON representation; encode it with b.to_base64() before serializing"},
 		{`let s:hashset<int> = {1, 2}
-console.print(json.from_value(s).to_json())`, "hashset<int> 写不成 JSON"},
+console.print(json.from_value(s).to_json())`, "cannot convert hashset<int> to JSON: type has no defined order; JSON arrays require an ordered element type"},
 		{`let j:Json = json.parse("[1]")
-console.print(json.from_value(j).to_json())`, "Json 本来就是一棵树"},
+console.print(json.from_value(j).to_json())`, "a Json value is already a tree; use j.to_json() to render it as text"},
 		{`let row:list<Bytes> = [bytes.allocate(2)]
-console.print(json.from_value(row).to_json())`, "写不成 JSON"},
+console.print(json.from_value(row).to_json())`, "cannot convert list<Bytes> to JSON"},
 		{`let row:Json = json.empty_array()
-row.add(bytes.allocate(2))`, "Bytes 写不成 JSON"},
+row.add(bytes.allocate(2))`, "cannot convert Bytes to JSON: bytes is contiguous memory and has no JSON representation; encode it with b.to_base64() before serializing"},
 	}
 	for _, c := range cases {
 		err := compileErr(c.src)

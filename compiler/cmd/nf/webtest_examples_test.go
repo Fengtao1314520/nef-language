@@ -4,7 +4,7 @@
 // `webtest/libs/`.
 //
 // Examples are written in the comment block above a declaration (the paragraph starting with
-// `例：`, shown as an nf fence on hover), and the sentences describe "how to use this in a
+// the example marker, shown as an nf fence on hover), and the sentences describe "how to use this in a
 // script". They only need to pass the checker, not actually run: running needs a browser, and
 // what is wanted here is only "the names and spellings in the examples match the library's
 // current shape".
@@ -96,8 +96,8 @@ type namedExample struct {
 	lines []string
 }
 
-// examplesIn 从一份 .nf 的文本里收"例："那一段：从那一行往下，连续的行注释都算示例，
-// 空一行或注释段结束就停。声明的名字取注释段下面第一行那一个 method。
+// examplesIn collects the example section from an .nf text: from that line on, consecutive line comments are examples,
+// stopping at a blank line or the end of the comment block. The declaration name is the first method below the block.
 func examplesIn(text string) []namedExample {
 	lines := strings.Split(text, "\n")
 	var out []namedExample
@@ -153,7 +153,7 @@ func itoa(n int) string {
 	return string(b)
 }
 
-// copyDir 把一份目录整个拷过去（包很小：两份 .nf 与一份 nf.json，一个目录三个文件）。
+// copyDir copies a whole directory (the packages are small: two .nf files and one nf.json, three files in all).
 func copyDir(t *testing.T, from, to string) {
 	t.Helper()
 	entries, err := os.ReadDir(from)

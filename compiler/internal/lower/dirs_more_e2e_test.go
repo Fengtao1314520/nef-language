@@ -100,7 +100,7 @@ console.print(file.ensure_directories("`+d+`/丁"))
 		t.Fatalf("程序说建齐了，磁盘上却没有：%v", err)
 	}
 
-	// 只传最后一层名字时，它建的是一层（与单层版本一致：已经存在算 true，因为判定的是"齐没齐"）
+	// existing directory answers true because the test is whether the chain is complete).
 	one := filepath.ToSlash(filepath.Join(dir, "单独一层"))
 	got, code = run(t, `
 let one:string = "`+one+`"
@@ -111,10 +111,10 @@ console.print(file.is_directory(one))
 		t.Fatalf("单层那一条走多层这条路得到 %q 码 %d", got, code)
 	}
 
-	// 路径长到无法转换成宽字符，抛 10051 那一句，与其余路径转换问题同一个号（不是"建不出来"）
+	// conversion problems (not "could not create").
 	long := strings.Repeat("很长", 4000)
 	got, code = run(t, `console.print(file.ensure_directories("`+long+`"))`)
-	if code != 1 || !strings.Contains(got, "10051）：") {
+	if code != 1 || !strings.Contains(got, "10051): ") {
 		t.Fatalf("长得离谱的路径得到 %q 码 %d，要 10051 那一句", got, code)
 	}
 }

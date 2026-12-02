@@ -96,15 +96,15 @@ xs.add(2)
 }
 
 func TestSignatureHelpStaysQuietWhenItCannotTell(t *testing.T) {
-	// 认不出的名字：宁可不显示，也不猜一行。
+	// An unrecognised name: show nothing rather than guessing a signature.
 	if help := SignatureHelpInfo("p.nf", "nope(1)\n", Position{Line: 0, Character: 5}); help != nil {
 		t.Errorf("认不出的调用不该有提示：%+v", help)
 	}
-	// 光标不在括号里。
+	// The cursor is not inside parentheses.
 	if help := SignatureHelpInfo("p.nf", "let a:int = 1\n", Position{Line: 0, Character: 10}); help != nil {
 		t.Errorf("不在调用里不该有提示：%+v", help)
 	}
-	// 左括号还没打上。
+	// The opening parenthesis has not been typed yet.
 	if help := SignatureHelpInfo("p.nf", "twice\n", Position{Line: 0, Character: 5}); help != nil {
 		t.Errorf("括号没打开不该有提示：%+v", help)
 	}

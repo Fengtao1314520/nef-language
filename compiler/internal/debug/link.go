@@ -73,9 +73,7 @@ func (l *Link) Send(m Message) error {
 	return WriteMessage(l.conn, m)
 }
 
-// Ask 写一条并等它的回话。那头断了就返回 false。
-//
-// en: Ask writes one command and waits for its reply. If the other end has closed, it returns
+// Ask writes one command and waits for its reply. If the other end has closed, it returns
 // false.
 func (l *Link) Ask(m Message) (Message, bool) {
 	l.rmu.Lock()

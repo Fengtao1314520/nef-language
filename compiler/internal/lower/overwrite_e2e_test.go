@@ -62,7 +62,7 @@ console.print(d["甲"])
 }
 
 // TestStaticLiteralNameIsAHolder: verifies: a name whose initial value is a text segment hardcoded
-// in the program (`let s:string = "甲"`) also counts as a holder. What can be dismantled is the
+// in the program (`let s:string = "a"`) also counts as a holder. What can be dismantled is the
 // replaced copy; the first replacement is exactly that literal - its placeholder header is all
 // zeros, `@free` can recognize it is not on the heap, releasing it is a no-op, so registering it
 // will not mistakenly dismantle memory held by others.
@@ -108,8 +108,8 @@ for (i:int from 0 until 2000) {
 	}
 }
 
-// TestOverwriteKeepsCopiesAndBorrows 验证"只析构这个名字自己那一块"的边界：
-// 拷出去的那一份、容器里的那一份、只读借用的那一个、shared 的那一份，都不应被顺带析构。
+// TestOverwriteKeepsCopiesAndBorrows pins the boundary of "destroy only this name's own block":
+// a copied-out value, a value in a container, a read-only borrow, and a shared value must not be destroyed along with it.
 func TestOverwriteKeepsCopiesAndBorrows(t *testing.T) {
 	got, code := run(t, `struct Inner {
     n:int
@@ -154,8 +154,8 @@ console.print(one.get())
 	}
 }
 
-// TestOverwriteInMethodParameter 验证方法里覆盖参数那个名字：析构的是本帧该位置原来的值，
-// 调用方持有的那一份不受影响（参数传进来是交出，但 struct 一侧交出的是拷贝）。
+// TestOverwriteInMethodParameter checks overwriting a parameter name inside a method: what gets
+// destroyed is the original value in this frame's slot; the caller's value is unaffected (a parameter is handed in, but the struct side hands in a copy).
 func TestOverwriteInMethodParameter(t *testing.T) {
 	got, code := run(t, `struct Row {
     a:int
@@ -182,8 +182,8 @@ console.print(three.a)
 	}
 }
 
-// TestSharedOverwrite 验证 `shared` 一侧：它不参与析构登记，覆盖它不析构旧值，
-// 别的文件里正持有的那一份不受影响。
+// TestSharedOverwrite checks the `shared` side: it takes no part in destruction registration,
+// so overwriting it destroys nothing and a value held in another file stays valid.
 func TestSharedOverwrite(t *testing.T) {
 	got, code := run(t, `export shared log:list<string> = []
 

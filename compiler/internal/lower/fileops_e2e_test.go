@@ -55,7 +55,7 @@ func TestFileAttrCodes(t *testing.T) {
 	gone := filepath.ToSlash(filepath.Join(dir, "没有这个文件.md"))
 	asDir := filepath.ToSlash(dir)
 	cases := []struct{ src, want string }{
-		{`console.print(file.size("` + gone + `"))`, "10045): cannot get this file's attributes"},
+		{`console.print(file.size("` + gone + `"))`, "10045): cannot get file attributes"},
 		{`console.print(file.size("` + asDir + `"))`, "10043): that is a directory, not a file"},
 		{`console.print(file.list_names("` + gone + `"))`, "10043): cannot open this directory"},
 	}
@@ -91,8 +91,8 @@ console.print(paths[0] == path.join(d, "a.txt"))
 	}
 }
 
-// TestFileReadFromChunks 验证分块读取的两条规则：位置按字节计，结尾不拆分半个码点。
-// "甲乙丙"每个字符三个字节，所以从第 1 字节起取两字节正好落在两个续字节上——返回空串。
+// TestFileReadFromChunks checks two rules for chunked reads: positions are byte offsets, and a chunk never splits a code point in half.
+// A three-byte character takes three bytes, so taking two bytes starting at byte one lands on two continuation bytes and returns empty text.
 func TestFileReadFromChunks(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "three.txt")
@@ -115,8 +115,8 @@ console.print(length(file.read_bytes_from(p, 0, 0)))
 	}
 }
 
-// TestFileWriteAtMiddle 验证"覆盖中间那一段"：六字节的文件从第 3 字节起覆盖两个字节，
-// 前后内容都保留，文件不被截短；打开一个不存在的文件去写，是 10042 号那一句。
+// TestFileWriteAtMiddle checks "overwriting a middle stretch": a six-byte file overwritten at byte
+// three with two bytes keeps the head and tail and is not truncated; opening a missing file for writing reports 10042.
 func TestFileWriteAtMiddle(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "abcdef.txt")
@@ -134,7 +134,7 @@ console.print(file.read(p), file.size(p))
 	}
 	got, code = run(t, `file.write_at("`+
 		filepath.ToSlash(filepath.Join(dir, "没有这个文件.txt"))+`", 0, "z")`)
-	if code != 1 || !strings.Contains(got, "10042）：写不进去这个文件") {
+	if code != 1 || !strings.Contains(got, "10042): cannot write to this file") {
 		t.Fatalf("文件不在该报 10042：%q 码 %d", got, code)
 	}
 }

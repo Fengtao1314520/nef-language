@@ -3145,10 +3145,10 @@ func (c *fc) fieldOffset(typeName, field string) (int64, error) {
 // given fields, and leave the rest at zero - a page @alloc returns has never been
 // touched, so the zeroes come free.
 func (c *fc) newObject(x *ast.New, t check.Type) (ir.Val, check.Type, error) {
-	outer, from := c.openWindow() // 同 listLit：进字段的那几份挑出去，中间读走的当场归还
+	outer, from := c.openWindow() // As in listLit, remove field values that are handed over and release temporary reads immediately
 	tag, ok := c.l.tagOf(t)
 	if !ok {
-		return nil, t, fmt.Errorf("%s 的类型字没排上", t)
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
 	}
 	d := c.f.Temp()
 	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@alloc",
@@ -3160,8 +3160,8 @@ func (c *fc) newObject(x *ast.New, t check.Type) (ir.Val, check.Type, error) {
 		if err != nil {
 			return nil, t, err
 		}
-		// 字段那个位置与容器字面量同一本账：来路是当场造好的那一块就直接住进去，
-		// 是名字或别的类型的一个位置就另起一份——不然对象与手里那个名字指着同一块，值类型就不是值类型了
+		// Field slots use the same account as container literals: a freshly built value goes straight in,
+		// while a named or otherwise sourced value is copied; otherwise the object and that name would alias one block and value semantics would break
 		v, err = c.cellValue(v, vt, f.Value)
 		if err != nil {
 			return nil, t, err
@@ -3170,18 +3170,15 @@ func (c *fc) newObject(x *ast.New, t check.Type) (ir.Val, check.Type, error) {
 		if err != nil {
 			return nil, t, err
 		}
-		c.shareText(v, f.Value, vt) // 那一个字段位置与来路那一边共用一块
+		c.shareText(v, f.Value, vt) // The field shares one text block with its source
 		c.f.Emit(&ir.Store{Base: d, Off: int(off), S: v, T: c.rt(vt), Size: c.l.narrow(vt)})
-		keeps = append(keeps, v) // 那个字段是这一份的持有者
+		keeps = append(keeps, v) // The field is the owner of this value
 	}
 	c.closeWindow(outer, from, keeps...)
 	return d, t, nil
 }
 
-// test 落 `x is T`：只看不动手。空盒子问不出类型，答"不是"就完事，
-// 不去读 [null-8] 那块不存在的头。
-//
-// en: test lowers `x is T`: only look, never touch. An empty box cannot answer a type,
+// test lowers `x is T`: only look, never touch. An empty box cannot answer a type,
 // so it is simply "no" - reading the header at [null-8] would be reading a header that does not
 // exist.
 func (c *fc) test(x *ast.Test, t check.Type) (ir.Val, check.Type, error) {
@@ -3191,11 +3188,11 @@ func (c *fc) test(x *ast.Test, t check.Type) (ir.Val, check.Type, error) {
 	}
 	want, ok := c.l.f.Tests[x]
 	if !ok {
-		return nil, t, fmt.Errorf("%s 问的是哪个类型没记上，前端与后端对不上号", describe(x))
+		return nil, t, fmt.Errorf("internal compiler error: missing requested type for %s; front end and back end disagree", describe(x))
 	}
 	tag, ok := c.l.tagOf(want)
 	if !ok {
-		return nil, t, fmt.Errorf("%s 的类型字没排上", want)
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s", want)
 	}
 	d := c.f.Temp()
 	yes := c.f.Fresh()
@@ -3212,9 +3209,7 @@ func (c *fc) test(x *ast.Test, t check.Type) (ir.Val, check.Type, error) {
 	return d, t, nil
 }
 
-// convert 里盒子那一侧单独走：装箱与拆箱都是交出，只是谁在堆上多一块的区别。
-//
-// en: In convert, the boxing side takes its own path: boxing and unboxing are both handovers,
+// In convert, the boxing side takes its own path: boxing and unboxing are both handovers,
 // the only difference being who gets one more block on the heap.
 func (c *fc) convert(x *ast.Convert, t check.Type) (ir.Val, check.Type, error) {
 	v, vt, err := c.expr(x.What)
@@ -3225,13 +3220,13 @@ func (c *fc) convert(x *ast.Convert, t check.Type) (ir.Val, check.Type, error) {
 		return c.box(v, vt)
 	}
 	if vt.Kind == check.Obj && t.Kind != check.Obj {
-		c.markPos(x.Where()) // 拆箱拆不开就是 10011 号，位置记在这一个 as 上
+		c.markPos(x.Where()) // A failed unbox throws code 10011; record this as on the as expression
 		return c.unbox(v, t)
 	}
 	if t.Kind == check.Obj || vt.Kind == check.Obj {
-		// 装箱与拆箱上面两支已经走完，两头都是盒子那一例前端就拦了（不必再装箱），
-		// 走到这里就是前端与后端对不上号。
-		return nil, t, fmt.Errorf("%s 转 %s：前端拦下的写法走到了后端", vt, t)
+		// The boxing and unboxing branches above are exhaustive; a box-to-box case is rejected by the front end,
+		// so reaching here means the front end and back end disagree
+		return nil, t, fmt.Errorf("internal compiler error: conversion rejected by the front end reached the back end: %s to %s", vt, t)
 	}
 	d := c.f.Temp()
 	switch {
@@ -3240,44 +3235,41 @@ func (c *fc) convert(x *ast.Convert, t check.Type) (ir.Val, check.Type, error) {
 	case vt.Kind == check.Float:
 		c.f.Emit(&ir.Cvt{D: d, S: v, To: ir.TInt})
 	default:
-		// int↔byte、int↔unicode 这些只是换个看法，槽里那 64 位不用动
+		// int to byte and int to unicode only change the interpretation; the 64 bits in the slot stay unchanged
 		c.f.Emit(&ir.Mov{D: d, S: v, T: ir.TInt})
 	}
-	// 落到 byte 的这一侧要当场验范围：槽里那 64 位不动，不等于它还在 0～255 里。
-	// 本来就是 byte 的不必再问（byte 位置里的值一向过得去，过不了的那几处已经抛在别处）。
+	// A conversion to byte must check the range at run time: unchanged 64 bits do not guarantee a value in 0..255.
+	// A value already of byte type needs no check; invalid cases threw elsewhere.
 	if t.Kind == check.Byte && vt.Kind != check.Byte {
 		c.guardByte(d)
 	}
 	return d, t, nil
 }
 
-// box 装箱。class 的句柄本身就指向一块带类型字的堆对象，直接交出去就成；
-// 别的类型（值类型、string）在槽里只是一个数或一个不带标记的句柄，得另起一块盒子装进去。
-//
-// en: box is boxing. A class's handle already points at a heap object carrying a type
+// box is boxing. A class's handle already points at a heap object carrying a type
 // word, so handing it over directly works. Other types (value types, string) are just a number
 // or an untagged handle in the slot, so they need a separate box block around them.
 func (c *fc) box(v ir.Val, vt check.Type) (ir.Val, check.Type, error) {
 	if vt.Kind == check.Obj {
-		return nil, check.Type{}, fmt.Errorf("%s 已经是盒子，不必再装", vt)
+		return nil, check.Type{}, fmt.Errorf("internal compiler error: %s is already boxed", vt)
 	}
 	switch vt.Kind {
 	case check.List, check.Dict, check.Set:
-		// 整只容器不进盒子是前端那条规矩（拆回来要认出尖括号里那一层，一个号不够），
-		// 发码这一步走到这里就是前端与后端对不上号。
-		return nil, check.Type{}, fmt.Errorf("把 %s 装进盒子：前端拦下的写法走到了后端", vt)
+		// Containers cannot be boxed by a front-end rule (unboxing must recover the generic level; one tag is not enough),
+		// so reaching code generation means the front end and back end disagree
+		return nil, check.Type{}, fmt.Errorf("internal compiler error: boxing rejected by the front end reached the back end: %s", vt)
 	}
 	tag, ok := c.l.tagOf(vt)
 	if !ok {
-		return nil, check.Type{}, fmt.Errorf("%s 的类型字没排上", vt)
+		return nil, check.Type{}, fmt.Errorf("internal compiler error: missing runtime type tag for %s", vt)
 	}
 	obj := check.Type{Kind: check.Obj}
 	if vt.Kind == check.Class {
 		return v, obj, nil
 	}
 	if vt.Kind == check.Struct {
-		// struct 那一块的头里已经写着它自己的类型字（造它的时候写的 @alloc），
-		// 装进盒子就是把同一份句柄交出去，`is`／`as` 照标记认，不必另造一层
+		// A struct block header already carries its own runtime type tag (written by @alloc at creation),
+		// so boxing simply passes the same handle on; is and as read the tag and need no extra layer
 		return v, obj, nil
 	}
 	d := c.f.Temp()
@@ -3288,24 +3280,21 @@ func (c *fc) box(v ir.Val, vt check.Type) (ir.Val, check.Type, error) {
 	return d, obj, nil
 }
 
-// unbox 拆箱：先认标记，对不上就抛 10011 号；认过了才按目标类型取那个位置。
-// 盒子本身是 @alloc 出来的，用完还回堆里要等"还自由"接上，眼下先让它留在堆上。
-//
-// en: unbox is unboxing: check the tag first and throw code 10011 when it does not
+// unbox is unboxing: check the tag first and throw code 10011 when it does not
 // match; only after that is the position read as the target type. The box itself came from
 // @alloc, and returning it to the heap waits for the freedom work to be wired up - for now it
 // stays on the heap.
 func (c *fc) unbox(v ir.Val, t check.Type) (ir.Val, check.Type, error) {
 	tag, ok := c.l.tagOf(t)
 	if !ok {
-		return nil, t, fmt.Errorf("%s 的类型字没排上，拆不开这个盒", t)
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s; cannot unbox", t)
 	}
 	c.guardNotNull(v)
 	got := c.f.Temp()
 	c.f.Emit(&ir.Load{D: got, Base: v, Off: -8, T: ir.TInt, Size: 4})
 	c.throwIf("!=", got, ir.K(tag), codeUnbox)
 	if t.Kind == check.Class || t.Kind == check.Struct {
-		// 盒子里装的就是这个句柄：class 是对象自己，struct 是那一整块
+		// The box holds that handle directly: for a class it is the object, for a struct the whole block
 		return v, t, nil
 	}
 	d := c.f.Temp()
@@ -3316,17 +3305,17 @@ func (c *fc) unbox(v ir.Val, t check.Type) (ir.Val, check.Type, error) {
 func (c *fc) call(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 	ref, ok := c.l.f.Calls[x]
 	if !ok {
-		return nil, t, fmt.Errorf("这次调用的落点没记上")
+		return nil, t, fmt.Errorf("internal compiler error: missing call destination")
 	}
-	// 标准库那几条自己抛出来的错（遍历途中改了容器、向系统要不到东西这一类）说不出自己在哪，
-	// 读的就是这个位置里最近摆进来的一次——先把这一个调用点摆上。
+	// Standard-library errors raised inside a call (mutation during iteration, allocation failure, and so on) carry no position of their own.
+	// They read the most recent position recorded here, so record this call site first.
 	c.markPos(x.Where())
 	if ref.Kind == check.CallValue {
 		return c.callValue(x, ref, t)
 	}
-	// 只读借用那一族（标准库组函数）：参数交完就不归它们管了，所以这一段里
-	// "从容器位置读走、落在没名字临时槽上"的那一块由这一侧当场还。
-	// 容器那几条（add／remove／contains）不在内：add 会把值留在位置里，另有持有者。
+	// Read-only borrow functions in the standard library do not own their arguments, so temporary values
+	// read from a container into an unnamed slot are released here.
+	// Container mutators (add, remove, contains) are excluded: add leaves the value in the container with its own owner.
 	if ref.Kind == check.CallStd && stdBorrowsArgs(ref.Std) {
 		base := len(c.temps)
 		saved := c.stdWin
@@ -3375,7 +3364,7 @@ func (c *fc) call(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 		return d, t, nil
 	}
 	if ref.Kind == check.CallStd && ref.Std == "text.to_float" {
-		// 返回的是那 64 位的位型，跟 @f_sqrt 一样的走法：槽里存的就是这个数
+		// Return the 64-bit pattern, as for @f_sqrt: the slot already holds that number
 		v, _, err := c.expr(x.Args[0])
 		if err != nil {
 			return nil, t, err
@@ -3389,7 +3378,7 @@ func (c *fc) call(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 	if ref.Kind == check.CallStd && ref.Std == "string.split" {
 		m, ok := x.Callee.(*ast.Member)
 		if !ok {
-			return nil, t, fmt.Errorf("text.split 该写成点名式，前端与后端对不上号")
+			return nil, t, fmt.Errorf("internal compiler error: text.split requires qualified call syntax; front end and back end disagree")
 		}
 		recv, _, err := c.expr(m.What)
 		if err != nil {
@@ -3438,10 +3427,7 @@ func (c *fc) call(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 	return nil, t, nil
 }
 
-// recv 是方法调用的那一份接收者：排在第一个参数位上，走 rcx。
-// 普通函数返回空表，接收者那个位置由被调方的第 0 槽认。
-//
-// en: recv is the receiver of a method call: it sits in the first argument slot and travels in
+// recv is the receiver of a method call: it sits in the first argument slot and travels in
 // rcx. An ordinary function returns an empty list, and the receiver position is
 // recognised by the callee's slot 0.
 func (c *fc) recv(x *ast.Call, ref check.CallRef) ([]ir.Val, []ir.T, error) {
@@ -3450,8 +3436,8 @@ func (c *fc) recv(x *ast.Call, ref check.CallRef) ([]ir.Val, []ir.T, error) {
 		return nil, nil, nil
 	}
 	if ref.Recv.Kind == check.ErrT {
-		// 点号左边是包的挂名（`greet.twice(2)`）：那不是接收者，
-		// 这一号调用与被调方第 0 槽认普通函数参数的写法一样。
+		// The name left of the dot is a package qualifier (`greet.twice(2)`), not a receiver;
+		// this call is laid out like an ordinary function whose receiver is slot 0.
 		return nil, nil, nil
 	}
 	v, _, err := c.expr(m.What)
@@ -3471,19 +3457,14 @@ func (c *fc) args(list []ast.Expr) ([]ir.Val, []ir.T, error) {
 			return nil, nil, err
 		}
 		if v == nil {
-			return nil, nil, fmt.Errorf("这里需要一个值，但 %s 不返回任何东西", describe(a))
+			return nil, nil, fmt.Errorf("expected a value, but %s returns void", describe(a))
 		}
-		// 传参对值类型就是"给它一份副本"：被调方怎么改都不碰调用方这一个
+		// For value types, passing an argument means making a copy: callee mutations never touch the caller value
 		v, err = c.copyVal(v, t)
 		if err != nil {
 			return nil, nil, err
 		}
-		// 文本交进那一个位置是共用同一块：标上共享的记号，两边到尽头都不归还。
-		// 不标的话，调用方手里那一块可以被 `clear`、覆盖位置那一族当场收回，
-		// 而这一句调用的被调方正拿着同一个地址读写（实测：`drain(bag, bag[0])` 里
-		// `xs.clear()` 之后 `console.print(one)` 打出已经归还的内存）。
-		//
-		// en: Passing a text into that position shares one block: the shared mark makes neither
+		// Passing a text into that position shares one block: the shared mark makes neither
 		// side return it. Without the mark, the caller's block can be taken back on the spot by
 		// clear or by overwriting the position, while this call's callee is reading and writing
 		// the very same address - measured: after xs.clear() inside drain(bag, bag[0]),
@@ -3497,14 +3478,7 @@ func (c *fc) args(list []ast.Expr) ([]ir.Val, []ir.T, error) {
 	return vals, kinds, nil
 }
 
-// argsOf 是调用点那一份实参表：写出来的照旧，**没写出来的从被调方的默认值补上**。
-//
-// 补在哪儿很重要：默认值是在调用这一侧算的，不是被调方进门时按默认处理——被调方一进门
-// 参数槽就得有值，而它不知道来的是实参还是替身。字面量当默认值最省事也最安全：
-// 它不读任何东西，因而不存在"这句在调用方这边算，读到的却是调用方的同名变量"那种事。
-// 想要 `x:int = 别的变量` 这种默认值，要先定下"在哪个作用域里算"，这一版不接受这种写法。
-//
-// en: argsOf is the argument list at a call site: what was written stays as written, and WHAT
+// argsOf is the argument list at a call site: what was written stays as written, and WHAT
 // WAS NOT IS FILLED FROM THE CALLEE'S DEFAULTS. Where the filling happens matters: defaults are
 // computed on the call side, not patched up by the callee on entry - the callee's parameter
 // slots must already hold a value on entry and it cannot tell an argument from a stand-in. A
@@ -3512,12 +3486,8 @@ func (c *fc) args(list []ast.Expr) ([]ir.Val, []ir.T, error) {
 // expression is evaluated on the caller's side but reads the caller's variable of the same
 // name". A default like `x:int = someOtherVariable` would first need a decision on "in which
 // scope it is evaluated"; this version does not accept that form.
-// callValue 是按一个函数值调用那一句：先把地址取出来，实参按那一份函数类型摆。
-// 借用位上的实参只读一次，出了这一句就按反序归还；其余那几位不参与归还
-// （那六种值类型没有要还的东西），所以整份实参表都挑出这一句的账。
-// 值类型那一侧照 `args` 的老规矩整份拷一份给被调方。
 //
-// en: callValue is the call made through a function value: it first takes the address out and
+// callValue is the call made through a function value: it first takes the address out and
 // then places the arguments according to that function type. An argument in a borrowed position
 // is read once and returned in reverse order when this sentence ends; the other positions take no
 // part in dismantling (those six value types have nothing to return), so the whole argument list
@@ -3529,17 +3499,17 @@ func (c *fc) callValue(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	if err != nil {
 		return nil, t, err
 	}
-	// 那一个位置没填过函数时是 0（`new C()` 给出的默认值），照着它调用就是跳进空地址。
-	// 这一道检查把它挡在 10092 号上，与"对着空句柄调用方法"是同一条。
+	// An uninitialized function slot is 0 (the default from `new C()`), so calling it would jump to address zero.
+	// This check reports code 10092, the same as calling a method on a null handle.
 	c.markPos(x.Where())
 	c.guardNotNull(target)
 	vals, kinds, err := c.args(x.Args)
 	if err != nil {
 		return nil, t, err
 	}
-	// 按值调用走的每一个位置都是只读借用（函数值指向的只能是自己写的那一类函数，
-	// 而那一种函数的参数一律是借用）：所以这几个值都留在这一句的账里，
-	// 当场造出来的那几块到句尽头归还，被调方那一个位置只是借看一眼。
+	// Every argument in a by-value call is a read-only borrow (a function value can only name a user function
+	// whose parameters are all borrows), so these values stay on this statement account:
+	// freshly built ones are released at the end of the statement and the callee slot only borrows them.
 	keep := []ir.Val{target}
 	d := c.f.Temp()
 	var dv ir.Val = d
@@ -3556,9 +3526,9 @@ func (c *fc) callValue(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 }
 
 func (c *fc) argsOf(list []ast.Expr, fnName string) ([]ir.Val, []ir.T, error) {
-	// 开一层窗口，最后把交出去的每一个槽挑出去（那一块的归属由 `takeArg` 与交出那本账
-	// 判，被调方带走了的话这里当场还就是拆仍在活动的持有者手里的），剩下没挑出去的——`wear(src[0])` 里
-	// 那个 `src[0]` 读走的一个位置——在这一段走完按反序还。先前整段关在这本账外面，那一块没人登记。
+	// Open a window and remove every handed-over slot at the end. Ownership is decided by takeArg and the move
+	// account: if the callee takes the value, freeing it here would destroy a still-live owner. What remains, such as
+	// the `src[0]` read in `wear(src[0])`, is released in reverse order. The whole call was outside that account before.
 	outer, from := c.openWindow()
 	vals, kinds, err := c.args(list)
 	if err != nil {
@@ -3572,14 +3542,14 @@ func (c *fc) argsOf(list []ast.Expr, fnName string) ([]ir.Val, []ir.T, error) {
 	for i := len(vals); i < len(fn.Params); i++ {
 		p := fn.Params[i]
 		if p.Default == nil {
-			return nil, nil, fmt.Errorf("%s 的第 %d 个参数 %s 没有默认值，调用时得给", fnName, i+1, p.NameText)
+			return nil, nil, fmt.Errorf("in call to %s: argument %d (%s) has no default value", fnName, i+1, p.NameText)
 		}
-		// 默认值能写成什么由检查器在声明那一处固定：字面量、const 名字与这两样的算术。
-		// 少给的那几个参数都在被调方一进门就有值，所以这里就地降那一段——算术里不含函数调用，不会重走一遍调用图。
+		// The checker fixes which default expressions are legal at the declaration: literals, const names, and their arithmetic.
+		// Missing arguments already have values on callee entry, so lower the expression here; its arithmetic has no calls and will not revisit the call graph.
 		//
-		// 那一段是在**被调方那份文件里**写的，所以降它时要临时换成那一侧的作用域：本文件的顶层表
-		// 与那份文件的路径（引进来的 const 按（文件, 名字）记，路径错了就找不到那个位置），
-		// 同时把调用方这一侧的局部量挡在门外——不然调用方一个叫 `STEP` 的局部量会顶掉被调方那个 `const STEP`。
+		// The default expression is written in the callee file, so lowering it temporarily switches to that scope:
+		// the file-local top-level table and the file path (imported consts are keyed by (file, name), so a wrong path cannot find them),
+		// while hiding caller locals; otherwise a caller local named `STEP` would shadow the callee `const STEP`.
 		backScopes, backGlob, backPath := c.scopes, c.glob, c.filePath
 		c.scopes = []map[string]ir.Val{{}}
 		c.glob, c.filePath = c.l.funcGlobals[fnName], c.l.funcFile[fnName]
@@ -3595,10 +3565,10 @@ func (c *fc) argsOf(list []ast.Expr, fnName string) ([]ir.Val, []ir.T, error) {
 		vals = append(vals, v)
 		kinds = append(kinds, c.rt(vt))
 	}
-	// 交出去的每一个槽，被调方不带走的话就归这一层还。有名字的那一类在声明
-	// 那一侧已经登记过了（`claim` 看 Facts.Consumed），这一趟管的是**没名字**的：
-	// `use([1, 2])`、`use("甲,乙".split(","))`、`keep(box, new Bag(n: 1))`——式子当场新造的一块，
-	// 除了这个位置没有第二个地方拿着它，出了被调方就再没人认得。
+	// Handed-over slots are released here unless the callee takes them. Named ones were already registered
+	// at their declarations (`claim` checks Facts.Consumed); this pass handles unnamed values only:
+	// `use([1, 2])`, `use("a,b".split(","))`, and `keep(box, new Bag(n: 1))` build blocks at this point,
+	// with no owner other than this slot; after the callee returns nobody else can refer to them.
 	for i := range vals {
 		if i >= len(fn.Params) {
 			break
@@ -3608,23 +3578,15 @@ func (c *fc) argsOf(list []ast.Expr, fnName string) ([]ir.Val, []ir.T, error) {
 			src = list[i]
 		}
 		if c.l.f.Moved[fn.Params[i]] {
-			continue // 带走：那一块被 return／写进字段／装进容器／又交出去了，另有出处
+			continue // Handed over: returned, stored in a field, placed in a container, or passed on; another owner exists
 		}
 		c.takeArg(vals[i], src)
 	}
-	c.closeWindow(outer, from, vals...) // 交出去的那些槽归上面那本账，中间读走的这几步到这里还完
+	c.closeWindow(outer, from, vals...) // Handed-over slots move to the outer account; temporary reads are released here
 	return vals, kinds, nil
 }
 
-// takeArg 给调用点上这个位置登记一笔持有者。登记不上的几种一律放过（多留一块是漏，不是错）：
-// 落点不是帧槽（值直接进寄存器那种）、式子不是当场新造的一块、类型本来不参与析构。
-//
-// 值类型实参是同一条道理的另一副样子：`args` 那一侧为它整份拷了一块（传参对值类型就是"给它一份副本"），
-// 那一块是这一刻为这一个位置造的——写得多有名字都一样，
-// `count(q)` 里 `q` 还在，可 `q` 不是这一份。被调方带走了的话上面那条 `Moved` 已经跳过。
-// 拷出来的这一块只拆它自己：里面的文本字段是共用那一份，`nef.destroy` 走到文本就不做处理。
-//
-// en: takeArg registers a holder for this position at a call site. The cases that cannot be
+// takeArg registers a holder for this position at a call site. The cases that cannot be
 // registered are all let through (one extra block is a leak, not an error): the destination is
 // not a frame slot (the value goes straight into a register), the expression is not a block
 // created on the spot, or the type takes no part in destruction. A value-typed argument is the
@@ -3654,13 +3616,7 @@ func (c *fc) takeArg(slot ir.Val, src ast.Expr) {
 	c.held = append(c.held, o)
 }
 
-// print 把 console.print 摊开：每个值按类型挑例程，值之间一个空格，末尾一个换行。
-//
-// toErr 是真的那一条 `console.print_error`：它印进标准错误那一个流。
-// 去向不是一次性摆在开头，而是每写一段之前都摆一次——实参里再套一个打印，
-// 里面那一句会把方向改成自己的，回来时外面这一句还剩几段没写。
-//
-// en: print expands console.print: each value picks its routine by type, values separated by
+// print expands console.print: each value picks its routine by type, values separated by
 // one space, a newline at the end. toErr is the real console.print_error: it writes into the
 // standard-error stream. The destination is not set once at the start but re-set
 // before every piece written - if an argument contains another print, that inner call switches
@@ -3684,23 +3640,23 @@ func (c *fc) print(list []ast.Expr, toErr bool) error {
 			return err
 		}
 		if printable(t) {
-			// 容器、盒子、struct、class 走打印机：它们要看的形状在运行期才说得清。
+			// Containers, boxes, structs, and classes go through the printer because their shape is only known at run time.
 			txt, err := c.printVal(v, t)
 			if err != nil {
 				return err
 			}
 			sink("@put_str", []ir.Val{txt}, []ir.T{ir.TInt})
-			// 打印机返回的那一整段是这一步现造的：字已经写完在屏幕上，这一块没别人拿着
+			// The text returned by the printer is freshly allocated: the characters are already written, so nobody else holds this block
 			c.f.Emit(&ir.Call{Fn: "@free_guarded", Args: []ir.Val{txt}, FT: []ir.T{ir.TInt}})
 			continue
 		}
 		routine, k := printRoutine(t)
 		if routine == "" {
-			return fmt.Errorf("无法打印 %s：运行期还没有对应的例程", t)
+			return fmt.Errorf("internal compiler error: no print routine for %s", t)
 		}
 		if t.Kind == check.Str {
-			// 打印一个空文本不拒绝：那个位置给 `null`，与 class、容器同一种形状（空句柄印 null 的既定答复）。
-			// @put_str 读的是块里那两个槽，所以空句柄不能直接交给它——在这儿换成像样的三个字。
+			// An empty text is allowed: it yields `null`, with the same shape as classes and containers (a null handle prints null).
+			// @put_str reads two slots in the block, so a null handle cannot go to it directly; substitute a valid three-character form here.
 			txt := c.f.Temp()
 			isEmpty, done := c.f.Fresh(), c.f.Fresh()
 			c.f.Emit(&ir.Jz{V: v, To: isEmpty})
@@ -3714,7 +3670,7 @@ func (c *fc) print(list []ast.Expr, toErr bool) error {
 		}
 		arg := v
 		if k == "bits" {
-			// 小数量按位型交给例程：槽里躺的就是那 64 位，按整数搬过去，不碰 xmm
+			// Pass small numbers by bit pattern: the slot holds the 64 bits, so move them as an integer without touching xmm
 			tmp := c.f.Temp()
 			c.f.Emit(&ir.Mov{D: tmp, S: v, T: ir.TInt})
 			arg = tmp
@@ -3742,17 +3698,7 @@ func printRoutine(t check.Type) (string, string) {
 	return "", ""
 }
 
-// numToString 落 `number.to_string(value)`：基础类型走那四条把值变成文本的例程，
-// `struct`／`class`／容器／盒子交给打印机（print.go）。
-//
-// 与 console.print 用的是同一批算法（intChars、putFloat，以及同一条 cat 的路），
-// 所以"印出来的"与"转成文本的"是同一串字——小数照样最短往返、照样必带小数点，
-// list与盒子两边印的形状也一模一样。
-//
-// 小数量按位型交出去：槽里存的就是那 64 位，按整数搬过去，不碰 xmm。
-// 文本自己不接（接进来只会白拷一份）。
-//
-// en: numToString lowers `number.to_string(value)`: the basic types take the four
+// numToString lowers `number.to_string(value)`: the basic types take the four
 // value-to-text routines, while struct/class/container/box go to the printer (print.go). It
 // uses the same algorithms as console.print (intChars, putFloat, and the same cat path), so
 // "what gets printed" and "what gets converted to text" are the same characters - a float still
@@ -3786,13 +3732,13 @@ func (c *fc) numToString(x *ast.Call, t check.Type) (ir.Val, check.Type, error) 
 		v = tmp
 		fn = "@float_str"
 	default:
-		// 两种话都归前端管：文本进不来是语言规则（`number.to_string` 不接 string，检查就报），
-		// 剩下的种类上面几支已经收全——走到这里就是前端与后端对不上号
+		// Both cases belong to the front end: text is rejected by the language rule (`number.to_string` does not take string),
+		// and all remaining types are handled above; reaching here means the front end and back end disagree
 		switch vt.Kind {
 		case check.Str:
-			return nil, t, fmt.Errorf("number.to_string 接文本：前端拦下的写法走到了后端")
+			return nil, t, fmt.Errorf("internal compiler error: number.to_string with a string argument was rejected by the front end but reached the back end")
 		default:
-			return nil, t, fmt.Errorf("number.to_string 接 %s：前端没拦的写法走到了后端", vt)
+			return nil, t, fmt.Errorf("internal compiler error: unhandled number.to_string argument type %s", vt)
 		}
 	}
 	d := c.f.Temp()
@@ -3800,12 +3746,7 @@ func (c *fc) numToString(x *ast.Call, t check.Type) (ir.Val, check.Type, error) 
 	return d, t, nil
 }
 
-// printable 说这一类值要交给打印机（print.go 那个用中间码写的 nef.print）：
-// 它们得在运行期看形状——list里有什么、盒子里装的是哪个类型，编译期都不知道。
-// `struct` 虽然全是静态字段，也一并走打印机：这样"印到屏幕上的"与"转成文本的"、
-// 容器里的与外面套着的，全都出自同一支代码，不会两处各长一个样。
-//
-// en: printable says this class of value goes to the printer (nef.print, written in
+// printable says this class of value goes to the printer (nef.print, written in
 // intermediate code in print.go): it needs its shape at runtime - what a list holds and which
 // type a box carries are both unknown at compile time. A `struct`, though entirely static
 // fields, also goes to the printer, so that "printed to screen" and "converted to text", and
@@ -3819,11 +3760,7 @@ func printable(t check.Type) bool {
 	return false
 }
 
-// printVal 返回那一个值打印成的一段文本（新造的一份，动不了原来那块）。
-//
-// 小数量先取位型：槽里躺的就是那 64 位，按整数搬过去，打印机里那一支 @float_str 自己搬回去。
-//
-// en: printVal returns the text a value prints to (a freshly made copy; the original block is
+// printVal returns the text a value prints to (a freshly made copy; the original block is
 // untouched). A float's bits are taken first: those 64 bits are what lie in the slot, moved as
 // an integer, and the printer's own @float_str moves them back.
 func (c *fc) printVal(v ir.Val, t check.Type) (ir.Val, error) {
@@ -3841,16 +3778,7 @@ func (c *fc) printVal(v ir.Val, t check.Type) (ir.Val, error) {
 	return out, nil
 }
 
-// mathAction 落数学组那七条：absolute_value、floor、ceiling、round、minimum、maximum、power。
-//
-// 小数这一支一律先取位型再交给运行期（那条 movq 与别的调用同一搬法），要拿回一个小数量
-// 再搬回去——运行期那几条不碰 `ucomisd`（这台机器一执行就当非法指令），minimum／maximum 的
-// 方向问的是 @f_order 那个整数位型掩码。
-//
-// `math.random` 也在这一张表里（种子取系统里的高精度计数器，不另开"设种子"那个开关；
-// 空范围报数值组的默认错误码 10020 号），两个入参都是整数，所以走 call2 这一步。
-//
-// en: mathAction lowers the seven math members: absolute_value, floor, ceiling, round, minimum,
+// mathAction lowers the seven math members: absolute_value, floor, ceiling, round, minimum,
 // maximum, power. The float side always takes the bit pattern before handing to the runtime
 // (that movq moves like any other call) and takes a float back afterwards - the runtime
 // routines never touch `ucomisd` (this machine faults it as an illegal instruction), and
@@ -3859,7 +3787,7 @@ func (c *fc) printVal(v ir.Val, t check.Type) (ir.Val, error) {
 // separate "set seed" switch; an empty range reports the numeric group's fallback code 10020);
 // both parameters are integers, so it goes through call2.
 func (c *fc) mathAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
-	// bits 把一个小数量返回它的 64 位；back 是反方向。
+	// bits returns the 64-bit pattern of a float; back converts in the opposite direction.
 	bits := func(v ir.Val) ir.Val {
 		d := c.f.Temp()
 		c.f.Emit(&ir.Mov{D: d, S: v, T: ir.TInt})
@@ -3881,7 +3809,7 @@ func (c *fc) mathAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 			FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
 		return d
 	}
-	// 那两条不收参数的（π 与小数随机）要在动实参之前答：x.Args[0] 在这种落点上没有东西。
+	// The two zero-argument forms (pi and random float) must be answered before touching arguments: x.Args[0] has no value here.
 	switch ref.Std {
 	case "math.pi", "math.random_float":
 		fn := "@f_pi"
@@ -3951,13 +3879,13 @@ func (c *fc) mathAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 	case "math.exponential":
 		return back(call1("@f_exponential", bits(v0))), t, nil
 	case "math.sign":
-		// 三档答复只有整数那一个形状，所以小数这一侧返回的也是整数
+		// The three-way answer is integer-shaped, so the float path also returns an integer
 		if t0.Kind == check.Float {
 			return call1("@f_sign", bits(v0)), t, nil
 		}
 		return call1("@i_sign", v0), t, nil
 	case "math.set_seed":
-		// 只改运行期那个位置状态，不返回东西
+		// Only the run-time position state changes; no value is returned
 		c.f.Emit(&ir.Call{Fn: "@set_seed", Args: []ir.Val{v0}, FT: []ir.T{ir.TInt}})
 		return nil, t, nil
 	case "math.random":
@@ -3967,19 +3895,10 @@ func (c *fc) mathAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		}
 		return call2("@i_random", v0, v1), t, nil
 	}
-	return nil, t, fmt.Errorf("标准库的 %s 还没接到后端", ref.Std)
+	return nil, t, fmt.Errorf("unsupported standard library call %s in backend", ref.Std)
 }
 
-// osAction 落 path 组、environment 组、file 组往外写与目录那几条、time.sleep 与 regular_expression 那一组。
-//
-// 它们全是**点名式**：参数都在实参表里，点号左边的 `path`／`environment`／`file`／`regular_expression` 是组名不是值
-// （与 math 那几条同一个道理，所以也必须在动实参之前先从名字表里认出来）。
-// 入参一律是文本，取用之前先查一次 10092 号——`environment.get(null)` 与 `null.length()`
-// 是同一种错，不该到系统调用或匹配机里头去撞。
-// `environment.set`／`file.write`／`file.append`／`file.remove` 没有返回值，那几条不发目的格。
-// `file.exists` 问的就是"在不在"，与 `path.exists` 同一个答复，所以发的是同一条 @path_exists。
-//
-// en: osAction lowers path, environment, the write-and-directory members of
+// osAction lowers path, environment, the write-and-directory members of
 // file, time.sleep and the regular_expression group. They are all NAMED-FUNCTION
 // style: every parameter is in the argument list and the
 // `path`/`environment`/`file`/`regular_expression` left of the dot is a group name, not a value
@@ -4032,11 +3951,11 @@ func (c *fc) osAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 		"regular_expression.split":      "@regex_split",
 	}[ref.Std]
 	if fn == "" {
-		return nil, t, fmt.Errorf("标准库的 %s 还没接到后端", ref.Std)
+		return nil, t, fmt.Errorf("unsupported standard library call %s in backend", ref.Std)
 	}
-	// 目录那两条是同一条例程的两个答复：要名字还是要全路径，靠尾巴上那一个标志格分。
-	// 从前字节读那一条也靠尾巴上一个位置——造 `list<byte>` 要的类型字只有降级这一侧排得出号；
-	// 换成 `bytes` 之后形状只有一种，那个位置不必再递。
+	// The two directory calls share one routine: the trailing flag selects names versus full paths.
+	// Reading bytes from an offset also uses a trailing argument: only lowering can assign the type tag for `list<byte>`;
+	// with `bytes` there is a single shape, so that argument is no longer needed.
 	var mark ir.Val
 	switch ref.Std {
 	case "file.list_names":
@@ -4051,9 +3970,9 @@ func (c *fc) osAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 			return nil, t, err
 		}
 		if v == nil {
-			return nil, t, fmt.Errorf("这里需要一个值，但 %s 不返回任何东西", describe(e))
+			return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(e))
 		}
-		// 挡空只挡引用位置上的值：`file.read_bytes_from(p, 0, 4096)` 里那个 0 是位置不是空句柄。
+		// Null checks apply only to reference arguments: the 0 in `file.read_bytes_from(p, 0, 4096)` is an offset, not a null handle.
 		if et, ok := c.l.f.Types[e]; ok && !et.ByValue() {
 			c.guardNotNull(v)
 		}
@@ -4075,14 +3994,7 @@ func (c *fc) osAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 	return d, t, nil
 }
 
-// netAction 落挂在组名上的那三条返回句柄的：`net.connect(地址, 端口, 超时毫秒)`、
-// `net.listen(端口)` 与 `process.start(那一串命令行)`。
-// 三条返回的都是操作系统给的那一类句柄，不是堆上的一块，所以登记持有者那一步走的是
-// `claim`（`closer` 那个位置），到作用域尽头发的是它自己那一条收尾。
-//
-// 实参一律按只读借用算：地址那一段文本与那一串命令行都由运行期翻成宽字符读一次。
-//
-// en: netAction lowers the three group functions that return a handle: `net.connect(address,
+// netAction lowers the three group functions that return a handle: `net.connect(address,
 // port, timeout_ms)`, `net.listen(port)` and `process.start(command line)`.
 // All three return an operating-system handle rather than a heap block, so holder registration
 // goes through `claim` (the closer field) and at the end of scope each emits its own teardown.
@@ -4103,15 +4015,15 @@ func (c *fc) netAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 			return nil, t, err
 		}
 		if v == nil {
-			return nil, t, fmt.Errorf("这里需要一个值，但 %s 不返回任何东西", describe(e))
+			return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(e))
 		}
 		if !vt.ByValue() {
 			c.guardNotNull(v)
 		}
 		args = append(args, v)
 	}
-	// net.listen 的地址可省：省掉时补一个 0，运行期把它读成 0.0.0.0。
-	// 与 httpAction 的“省掉交 0”同一做法——默认值不在这里求，调用点只给个哨兵。
+	// The address argument of net.listen is optional: omitting it passes 0, which the runtime reads as 0.0.0.0.
+	// This follows the same omit-passes-zero rule as httpAction; defaults are not evaluated here, only a sentinel is passed.
 	if fn == "@net_listen" && len(args) == 1 {
 		args = append(args, ir.K(0))
 	}
@@ -4124,21 +4036,7 @@ func (c *fc) netAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	return d, t, nil
 }
 
-// threadAction 落 `thread.start(被起的函数, 那一个实参)`。
-//
-// 与 netAction 那三条的分别是两处：
-//
-//	第一个位置要的是那一个函数的入口地址。写出来的函数名由检查那一侧记进 FuncRefs，
-//	`c.expr` 因此给出的是 `ir.Fn(规范名)`，发码时是一条 `lea`；`fn` 名字给出的就是它自己那一个
-//	位置里存的地址。两种都是 64 位的一个数，运行期不区分。
-//	第二个位置是**交出去**的，不是只读借用：交进去之后原来那个名字当场作废（检查那一侧
-//	已经把这一笔记进 Moved），所以这一段要把中间那几步产生的值从"这一句尽头归还"那本账里
-//	挑出去——不挑出去就有两个持有者：这一句的清理代码拆一次，那条线程结束时又拆一次。
-//
-// 句柄本身按 `claim` 登记，收尾例程是 `@thread_join`（见 closerOf）：名字走到作用域尽头时
-// 自动等一次，并归还那条线程的运行期状态块。
-//
-// en: threadAction lowers thread.start(function, argument). It differs from the three above in two
+// threadAction lowers thread.start(function, argument). It differs from the three above in two
 // places. The first position wants the entry address of that function: the checker records a
 // written function name in FuncRefs, so c.expr yields ir.Fn(canonical name), which the emit step
 // turns into one lea, while an fn name yields the address sitting in its own slot - either way a
@@ -4147,12 +4045,8 @@ func (c *fc) netAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 // this stretch lifts the values produced along the way out of the "returned at the end of this
 // sentence" ledger - otherwise there would be two holders, one dismantling at the sentence's end
 // and another when that thread finishes. The handle itself is registered through claim, with
-// timeFormatUtc 把字面量模式串在编译期展开成一串现成的运行期调用：先用 @time_parts
-// 把秒数拆进一块内建 Calendar，再按记号读字段、@int_str 成文本、@str_pad 补前导 0，
-// 逐段 @str_cat 接起来。普通字节按原文合成一段文本接进去。模式串不是字面量时报错——
-// 检查阶段已经拦住，这里是后端这一侧的默认处理。
 //
-// en: timeFormatUtc expands a literal pattern at compile time into existing runtime calls:
+// timeFormatUtc expands a literal pattern at compile time into existing runtime calls:
 // @time_parts splits the seconds into a built-in Calendar block, each token reads a field,
 // @int_str plus @str_pad pads it, and the pieces are joined with @str_cat. Literal bytes are
 // joined in as one text. A non-literal pattern is refused here as a backstop - the checker
@@ -4164,15 +4058,15 @@ func (c *fc) timeFormatUtc(x *ast.Call, t check.Type) (ir.Val, check.Type, error
 	}
 	lit, ok := x.Args[1].(*ast.Lit)
 	if !ok || lit.Kind != "string" {
-		return nil, t, fmt.Errorf("time.format_utc 的模式串要写死的一段文本")
+		return nil, t, fmt.Errorf("time.format_utc requires a string literal format")
 	}
 	pattern := lit.Text
 
-	// 造一块内建 Calendar：尺寸与类型字从 c.l.f 里那张内建表来，与 time.calendar 同路。
+	// Build the built-in Calendar: size and type tag come from the built-in table in c.l.f, as for time.calendar.
 	calType := check.Type{Kind: check.Struct, Name: "Calendar"}
 	tag, ok := c.l.tagOf(calType)
 	if !ok {
-		return nil, t, fmt.Errorf("Calendar 的类型字没排上")
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for Calendar")
 	}
 	block := c.f.Temp()
 	c.f.Emit(&ir.Call{D: block, HasD: true, Fn: "@alloc",
@@ -4180,7 +4074,7 @@ func (c *fc) timeFormatUtc(x *ast.Call, t check.Type) (ir.Val, check.Type, error
 		FT:   []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
 	c.f.Emit(&ir.Call{Fn: "@time_parts", Args: []ir.Val{sec, block}, FT: []ir.T{ir.TInt, ir.TInt}})
 
-	// 结果从空文本起头。静态空串用文本池里的一段。
+	// Start with an empty text, using a static empty string from the text pool.
 	result := c.f.Temp()
 	c.f.Emit(&ir.Mov{D: result, S: c.l.msg(""), T: ir.TInt})
 
@@ -4191,7 +4085,7 @@ func (c *fc) timeFormatUtc(x *ast.Call, t check.Type) (ir.Val, check.Type, error
 		result = d
 	}
 
-	// 记号 → (字段偏移, 宽度)。yyyy 四位年，其余两位。
+	// Token to (field offset, width): yyyy is four digits; all other fields are two.
 	tokens := []struct {
 		text  string
 		off   int32
@@ -4214,9 +4108,9 @@ func (c *fc) timeFormatUtc(x *ast.Call, t check.Type) (ir.Val, check.Type, error
 		n := c.f.Temp()
 		c.f.Emit(&ir.Call{D: n, HasD: true, Fn: "@int_str", Args: []ir.Val{v},
 			FT: []ir.T{ir.TInt}, RT: ir.TInt})
-		// 负数年份照实写：-1 补成 00-1 就不是 -1 了，文档承诺的是照实写。
-		// 两支都往同一个预先占好的位置里写结果，出了分支再拼一次：
-		// 不能在分支里各拼一次，那会让汇合处的 result 指向只在其中一支定义过的临时号。
+		// Negative years are printed literally: padding -1 as 00-1 would change it, and the documented behavior is literal output.
+		// Both branches write into one preallocated temporary and concatenate after the branch:
+		// concatenating inside a branch would leave result pointing to a temporary defined on only one path at the join.
 		if off == 0 {
 			neg, doneYear := c.f.Fresh(), c.f.Fresh()
 			piece := c.f.Temp()
@@ -4233,7 +4127,7 @@ func (c *fc) timeFormatUtc(x *ast.Call, t check.Type) (ir.Val, check.Type, error
 			cat(piece)
 			return
 		}
-		// @str_pad(文本, 宽度, 填充, 模式=0 补在头)
+		// @str_pad(text, width, fill, mode=0 pads on the left)
 		padded := c.f.Temp()
 		c.f.Emit(&ir.Call{D: padded, HasD: true, Fn: "@str_pad",
 			Args: []ir.Val{n, ir.K(width), c.l.msg("0"), ir.K(0)},
@@ -4263,10 +4157,7 @@ func (c *fc) timeFormatUtc(x *ast.Call, t check.Type) (ir.Val, check.Type, error
 	return result, t, nil
 }
 
-// threadAction 落 `thread.start(被起的函数, 那一个实参)`：句柄是那张线程表的表项，
-// 第二个入参是交出去的（不是只读借用），见上文与 thread's runtime state block 那段说明。
-//
-// en: threadAction lowers `thread.start(function, argument)`: the handle is an entry in the
+// threadAction lowers `thread.start(function, argument)`: the handle is an entry in the
 // thread table, and the second argument is given away rather than borrowed read-only.
 func (c *fc) threadAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
 	target, vt, err := c.expr(x.Args[0])
@@ -4274,10 +4165,10 @@ func (c *fc) threadAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		return nil, t, err
 	}
 	if target == nil {
-		return nil, t, fmt.Errorf("这里需要一个值，但 %s 不返回任何东西", describe(x.Args[0]))
+		return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(x.Args[0]))
 	}
 	if vt.Kind != check.FuncVal && vt.Kind != check.FuncT {
-		return nil, t, fmt.Errorf("thread.start 的第一个位置要的是函数，给的是 %s", vt)
+		return nil, t, fmt.Errorf("thread.start requires a function as the first argument, got %s", vt)
 	}
 	back := c.noBorrow()
 	arg, at, err := c.expr(x.Args[1])
@@ -4287,34 +4178,19 @@ func (c *fc) threadAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 	}
 	back()
 	if arg == nil {
-		return nil, t, fmt.Errorf("这里需要一个值，但 %s 不返回任何东西", describe(x.Args[1]))
+		return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(x.Args[1]))
 	}
 	if !at.ByValue() {
 		c.guardNotNull(arg)
 	}
 	d := c.f.Temp()
-	c.shareText(arg, x.Args[1], at) // 那一条线程拿的是调用方手里同一块：标成共用，两边都不归还
+	c.shareText(arg, x.Args[1], at) // The thread uses the caller block; mark it shared so neither side frees it
 	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@thread_start", Args: []ir.Val{target, arg},
 		FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
 	return d, t, nil
 }
 
-// httpAction 落那三条：底层 `http.request(方法, 网址, 头, 字节块, 超时毫秒, 忽略证书错误, 应答上限)`
-// 与它的两个封装 `http.get(网址, 超时毫秒)`、`http.post(网址, 字节块, 超时毫秒)`。
-//
-// 一次请求由运行期那五条排成一条直路（那张表写在 `internal/runtime/http.go` 头上）。顺序是有
-// 讲究的：`@http_begin` 排第一，问系统那七步全在这一条里——它不成的话那块 `Response` 还没造，
-// 抛出去时手上没有登记着的块。成了才 `@alloc` 那一块（尺寸与类型字只降级这头知道，同
-// `time.calendar` 那一手），后面三条各自把问到的那个位置写进它：列表与字节块都在运行期那一条里
-// 另起一块、直接落进字段，这一侧因此没有中间值要登记，到句尽头该拆的是那一块，按
-// 形状表递归（`headers` 与 `body` 两格归它）。
-//
-// 封装那两条把方法、头与两个开关四格都交 0：运行期见到方法那个位置是 0，就按"有没有正文"
-// 选 GET 或 POST，头那个位置是 0 就不追加任何头。末两个位置省掉时这一侧补 0（检查器只许省
-// 带默认值的那几个，见 `internal/check/expr.go` 的 `omitsOnlyDefaults`）。
-// 实参一律按只读借用算：网址、头与正文系统都只读一次。
-//
-// en: httpAction lowers the three members: the primitive `http.request(method, url, headers,
+// httpAction lowers the three members: the primitive `http.request(method, url, headers,
 // bytes, timeout_ms, ignore_cert_error, max_body_bytes)` and its two wrappers `http.get(url,
 // timeout_ms)` and `http.post(url, bytes, timeout_ms)`. One request is laid out as a straight line by five runtime routines
 // (that table is at the top of internal/runtime/http.go) and the order is deliberate:
@@ -4325,14 +4201,14 @@ func (c *fc) threadAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 // into their own field. The header list and the body are allocated inside those runtime
 // routines and land directly in the fields, so this side has no intermediate value to register;
 // at the end of the sentence the block itself is what gets dismantled, by recursion over
-// the shape table (the headers and body two slots belong to it). The two wrappers pass 0 in the
+// the runtime type descriptor table (the headers and body two slots belong to it). The two wrappers pass 0 in the
 // method, headers and two switch positions: seeing 0 for the method, the runtime picks GET or
 // POST by "is there a body", and 0 for the headers adds none. Omitted trailing arguments are
 // filled with 0 on this side (the checker only lets a caller omit positions that carry a default,
 // see omitsOnlyDefaults in internal/check/expr.go). Arguments are all read-only borrows: the URL,
 // the headers and the body are each read once by the system.
 func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
-	// 实参按写出来的先后逐个降：式子里带调用时，先后就是执行的先后。
+	// Lower arguments in written order: when an expression contains a call, that order is the execution order.
 	vals := make([]ir.Val, len(x.Args))
 	kinds := make([]check.Type, len(x.Args))
 	for i, ax := range x.Args {
@@ -4343,10 +4219,7 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		vals[i], kinds[i] = v, vt
 	}
 
-	// 正文那一个位置写的是一棵树：先把整棵树渲染成一段文本，再把那一段编成字节块。
-	// `@http_begin` 发完就不再拿那一块，所以两块都在这一句里还掉，不交给谁持有。
-	//
-	// en: Writing a tree in the body position: the whole tree renders to one text first, and that
+	// Writing a tree in the body position: the whole tree renders to one text first, and that
 	// text becomes a byte block. @http_begin stops using the block once it has been sent, so both
 	// blocks are returned in this sentence and nobody is made their holder.
 	bodySlot := -1
@@ -4368,26 +4241,22 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		c.f.Emit(&ir.Call{Fn: "@free_guarded", Args: []ir.Val{txt}, FT: []ir.T{ir.TInt}})
 		vals[bodySlot] = block
 		sentBody = block
-		// @http_begin 会在坏网址、超时等路上抛出；抛出时这一句到不了下面那一条 @free_guarded。
-		// 把这一块登记进当前帧的临时账：帧尾与抛出的清理都会归还它。成功路径归还后把这个
-		// 位置抹成 0，帧清理再来一次看到空句柄就是空操作，不会双重释放。
+		// @http_begin can throw on a bad URL, timeout, and so on; on that path this statement never reaches @free_guarded.
+		// Register the block in the current frame temporary account: frame exit and exception cleanup both release it.
+		// On success, free it and set the slot to null so frame cleanup sees a null handle and will not double-free.
 		if d, err := c.l.descOf(check.Type{Kind: check.Bytes, Name: "bytes"}); err == nil {
 			c.temps = append(c.temps, own{slot: block, desc: d})
 		}
 	}
 
-	// 三个成员落到同一段码。封装那两条把方法与两个开关都交 0：运行期见到方法那个位置是 0
-	// 就按"有没有正文"选 GET 或 POST，与加这一条之前走的是同一条路。头那一个位置默认也是 0
-	// （"不追加任何头"），写了第三个（get）或第四个（post）实参才把用户那一条 `list<string>` 交下去。
-	//
-	// en: All three members land in the same stretch of code. The two wrappers pass 0 for the
+	// All three members land in the same stretch of code. The two wrappers pass 0 for the
 	// method and both switches: seeing 0 in the method position, the runtime picks GET or POST by
 	// whether there is a body - the same route as before this member was added. The header slot
 	// also defaults to 0 ("append no headers"); only when the third (get) or fourth (post)
 	// argument is given is the caller's `list<string>` handed down.
 	var url, send, ms, method, headers, ignoreV, maxV ir.Val = ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0)
 	switch ref.Std {
-	case "http.get": // (网址, 头, 超时毫秒)
+	case "http.get": // (url, headers, timeout_ms)
 		url = vals[0]
 		if len(vals) > 1 {
 			headers = vals[1]
@@ -4398,7 +4267,7 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		if !kinds[0].ByValue() {
 			c.guardNotNull(url)
 		}
-	case "http.post": // (网址, 正文, 头, 超时毫秒)
+	case "http.post": // (url, body, headers, timeout_ms)
 		url, send = vals[0], vals[1]
 		if len(vals) > 2 {
 			headers = vals[2]
@@ -4412,7 +4281,7 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		if !kinds[1].ByValue() {
 			c.guardNotNull(send)
 		}
-	default: // http.request：(方法, 网址, 正文, 头, 超时毫秒, 忽略证书错误, 应答上限)
+	default: // http.request: (method, url, body, headers, timeout_ms, ignore_cert, response_limit)
 		method, url, send, headers, ms = vals[0], vals[1], vals[2], vals[3], vals[4]
 		if !kinds[0].ByValue() {
 			c.guardNotNull(method)
@@ -4430,19 +4299,15 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 
 	tag, ok := c.l.tagOf(t)
 	if !ok {
-		return nil, t, fmt.Errorf("%s 的类型字没排上", t)
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
 	}
 	c.f.Emit(&ir.Call{Fn: "@http_begin", Args: []ir.Val{url, send, ms, method, headers, ignoreV, maxV},
 		FT: []ir.T{ir.TInt, ir.TInt, ir.TInt, ir.TInt, ir.TInt, ir.TInt, ir.TInt}})
 	if sentBody != nil {
 		c.f.Emit(&ir.Call{Fn: "@free_guarded", Args: []ir.Val{sentBody}, FT: []ir.T{ir.TInt}})
-		c.f.Emit(&ir.Mov{D: sentBody, S: ir.K(0), T: ir.TInt}) // 帧清理那一次看到空句柄
+		c.f.Emit(&ir.Mov{D: sentBody, S: ir.K(0), T: ir.TInt}) // Leave a null handle for frame cleanup
 	}
-	// 四个位置都只被读一次（网址拆完就写进状态格、正文发出去就没人再拿、头逐条追加完、
-	// 方法比完就交给系统），所以当场造出来的那几块由 `call` 开头那一层只读借用的窗口归还，
-	// 与其他每一组标准库动作同一条路（`noteFreshValue`）。
-	//
-	// en: All four positions are read once - the URL is cracked into state cells, the body goes out
+	// All four positions are read once - the URL is cracked into state cells, the body goes out
 	// with the send, the headers are appended line by line, the method is compared and handed to the
 	// system - so a block created on the spot in one of them is returned by the read-only-borrow
 	// window opened at the top of call, the same route every other standard-library group takes
@@ -4458,14 +4323,7 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 	return d, t, nil
 }
 
-// textFunc 落挂在组名上的那七条转换：带进制的读与写、字节表那一双、base64 那一双、
-// JSON 转义那一条，与把 base64 读成 `bytes` 的那一条。
-//
-// 参数一律按只读借用算（标准库不收留值），返回来的那一份是新造的——
-// 读的那几条从传进去的文本或字节表里各造一个新对象，写的那几条造一段新文本，
-// 传进来的那一个句柄一个位置都不动。
-//
-// en: textFunc lowers the seven conversions hanging on the group name: reading and writing with
+// textFunc lowers the seven conversions hanging on the group name: reading and writing with
 // a radix, the byte-table pair, the base64 pair, the JSON escaping one, and the one that reads
 // base64 into `bytes`. Parameters are all read-only borrows (the standard library keeps
 // no value) and what comes back is freshly made - the reading members create a new object from
@@ -4482,7 +4340,7 @@ func (c *fc) textFunc(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 		"bytes.from_base64":        "@bytes_b64_decode",
 	}[ref.Std]
 	if fn == "" {
-		return nil, t, fmt.Errorf("标准库的 %s 还没接到后端", ref.Std)
+		return nil, t, fmt.Errorf("unsupported standard library call %s in backend", ref.Std)
 	}
 	var args []ir.Val
 	for _, e := range x.Args {
@@ -4491,7 +4349,7 @@ func (c *fc) textFunc(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 			return nil, t, err
 		}
 		if v == nil {
-			return nil, t, fmt.Errorf("这里需要一个值，但 %s 不返回任何东西", describe(e))
+			return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(e))
 		}
 		if !vt.ByValue() {
 			c.guardNotNull(v)
@@ -4507,18 +4365,7 @@ func (c *fc) textFunc(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 	return d, t, nil
 }
 
-// stdAction 降挂在文本与list上的那批动作：大小写、去两头、找、换掉、按码点切一段、
-// 拆成码点list、把list跨成串。无法识别的组名（`math.*`、`path.*`、`file` 的写、`regular_expression.*`）
-// 在入口处按名拒绝并报"这一版还没做到它"，不发半截产物——先看表再动实参，是因为
-// `math.absolute_value(-7)` 那一种点号左边是组名不是值，拿它当接收者降一次，报错就缺了主语。
-//
-// 成员式（`s.trim()`）的接收者在点号左边，实参表里不含它；点名式（`text.join(list, 分隔)`）
-// 两个都在实参表里。两边都是**只读借用**，所以这里不 copyVal：返回的是新造的一块，
-// 原来那一块动不了，也不需要为了"怕被改"而先拷一份。
-// 借来的文本可能是空的，取用之前一律先做一次 10092 号空句柄检查；`s.slice(1, 3)` 那两个下标是整数，
-// 不在这条规则内，所以哪些位置是文本按位置记一张表，而不是在循环里推测类型。
-//
-// en: stdAction lowers the actions hanging on text and list: case, trimming, searching,
+// stdAction lowers the actions hanging on text and list: case, trimming, searching,
 // replacing, slicing by code point, splitting into a code point list, joining a list into text.
 // An unrecognised group name (`math.*`, `path.*`, file's writes, `regular_expression.*`) is
 // rejected by name at the entry with "this version cannot do it yet" and no half-finished
@@ -4541,7 +4388,7 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	case "text.to_int_in_base", "number.to_string_in_base", "text.from_bytes", "text.to_base64", "text.from_base64", "text.escape_json", "bytes.from_base64":
 		return c.textFunc(x, ref, t)
 	case "time.now", "time.elapsed":
-		// 这两条不收参数，返回的一个位置整数、一个位置小数（小数量返回 xmm0，发射器按 RT 识别）
+		// These two take no arguments and return an integer and a float respectively (floats return in xmm0; the emitter recognizes RT).
 		d := c.f.Temp()
 		rt := ir.TInt
 		fn := "@time_now"
@@ -4551,16 +4398,16 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: fn, RT: rt})
 		return d, t, nil
 	case "time.calendar":
-		// 块在这儿造（尺寸与类型字都从内建那张字段表来），七个整数由 @time_parts 按
-		// 0、8、…、48 写进去。返回的是新造的一块，所以接住它的名字登记成持有者，
-		// 没人接的（`time.calendar(t);` 单独一句）到句尽头拆掉
+		// The block is built here (size and type tag come from the built-in field table) and @time_parts writes seven integers at
+		// offsets 0, 8, ... 48. The block is fresh, so a receiving name is registered as its owner;
+		// an unclaimed one (`time.calendar(t);` as a statement) is destroyed at the end of the statement
 		sec, _, err := c.expr(x.Args[0])
 		if err != nil {
 			return nil, t, err
 		}
 		tag, ok := c.l.tagOf(t)
 		if !ok {
-			return nil, t, fmt.Errorf("%s 的类型字没排上", t)
+			return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
 		}
 		d := c.f.Temp()
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@alloc",
@@ -4569,27 +4416,27 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 		c.f.Emit(&ir.Call{Fn: "@time_parts", Args: []ir.Val{sec, d}, FT: []ir.T{ir.TInt, ir.TInt}})
 		return d, t, nil
 	case "time.format_utc":
-		// 模式串必须是字面量：在编译期把记号展开成一串 @str_cat，块与补位都用现成的例程，
-		// 不另写一套运行期排版。秒数照 time.calendar 那条路拆进一块内建 Calendar，
-		// 再按字段偏移读出来。非字面量的模式串在检查阶段就被拒（见 check/expr.go）。
+		// The format must be a literal: expand tokens into @str_cat calls at compile time and use existing routines for blocks and padding,
+		// rather than writing a separate run-time formatter. Seconds are split into a built-in Calendar as in time.calendar
+		// and read by field offset. A non-literal format is rejected by the checker (see check/expr.go).
 		return c.timeFormatUtc(x, t)
 	case "thread.start":
-		// `thread.start(被起的函数, 那一个实参)`：返回的是线程句柄，形状与上面那三条同档
-		//（手上那一个数是运行期那张表的表项），但第二个入参是**交出去**的，不是只读借用——
-		// 见 threadAction。
+		// `thread.start(function, argument)`: it returns a thread handle with the same shape as the three calls above
+		// (the value is an index in the run-time table), but the second argument is moved, not read-only borrowed —
+		// see threadAction.
 		return c.threadAction(x, ref, t)
 	case "net.connect", "net.listen", "process.start":
-		// 三条组函数 `net.connect`、`net.listen` 与 `process.start`：入参都是整数与文本，返回的都是操作系统给的那一类句柄。
-		// 端口越界与解析不到都由运行期报（10104／10103），起不成那个程序也是（10111），
-		// 检查这一侧看不到值。
+		// The three group functions net.connect, net.listen, and process.start take integers and text and return OS-owned handles.
+		// Out-of-range ports, failed name resolution, and failed process startup are reported by the runtime (10104/10103/10111);
+		// the checker cannot see the values.
 		return c.netAction(x, ref, t)
 	case "http.get", "http.post", "http.request":
-		// 三条组函数：底层 `http.request` 与它的两个封装。一次请求由运行期那五步排成一条直路，返回的是内建那只 `Response`。
+		// The three group functions: http.request and its two wrappers. One request is a straight-line runtime sequence returning the built-in Response.
 		return c.httpAction(x, ref, t)
 	case "bytes.allocate":
-		// `bytes.allocate(容量)` 那一档：造一块连着摆的字节，长度定下之后不再增减。
-		// 负的字节数由 @bytes_new 当场抛 10030 号（容器那一段的默认错误码检查）——那一个数
-		// 常来自变量与 `file.size`，检查这一侧看不到，无法在编译期拒绝。
+		// The bytes.allocate(capacity) case builds a contiguous byte block whose length is fixed after creation.
+		// A negative size throws code 10030 from @bytes_new (the container default error-code check) because the value
+		// usually comes from a variable or file.size and is invisible to the checker.
 		n, _, err := c.expr(x.Args[0])
 		if err != nil {
 			return nil, t, err
@@ -4634,7 +4481,7 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	case "string.repeat":
 		fn = "@str_repeat"
 	case "string.to_bytes":
-		// 返回的是 `bytes` 那一块，不再需要一个容器的类型字
+		// The result is a bytes block and needs no container type tag
 		fn = "@str_to_bytes"
 	case "string.starts_with":
 		fn, extra = "@str_edges", []ir.Val{ir.K(0)}
@@ -4653,36 +4500,36 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	case "text.join":
 		fn = "@list_join"
 	case "bytes.join":
-		// 清单里那几块连着摆成一块新的。收下的只有清单那一个句柄，
-		// 块里的内容一律抄走不留（与 `text.join` 同一套处理），所以清单与它的内容照旧归清单自己。
+		// The blocks in the list are concatenated into a new block. Only the list handle is consumed;
+		// its contents are copied and not retained (as in text.join), so the list and its contents remain its own responsibility.
 		fn = "@bytes_join"
 	default:
-		return nil, t, fmt.Errorf("标准库的 %s 还没接到后端", ref.Std)
+		return nil, t, fmt.Errorf("unsupported standard library call %s in backend", ref.Std)
 	}
 
 	textArgs := map[string][]bool{
 		"string.contains":      {true},
 		"string.index_of":      {true},
 		"string.last_index_of": {true},
-		"string.repeat":        {false}, // 那个位置是次数，不是文本
+		"string.repeat":        {false}, // The argument is a count, not text
 		"string.starts_with":   {true},
 		"string.ends_with":     {true},
-		"string.pad_start":     {false, true}, // 宽度是码点数，填充才是文本
+		"string.pad_start":     {false, true}, // Width is a code-point count; only the fill is text
 		"string.pad_end":       {false, true},
 		"string.replace":       {true, true},
 		"string.slice":         {false, false},
-		"text.join":            {false, true}, // list那个位置另做判断，分隔是文本
-		"bytes.join":           {false},       // 只有清单那一个句柄
+		"text.join":            {false, true}, // The list slot is handled separately; the separator is text
+		"bytes.join":           {false},       // Only the list handle is consumed
 	}[ref.Std]
 
-	// val 降一个实参：文本要先挡空句柄，整数不挡
+	// val lowers one argument: text needs a null check, integers do not
 	val := func(e ast.Expr, isText bool) (ir.Val, error) {
 		v, _, err := c.expr(e)
 		if err != nil {
 			return nil, err
 		}
 		if v == nil {
-			return nil, fmt.Errorf("这里需要一个值，但 %s 不返回任何东西", describe(e))
+			return nil, fmt.Errorf("expected a value, but %s returns void", describe(e))
 		}
 		if isText {
 			c.guardNotNull(v)
@@ -4707,9 +4554,9 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	} else {
 		m, ok := x.Callee.(*ast.Member)
 		if !ok {
-			return nil, t, fmt.Errorf("标准库的 %s 该写成点名式，前端与后端对不上号", ref.Std)
+			return nil, t, fmt.Errorf("internal compiler error: %s requires qualified call syntax; front end and back end disagree", ref.Std)
 		}
-		recv, err := val(m.What, true) // 点号左边那一截一定是文本
+		recv, err := val(m.What, true) // The expression left of the dot must be text
 		if err != nil {
 			return nil, t, err
 		}
@@ -4732,12 +4579,12 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	return d, t, nil
 }
 
-// ---- 语句 ----
+// ---- Statements ----
 
 func (c *fc) stmt(s ast.Stmt) error {
-	// 检查点排在每一条语句的最前面：这一处是全部语句唯一的入口（函数体、顶层、循环体、
-	// 分支、try 的体都从这儿走），所以只这一处插就够了。它不能往后挪一步——
-	// ir.IfOverflow 说的是"上一条 add／sub／imul 翻掉了没有"，中间插一条东西就接错地方。
+	// The overflow check is emitted first in every statement: function bodies, top level, loop bodies,
+	// branches, and try bodies all enter here, so one insertion is enough. It cannot move later —
+	// ir.IfOverflow asks whether the previous add/sub/imul overflowed, and an intervening instruction would break that link.
 	if c.l.debug {
 		at := s.Where()
 		c.l.dbgID++
@@ -4750,12 +4597,12 @@ func (c *fc) stmt(s ast.Stmt) error {
 		if err != nil {
 			return err
 		}
-		// struct 是值类型：`let q:P = p` 之后 p 还能用，所以必须另起一块，不能照抄句柄。
-		// 初值本来就是"这一句才造出来的那一块"（`Row { ... }` 字面量、`time.calendar(...)`
-		// 这类标准库返回的 struct、从容器位置读走时已经拷过一份的那一块）就不用再拷：
-		// 除了这个名字没别人拿着，多拷一份反而把原来那一块丢在堆上（实测每轮留 24 与 64 字节）。
-		// 判据与 claim 那一条同一个，不用 `argOwnedByCaller`——它把"交出去过的名字"也算成最后一份，
-		// 而值类型的名字不管交出过没交出过，读了都还得拷一份。
+		// struct is a value type: after `let q:P = p`, p is still usable, so a new block must be copied rather than aliasing the handle.
+		// An initializer that is already freshly built here (a `Row { ... }` literal, a struct returned by a standard call such as
+		// `time.calendar(...)`, or a value already copied out of a container) needs no second copy:
+		// no one else holds it, and another copy would strand the original block on the heap (measured 24 and 64 bytes leaked per iteration).
+		// The test matches the one used by claim rather than argOwnedByCaller, which treats a moved-from name as the final owner,
+		// while reading a value-type name always requires a fresh copy, moved-from or not.
 		copied := false
 		if vt.Kind == check.Struct {
 			if !c.fresh(x.Value, vt) && !c.takenFromCell(x.Value, vt) {
@@ -4766,13 +4613,13 @@ func (c *fc) stmt(s ast.Stmt) error {
 				}
 			}
 		}
-		// 初值那一句里中间读走的几步在这一趟还掉；最外面那一个（拷过之后的那一个）
-		// 留给这个名字，它是新的持有者。
+		// Intermediate reads in the initializer statement are released in this pass; the outermost value (after the copy)
+		// is left for the name, which becomes its new owner.
 		c.closeWindow(outer, from, v)
-		c.shareText(v, x.Value, vt) // 这个名字与初值那一边共用一块：标上共享，两边都不归还
+		c.shareText(v, x.Value, vt) // The name and initializer share one text block; neither side frees it
 		if g, ok := c.l.glob[x]; ok {
 			c.f.Emit(&ir.Mov{D: g, S: v, T: c.rtOf(x.Typ)})
-			c.takeTop(g, x, vt, copied) // 静态槽那个位置留给程序尽头归还（原因见 takeTop 的说明）
+			c.takeTop(g, x, vt, copied) // The static slot is reserved for program-exit cleanup (see takeTop)
 			if c.l.debug {
 				c.recordGlobal(g, x, vt)
 			}
@@ -4796,14 +4643,14 @@ func (c *fc) stmt(s ast.Stmt) error {
 		if err != nil {
 			return err
 		}
-		// 这一句里中间那几步读走的，落点都没有名字，上面那一趟按读走的反序还掉。
-		// 最外面那一个值要是也从那个位置里读走的，这一趟就顺手把它还了，并且把那个槽抹成 0
-		// ——所以下面那句尽头析构走到时看见的是空句柄，不会拆第二遍。
+		// Intermediate reads in this statement have no names and are released in reverse order above.
+		// If the outermost value was also read out of a slot, release it here and zero that slot
+		// so the end-of-statement destructor below sees a null handle and will not free it again.
 		c.closeWindow(outer, from)
-		// 这一句没人接住那个值，到了句尽头就析构。走得到的只有四种——从容器位置读走的那一份、
-		// 标准库现造的那一份、拼出来的一串、当场新造的一块；判断复用 `argOwnedByCaller`（与容器
-		// `add` 的键、`d.get` 的默认值同一套处理）。光写一个名字的 `s;` 不在内：读名字没有新造出
-		// 持有者，那一个名字的主人早在声明那一处登记过了。
+		// An unclaimed value is destroyed at statement end. Only four cases reach here: a value read from a container,
+		// one freshly built by a standard call, a concatenated text, and a newly allocated block; this reuses argOwnedByCaller
+		// (as for dict `add` keys and `d.get` defaults). A bare name `s;` is excluded: reading a name creates no new
+		// owner, because that name was registered at its declaration.
 		if _, named := x.E.(*ast.Name); !named && c.argOwnedByCaller(x.E, t) {
 			return c.releaseIfAny(v, t)
 		}
@@ -4833,19 +4680,19 @@ func (c *fc) stmt(s ast.Stmt) error {
 		if err != nil {
 			return err
 		}
-		// `return this.s` 交出去的是对象自己那一块，必须拷；`return p` 那一种其实可以直接交出，
-		// 但区分两种情况要全程追踪这个名字的来源，所以先一律拷：多拷不会错，省下来才是要小心出错的地方
+		// `return this.s` hands over the object block itself and must be copied; `return p` could pass the handle directly,
+		// but distinguishing them requires tracking the name origin throughout, so always copy: extra copies are safe, omissions are not
 		v, err = c.copyVal(v, t)
 		if err != nil {
 			return err
 		}
-		// `return xs[0][0]` 的那个 `xs[0]` 是本帧中间读走的一步，出这一帧之前还掉；
-		// 返回的那一个位置（拷过之后的那一个）留给调用方。
+		// In `return xs[0][0]`, `xs[0]` is an intermediate read in this frame and is released before leaving;
+		// the outermost value (after the copy) is handed to the caller.
 		c.closeWindow(outer, from, v)
-		// 文本要在出这一帧之前标上共享：源那一个名字也是本帧登记的持有者，
-		// 下面那一条出帧的路会把它归还掉，而调用方手里就是同一块。
+		// Text must be marked shared before leaving the frame: the source name is also registered as an owner in this frame,
+		// and the exit path below will free it while the caller holds the same block.
 		c.shareText(v, x.Val, t)
-		// 退出清理代码：这一帧到此为止，登记过的都还掉——**除了那一个可能正是交出去的值自己的位置**
+		// Exit cleanup releases everything registered in this frame — except the slot that may itself be the returned value
 		if err := c.runFinaleTo(0); err != nil {
 			return err
 		}
@@ -4856,10 +4703,10 @@ func (c *fc) stmt(s ast.Stmt) error {
 
 	case *ast.Break:
 		if len(c.brk) == 0 {
-			return fmt.Errorf("break 不在循环里，检查器本该拦住")
+			return fmt.Errorf("internal compiler error: break outside a loop")
 		}
-		// 跳出循环要把这一圈块里登记过的还掉：`end` 标签在块尾析构之外，不垫就等于每轮漏一块。
-		// 记录本身不动（正常走完那一路的 close() 还要自己发一遍），两条路各走一次不会重还。
+		// A loop exit releases everything registered in this iteration: the `end` label lies after block destruction, so a stub is required.
+		// The record itself is unchanged (the normal path close() also emits it); the two paths each release once.
 		site := c.brk[len(c.brk)-1]
 		if err := c.runFinaleTo(site.mark); err != nil {
 			return err
@@ -4871,9 +4718,9 @@ func (c *fc) stmt(s ast.Stmt) error {
 
 	case *ast.Continue:
 		if len(c.cont) == 0 {
-			return fmt.Errorf("continue 不在循环里，检查器本该拦住")
+			return fmt.Errorf("internal compiler error: continue outside a loop")
 		}
-		// continue 的落点就在本圈圈尾之前，那一圈的析构照样走完——只欠 try 体那几颗处理器记录。
+		// continue jumps just before the iteration block tail, so that iteration destruction still runs — only try-handler records remain.
 		if err := c.runFinaleTo(c.cont[len(c.cont)-1].mark); err != nil {
 			return err
 		}
@@ -4887,19 +4734,10 @@ func (c *fc) stmt(s ast.Stmt) error {
 	case *ast.Switch:
 		return c.switchStmt(x)
 	}
-	return c.atError(s.Where(), "还不支持这条语句 %T", s)
+	return c.atError(s.Where(), "unsupported statement %T", s)
 }
 
-// tryStmt 降 `try { 体 } catch (code, msg, at, trace) { 接住块 }`。
-//
-// 进来先挂一层处理器，接住块的开头当参数交给运行期；体正常走完就把这一层摘掉，
-// 中间任何一处抛（手写的 throw，或 31／32／33／92／11／21／22／91 那些内建错）
-// 都由运行期把栈摆回这一层的样子，直接跳进接住块。
-// 码与话躺在 rax／rdx 里，接住块开头那一步把它们落进两个局部量的槽。
-// 第四个名字 `trace` 可以省；写了才在接住块开头叫一次 @trace_text，
-// 把抛出那一刻捕获下来的那一串项排成一份文本。
-//
-// en: tryStmt lowers `try { body } catch (code, msg, at, trace) { handler }`. It first
+// tryStmt lowers `try { body } catch (code, msg, at, trace) { handler }`. It first
 // installs one handler layer, giving the runtime the start of the catch block as the parameter;
 // when the body completes normally that layer is removed, and a throw anywhere inside - a
 // hand-written throw or the built-in errors 31/32/33/92/11/21/22/91 - has the runtime rewind
@@ -4912,18 +4750,18 @@ func (c *fc) tryStmt(x *ast.Try) error {
 	after := c.f.Fresh()
 	rethrow := c.f.Fresh()
 
-	// 这一层 try 记在 c.tryRegs 上：`finally` 那一段要等四条出口各自发一遍，早退那三条路
-	// 靠这张表找到该发的那一段。
+	// This try level is recorded in c.tryRegs: the finally body is emitted once per exit path, and the three early exits
+	// use this table to find the right body.
 	region := len(c.tryRegs)
 	c.tryRegs = append(c.tryRegs, tryRegion{stmts: x.Finally, finally: x.HasFinally})
 	defer func() { c.tryRegs = c.tryRegs[:len(c.tryRegs)-1] }()
 
 	c.f.Emit(&ir.PushHandler{Catch: catch})
-	// 本帧在这层 try 体里登记的每一笔都从下标 from 起记在 c.held 上。抛出从被叫的那一帧里
-	// 走出来时没人释放它们——那一趟不经过本帧的任何退出清理代码，接住块直接就开始跑了。
+	// Everything registered in this try body is recorded from index from in c.held. When an exception unwinds
+	// from a callee, nobody frees them — that path skips all exit cleanup here and jumps straight into the catch block.
 	from := len(c.held)
 	c.open()
-	// 记下这一层：抛出去最多还到这里为止——try 体外面的那些名字，接住块接着还要读。
+	// Record this level: unwinding stops at most here — names outside the try body are still read by the catch block.
 	mark := len(c.marks) - 1
 	c.tries = append(c.tries, mark)
 	c.tryRegs[region].mark = mark
@@ -4934,13 +4772,13 @@ func (c *fc) tryStmt(x *ast.Try) error {
 			return err
 		}
 	}
-	// 体里那几处 `return`／`break`／`continue` 各摘过一次，那是它们各自那条路的事；
-	// 走到这儿的是"体正常走完"这一条路，这一层记录还在链上，下面 popHandOf 要照发。
+	// The return/break/continue paths in the body each popped their own handler; those are their own exits.
+	// This path is the normal body completion, where the record is still on the chain and popHandOf must be emitted.
 	c.restoreHands(bodyHands)
 	c.tries = c.tries[:len(c.tries)-1]
 	inBody := c.held[from:]
 	c.close()
-	// 走完这一条：先把这一层的处理器摘掉，再跑收尾——收尾里再抛出去的那一条不该由本层接住。
+	// On normal completion: pop this handler first, then run finally, so a throw from finally is not caught by this level.
 	c.popHandOf(region)
 	if x.HasFinally {
 		if err := c.runFinally(x.Finally); err != nil {
@@ -4950,21 +4788,21 @@ func (c *fc) tryStmt(x *ast.Try) error {
 	c.f.Emit(&ir.Jump{To: after})
 
 	c.f.Emit(&ir.Lbl{At: catch})
-	// 抛出走到这一层时，运行期走路那一步已经把处理器摘了，账跟着对上。
+	// On an exception reaching this level, the runtime unwind step already popped the handler; the account matches that.
 	c.dropHandOf(region)
 	c.open()
 	code := c.f.Temp()
 	msg := c.f.Temp()
 	at := c.f.Temp()
-	// 码、话与位置要先落进三个局部量：下面那段垫子还是要 call 出去的，rax／rdx／r9 里那三个
-	// 一过 call 就没了。
+	// Code, message, and position must first land in three locals: the stub below is a call and rax/rdx/r9
+	// are clobbered by it.
 	c.f.Emit(&ir.Catch{D: code, E: msg, A: at})
-	// 接住块开头补还本帧这一层 try 体里登记的那些。同一帧抛出去那一路已经由
-	// leaveToHandler 还过，抹了零的位置第二次走到就是空操作，所以这一段重复不花钱也不出错。
+	// The catch entry releases this frame registrations from the try body. A same-frame throw path was already released by
+	// leaveToHandler, and zeroed slots make the second release a no-op, so this repetition is free and safe.
 	c.destroyAll(inBody)
-	// 第四个名字写了才排那一份文本：@trace_text 把抛出那一刻捕获下来的那一串项抄成一份文本。
-	// 没写就连这一次 call 都不发——一条反复抛出又接住的循环不写那一个名字就不会一圈要一块。
-	// 写了的那一份是新要到的一块，所以跟着登记一笔：这一段走到尽头、以及从这里再抛出去都还掉。
+	// The trace text is emitted only when the fourth name is present: @trace_text copies the captured frame chain into one text.
+	// Without that name, even this call is skipped, so a throw/catch loop does not allocate a block per iteration.
+	// With it, the text is a fresh block, so register it: it is released at the end of this segment and on a rethrow.
 	var chain ir.Val
 	if x.TraceName != "" {
 		tr := c.f.Temp()
@@ -4985,13 +4823,13 @@ func (c *fc) tryStmt(x *ast.Try) error {
 			top[x.TraceName] = chain
 		}
 		if x.HasFinally {
-			// 接住块里再抛出也要先跑收尾：再挂一层处理器，落点是下面那一段"跑完收尾接着往外传"。
+			// A rethrow from inside the catch block must still run finally: push another handler targeting the stub below that runs finally then propagates.
 			c.pushHand(mark, region, rethrow)
-			// 抛出去落到的仍是本帧这一条：这一帧还要接着跑收尾，所以**不许**释放到外层那一层去。
-			// `finally` 是写在包住这层 try 的那一段里的，那一段里的名字它照样看得见——按外层那一层
-			// 释放的话（原先如此），收尾读到的会是一个被抹成空句柄的位置，`console.print` 当场抛 10092。
-			// 记进 c.tries 之后，leaveToHandler 只还到本层这个位置：try 体里那些（接住块入口已经
-			// 归还过）与接住块自己的局部量，外层的一概不动。
+			// The rethrow still lands on this frame record: this frame must run its finally, so it must not unwind to an outer level.
+			// `finally` is written in the segment enclosing this try and can still read its names. Releasing to the outer level
+			// (as before) would leave finally reading a zeroed null handle, and console.print would throw code 10092.
+			// After recording in c.tries, leaveToHandler releases only to this level: try-body values (already released at catch entry)
+			// and catch-block locals are handled here; outer-level values are untouched.
 			c.tries = append(c.tries, mark)
 		}
 		catchHands := c.saveHands()
@@ -5000,8 +4838,8 @@ func (c *fc) tryStmt(x *ast.Try) error {
 				return err
 			}
 		}
-		// 同体那一段：接住块里的早退路摘的是它们自己那条路，接住块正常走完这一条路上
-		// 这一层记录还在，下面 popHandOf 要照发。
+		// As in the body path, early exits from the catch block popped their own handlers; on normal catch completion
+		// the record is still present and popHandOf must be emitted.
 		c.restoreHands(catchHands)
 		if x.HasFinally {
 			c.tries = c.tries[:len(c.tries)-1]
@@ -5015,8 +4853,8 @@ func (c *fc) tryStmt(x *ast.Try) error {
 		}
 		if x.HasCatch {
 			c.f.Emit(&ir.Jump{To: after})
-			// 接住块里又抛出一条：这一条接管，原来那一条丢掉（第二段裁定），
-			// 但收尾要先跑完——落在这里的就是那一条新的抛出。
+			// A throw from inside the catch block takes over and the original throw is discarded (language rule),
+			// but finally must run first — this is the landing point for the new throw.
 			c.f.Emit(&ir.Lbl{At: rethrow})
 			c.dropHandOf(region)
 			rc := c.f.Temp()
@@ -5028,7 +4866,7 @@ func (c *fc) tryStmt(x *ast.Try) error {
 			}
 			c.f.Emit(&ir.Call{Fn: "@rethrow", Args: []ir.Val{rc, rm, ra}, FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}})
 		} else {
-			// `try / finally` 没有接住块：收尾跑完，原来那一条接着往外走。
+			// A try/finally has no catch block: after finally runs, the original throw continues outward.
 			c.f.Emit(&ir.Call{Fn: "@rethrow", Args: []ir.Val{code, msg, at}, FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}})
 		}
 	}
@@ -5036,23 +4874,15 @@ func (c *fc) tryStmt(x *ast.Try) error {
 	return nil
 }
 
-// switchStmt 降 `switch (判定) { 标签 { } default { } }`。
-//
-// 发成一条一条的顺序比较：先把所有分支的标签试一遍，谁匹配就跳去谁的体，
-// 一个都没匹配上就走 default（没写 default 就走尾巴）。判定值只算一次。
-//
-// 文本判定按内容比，别的都比那 64 位。贯穿没有：每个体走完直接跳出，
-// 语言规则在"改了枚举没人提醒"与"提醒"之间选了前者。
-//
-// en: switchStmt lowers `switch (value) { labels { } default { } }`. It emits
+// switchStmt lowers `switch (value) { labels { } default { } }`. It emits
 // sequential comparisons: try every branch's label, jump to the body of whichever matches, and
 // with no match take default (or the tail when no default was written). The scrutinee is
 // computed only once. Text compares by content, everything else by the full 64 bits.
 // There is no fallthrough: every body jumps out when done - the language rule accepts that
 // "adding an enum member will not remind you".
 func (c *fc) switchStmt(x *ast.Switch) error {
-	// 判定与各个标签都是"比完就没人要"的那几块，登记在这一层；等所有分支的体都发完、
-	// 走到收尾那个位置之后一起还——比之前就还会把正在比的这一块拆掉。
+	// The condition and labels are compared and then no longer needed; they are registered at this level and released
+	// together after all branch bodies are emitted and the exit label is reached — releasing earlier would free a value mid-comparison.
 	swOuter, swFrom := c.openWindow()
 	head, ht, err := c.expr(x.Head)
 	if err != nil {
@@ -5061,12 +4891,12 @@ func (c *fc) switchStmt(x *ast.Switch) error {
 	isStr := ht.Kind == check.Str
 	end := c.f.Fresh()
 	def := c.f.Fresh()
-	// 第一遍只发比较：每个分支的落点标号先记下来，第二发体时要拿同一批标号，
-	// 现要会要出新的号，跳过来的那些就成了死号。
+	// The first pass emits only comparisons and records each branch target; the second pass reuses those labels,
+	// because asking for new ones would leave the jumps pointing at dead labels.
 	bodies := make([]ir.Label, len(x.Cases))
 	for i, cs := range x.Cases {
 		if len(cs.Labels) == 0 {
-			continue // default 的体排在下面，这里没有标签要试
+			continue // The default body is emitted below; there is no label to test here
 		}
 		body := c.f.Fresh()
 		bodies[i] = body
@@ -5085,24 +4915,24 @@ func (c *fc) switchStmt(x *ast.Switch) error {
 			c.f.Emit(&ir.Br{Op: "==", A: head, B: lv, To: body, T: c.rt(lt)})
 		}
 	}
-	// 没写 default 的 switch（枚举列全了就不必写）也要有个去处：直接收尾。
-	// 这一步不能省，否则那条 jmp 指向一个没人落过的标号，装配当场就报"标号没有落点"。
+	// A switch without default (allowed when the enum cases are exhaustive) still needs a destination: straight to exit.
+	// This cannot be omitted, or the jump would target an unbound label and the assembler would report a label with no landing point.
 	swPending := len(c.temps)
-	c.borrow = swOuter // 分支的体里各句各开各的窗口，不再挂在这一层
+	c.borrow = swOuter // Each statement in a branch body opens its own window; this level no longer owns them
 	if !x.HasDefault {
 		def = end
 	}
 	c.f.Emit(&ir.Jump{To: def})
 	for i, cs := range x.Cases {
-		// default 的落点必须摆在它自己那段体*之前*：摆到后面去就成了"跳过体直接收尾"
+		// The default target must be placed before its own body; after it would mean skipping the body straight to exit
 		body := def
 		if len(cs.Labels) > 0 {
 			body = bodies[i]
 		}
 		c.f.Emit(&ir.Lbl{At: body})
 		c.open()
-		// 这里不压 brk：break 只属于循环（与检查器同一条语言规则），写在 switch 里
-		// 也是跳出外面那圈，不是跳出 switch。
+		// No brk is pushed here: break belongs to loops by the same language rule as the checker, so inside a switch
+		// it exits the enclosing loop, not the switch.
 		hands := c.saveHands()
 		for _, s := range cs.Body {
 			if err := c.stmt(s); err != nil {
@@ -5114,7 +4944,7 @@ func (c *fc) switchStmt(x *ast.Switch) error {
 		c.f.Emit(&ir.Jump{To: end})
 	}
 	c.f.Emit(&ir.Lbl{At: end})
-	// 走到这里判定与标签那些块都比完了：按比的反序还掉
+	// At this point the condition and labels have all been compared: release them in reverse comparison order
 	c.freeTempsTo(swFrom, swPending)
 	return nil
 }
@@ -5128,9 +4958,9 @@ func (c *fc) rtOf(ty ast.Type) ir.T {
 }
 
 func (c *fc) assign(x *ast.Assign) error {
-	// 往一棵 Json 的一个位置里写：右边那一个值不住进那一个位置，它是"读一次就丢"的来源——
-	// 逐格变成节点之后进树的是那一个新节点。所以这一句自己开一层只读借用的窗口，
-	// 把右边现造的那一块登记上，收尾除了那个节点以外一律归还。
+	// Writing into a Json slot: the right-hand value does not move into the slot; it is a read-once source —
+	// each cell becomes a node and only the new node enters the tree. This statement opens its own read-only window,
+	// registers the freshly built right-hand block, and releases everything except that node at exit.
 	if ix, ok := x.Target.(*ast.Index); ok {
 		if bt, has := c.l.f.Types[ix.What]; has && bt.Kind == check.Json {
 			outer, from := c.openWindow()
@@ -5150,9 +4980,9 @@ func (c *fc) assign(x *ast.Assign) error {
 	if err != nil {
 		return err
 	}
-	// 整份赋值同理：左边那一个名字赋完之后右边还得能用，所以给过去的必须是一块新的。
-	// 右边本来就是这一刻才造出来的那一块（`r = Row { ... }`、`xs = [1, 2]`）就不要再拷一次——
-	// 拷出来的归这个名字，原来那一块从此没人析构。判据与声明那一侧完全相同。
+	// Whole-value assignment works the same way: the left name must remain usable afterwards, so the value handed over must be fresh.
+	// If the right side is already built at this moment (`r = Row { ... }`, `xs = [1, 2]`), there is no second copy —
+	// the copy would belong to the name and the original would never be destroyed. The test is the same as for declarations.
 	if vt.Kind == check.Struct {
 		if !c.fresh(x.Value, vt) && !c.takenFromCell(x.Value, vt) {
 			v, err = c.copyVal(v, vt)
@@ -5166,22 +4996,13 @@ func (c *fc) assign(x *ast.Assign) error {
 			return err
 		}
 	}
-	// 等号右边那一句里中间读走的几步在这一趟还掉，最外面那一个交给左边那个位置。
+	// Intermediate reads in the right-hand statement are released here; the outermost value goes to the left slot.
 	c.closeWindow(outer, from, v)
-	c.shareText(v, x.Value, vt) // 左边那一个位置与右边那一边共用一块：标上共享，两边都不归还
+	c.shareText(v, x.Value, vt) // The left slot and right side share one text block; neither side frees it
 	return c.storeTo(x.Target, v, vt)
 }
 
-// storeTo 把算好的一个值写回某处：局部槽、方法体里直接写的字段名、本文件顶层的名字、
-// 对象的一个字段、容器的一个位置。`i++` 那一条也走这里——它就是读出来、加一、写回去，
-// 两条路共用同一套目标形状，免得其中一条漏了越界或窄字段的处理。
-//
-// 左边那一条路径上读走的那几步也是这一句的中间步骤：写回走完就没人拿着，按反序还掉。
-// 这条语言规则定下之后，走得到的只剩两类——值类型那个位置（`cs[0].n = 1` 的那个 `cs[0]`）与字段
-// （`b.kids[0] = 7` 的那个 `b.kids`），它们读出来是地址与句柄，本来就不另起一块。
-// 路径里真会多出一块的是 `d[键] = 值` 的那一把键：它住进桶里那个位置，持有者是那个位置，从这本账里挑出去。
-//
-// en: storeTo writes a computed value back somewhere: a local slot, a field name written bare
+// storeTo writes a computed value back somewhere: a local slot, a field name written bare
 // in a method body, a name at this file's top level, an object field, a container position.
 // `i++` comes through here too - it is read, add one, write back - and the two paths share one
 // destination shape so that neither forgets the range check or the narrow-field handling. The
@@ -5193,7 +5014,7 @@ func (c *fc) assign(x *ast.Assign) error {
 // `d[key] = value`: it moves into a bucket position whose holder is that position, so it is
 // picked out of this ledger.
 func (c *fc) storeTo(target ast.Expr, v ir.Val, vt check.Type) error {
-	defer c.noBorrow()() // 赋值：名字与位置接过去就是新的持有者，这一头不许当场还
+	defer c.noBorrow()() // On assignment, the name or slot becomes the new owner; this side must not free it now
 	outer, from := c.openWindow()
 	keep, err := c.storeToPath(target, v, vt)
 	c.closeWindow(outer, from, keep...)
@@ -5213,7 +5034,7 @@ func (c *fc) storeToPath(target ast.Expr, v ir.Val, vt check.Type) ([]ir.Val, er
 		if off, ok := c.isField(t.Text); ok {
 			recv, ok := c.find("this")
 			if !ok {
-				return nil, fmt.Errorf("%s 是字段，可这个方法体里没有 this：接收者没落到第 0 槽", t.Text)
+				return nil, fmt.Errorf("internal compiler error: %s is a field, but this method body has no this: the receiver did not land in slot 0", t.Text)
 			}
 			if err := c.freeFieldOld(recv, off, v, vt); err != nil {
 				return nil, err
@@ -5225,7 +5046,7 @@ func (c *fc) storeToPath(target ast.Expr, v ir.Val, vt check.Type) ([]ir.Val, er
 		if err != nil {
 			return nil, err
 		}
-		// 顶层那一个名字与本文件那一层作用域里的名字同一本账：登记在册才拆（freeNameOld 那里说的是什么情形）
+		// A top-level name uses the same account as names in this file scope: destroy only registered ones (see freeNameOld)
 		if err := c.freeNameOld(d, t.Text, v, vt); err != nil {
 			return nil, err
 		}
@@ -5247,7 +5068,7 @@ func (c *fc) storeToPath(target ast.Expr, v ir.Val, vt check.Type) ([]ir.Val, er
 		c.f.Emit(&ir.Store{Base: base, Off: int(off), S: v, T: c.rt(vt), Size: c.l.narrow(vt)})
 		return nil, nil
 	case *ast.Index:
-		// 往容器的一个位置里写：list 的越界由 @list_at 当场抛（10031 号），与读用的是同一条检查
+		// Writing into a container slot: list bounds are checked by @list_at with code 10031, the same check used for reads
 		base, bt, err := c.expr(t.What)
 		if err != nil {
 			return nil, err
@@ -5256,12 +5077,12 @@ func (c *fc) storeToPath(target ast.Expr, v ir.Val, vt check.Type) ([]ir.Val, er
 		if err != nil {
 			return nil, err
 		}
-		c.markPos(t.Where()) // 往一个位置里写：越界、没有这个键、遍历途中改了容器都从这一处报
+		c.markPos(t.Where()) // Writes to a slot report bounds, missing keys, and mutation during iteration from here
 		c.guardNotNull(base)
 		if bt.Kind == check.Json {
-			// 树上写一个位置：方括号里是文本走 `set`，是整数走 `replace_at`，
-			// 两条都在放进去之前把换下来的那棵子树拆掉。那一个节点归树上的位置持有，
-			// 所以从这一句的中转账里挑出去（与字典那一条把键挑出去同一件事）。
+			// Writing into a Json slot: a text index uses set and an integer index uses replace_at;
+			// both destroy the replaced subtree before insertion. The node belongs to the slot in the tree,
+			// so remove it from this statement temporary account (same as removing a dict key).
 			node, err := c.jsonNodeOf(v, vt)
 			if err != nil {
 				return nil, err
@@ -5275,10 +5096,10 @@ func (c *fc) storeToPath(target ast.Expr, v ir.Val, vt check.Type) ([]ir.Val, er
 			return []ir.Val{node}, nil
 		}
 		if bt.Kind == check.Dict {
-			// `d[k] = v` 与 `d.set(k, v)` 是同一条语言规则：没有这个键就是添一条，
-			// 所以这里不能走 @map_at——那一条找不到键要抛 10032 号。
-			// 键的类型不含小数，所以它不必先转位型。
-			c.shareText(at, t.At, bt.Args[0]) // 桶里那一个键的位置与来路那一边共用一块
+			// `d[k] = v` and `d.set(k, v)` follow one language rule: a missing key adds an entry,
+			// so this cannot use @map_at, which throws code 10032 for a missing key.
+			// Dictionary keys cannot be floats, so no bit-pattern conversion is needed.
+			c.shareText(at, t.At, bt.Args[0]) // The key in the bucket shares one text block with its source
 			if err := c.mapStore(base, at, c.bitsOf(v, vt), true, vt, t.At, bt.Args[0]); err != nil {
 				return nil, err
 			}
@@ -5289,9 +5110,9 @@ func (c *fc) storeToPath(target ast.Expr, v ir.Val, vt check.Type) ([]ir.Val, er
 			return nil, err
 		}
 		if reclaimable(vt) {
-			// 覆盖就是换持有者：被换下来的那一块当场析构掉。list的位置读出来是
-			// **读走**（那个位置之后返回空句柄），所以除了这个位置没人拿着它，拆它安全。
-			// 顺带给这个位置记一次"改过次数"：正在遍历这条list的那一圈借的就是旧的那一块。
+			// Overwriting replaces the owner: the displaced block is destroyed immediately. A list slot read returns
+			// a taken value (the slot then holds null), so nobody else can hold the block and destroying it is safe.
+			// Also bump the slot modification count: an active iteration over this list holds the old block.
 			old := c.f.Temp()
 			c.f.Emit(&ir.Load{D: old, Base: cell, Off: 0, T: ir.TInt})
 			if err := c.releaseIfAny(old, vt); err != nil {
@@ -5302,12 +5123,10 @@ func (c *fc) storeToPath(target ast.Expr, v ir.Val, vt check.Type) ([]ir.Val, er
 		c.f.Emit(&ir.Store{Base: cell, Off: 0, S: v, T: c.rt(vt), Size: cellWidth(bt)})
 		return nil, nil
 	}
-	return nil, c.atError(target.Where(), "还不支持往 %s 上赋值", describe(target))
+	return nil, c.atError(target.Where(), "cannot assign to %s", describe(target))
 }
 
-// ownerType 是方法所属那个类的类型；普通函数上是空名字，查字段表自然查不到东西。
-//
-// en: ownerType is the type of the class a method belongs to; an ordinary function has an empty
+// ownerType is the type of the class a method belongs to; an ordinary function has an empty
 // name here, so looking up a field table naturally finds nothing.
 func (c *fc) ownerType() check.Type {
 	return check.Type{Kind: check.Class, Name: c.owner}
@@ -5316,7 +5135,7 @@ func (c *fc) ownerType() check.Type {
 func (c *fc) ifStmt(x *ast.If) error {
 	ends := make([]ir.Label, len(x.Conds))
 	for i, cond := range x.Conds {
-		// 条件那一个布尔值没人接住，中间读走的那几步也算完就当还
+		// The condition boolean has no owner; intermediate reads are also released after evaluation
 		ifOuter, ifFrom := c.openWindow()
 		v, _, err := c.expr(cond)
 		if err != nil {
@@ -5365,11 +5184,11 @@ func (c *fc) while(x *ast.While) error {
 	if err != nil {
 		return err
 	}
-	// 条件这一句没有接住值的人：中间读走的那几步算完就当还，比较本身只看得见最外面那一个
+	// The condition statement has no value owner: intermediate reads are released after evaluation, and comparison sees only the outermost value
 	c.closeWindow(wOuter, wFrom)
 	c.f.Emit(&ir.Jz{V: v, To: end})
 	c.open()
-	// continue 跳的不是条件那一侧，而是本圈的块尾：先走完这一圈登记的析构，再回到条件。
+	// continue targets the iteration block tail, not the condition: run this iteration destruction first, then test the condition.
 	next := c.f.Fresh()
 	c.brk = append(c.brk, exitSite{to: end, mark: len(c.marks) - 1})
 	c.cont = append(c.cont, exitSite{to: next, mark: len(c.marks) - 1})
@@ -5389,15 +5208,12 @@ func (c *fc) while(x *ast.While) error {
 	return nil
 }
 
-// forStmt 只接计数循环：`for (i:int from a until b)`。
-// 遍历容器要等容器实现，文本遍历要等下标实现。
-//
-// en: forStmt accepts only the counting loop `for (i:int from a until b)`. Iterating a container
+// forStmt accepts only the counting loop `for (i:int from a until b)`. Iterating a container
 // waits for the container implementation, and iterating text waits for subscripting.
 func (c *fc) forStmt(x *ast.For) error {
 	if x.Ranged {
-		// 遍历的那一条要活到循环走完，所以这一段登记先压着：窗口一开就关掉 `borrow`，
-		// 循环体里每一句各开各的窗口，走到 `end` 之后（break 也落在同一个位置后面）再一起还。
+		// The iterator must live until the loop ends, so registration is deferred: open the window and immediately disable borrow.
+		// Each statement in the loop body opens its own window; they are released together after `end` (break jumps past the same point).
 		outer, from := c.openWindow()
 		iter, it, err := c.expr(x.Iter)
 		if err != nil {
@@ -5415,7 +5231,7 @@ func (c *fc) forStmt(x *ast.For) error {
 		case check.Str:
 			runErr = c.forString(x, iter)
 		default:
-			runErr = fmt.Errorf("遍历 %s 还没接进后端", it)
+			runErr = fmt.Errorf("unsupported iteration over %s in backend", it)
 		}
 		c.freeTempsTo(from, pending)
 		return runErr
@@ -5451,20 +5267,14 @@ func (c *fc) forStmt(x *ast.For) error {
 	c.brk = c.brk[:len(c.brk)-1]
 	c.cont = c.cont[:len(c.cont)-1]
 	c.f.Emit(&ir.Lbl{At: next})
-	c.close() // 圈里登记的局部量每轮还一次：`next` 先发，continue 跳过来也走得到
+	c.close() // Registered locals are released each iteration: next is emitted first so continue also reaches it
 	c.f.Emit(&ir.Bin{Op: "+", D: i, A: i, B: ir.K(1), T: ir.TInt})
 	c.f.Emit(&ir.Jump{To: top})
 	c.f.Emit(&ir.Lbl{At: end})
 	return nil
 }
 
-// throwLike 是 throw 与 exit 共同的形状：一个码、一句话，交给一个不返回的例程。
-// 两者能不能被接住要等处理器帧链才分得开，但退出码的语义现在就不同，所以例程分开。
-//
-// 退出清理代码分两种：`throw` 有可能被本帧的某一个 try 接住，只还到那一层；`exit` 不给任何人接的机会，
-// 整帧都释放掉，所以连本文件顶层那一层也要释放——语言规则规定"已经建好的值照常释放"。
-//
-// en: throwLike is the shared shape of throw and exit: one code, one message, handed to a
+// throwLike is the shared shape of throw and exit: one code, one message, handed to a
 // routine that never returns. Whether the two can be caught only becomes distinguishable once
 // handler frames exist, but the exit-code semantics differ right now, so the routines are
 // separate. Exit cleanup comes in two flavours: a `throw` may be caught by a try in this frame,
@@ -5481,8 +5291,8 @@ func (c *fc) throwLike(codeExpr, msgExpr ast.Expr, routine string) error {
 	if err != nil {
 		return err
 	}
-	// 码与话这两样要交给接住的那一侧（另一个帧里还要读），所以留下；
-	// 把它们算出来途中读走的那几步没有别人拿，现在就还。
+	// Code and message go to the catch side (another frame reads them), so they are kept;
+	// intermediate reads used to compute them have no other owner and are released now.
 	c.closeWindow(outer, from, code, msg)
 	if routine == "@die" {
 		c.popsTo(0)
@@ -5495,7 +5305,7 @@ func (c *fc) throwLike(codeExpr, msgExpr ast.Expr, routine string) error {
 	return nil
 }
 
-// ---- 小工具 ----
+// ---- Helpers ----
 
 func (l *L) msg(s string) ir.S {
 	if id, ok := l.msgID[s]; ok {
@@ -5506,10 +5316,7 @@ func (l *L) msg(s string) ir.S {
 	return id
 }
 
-// hidden 在静态池里占一个位置给后端自己用（打印机那两个槽：身份表的地址、走到第几层）。
-// 与顶层 `let` 同一张表，但用户拿不到名字，也就不会被谁的程序读到。
-//
-// en: hidden claims one static pool slot for the backend's own use (the printer's two slots:
+// hidden claims one static pool slot for the backend's own use (the printer's two slots:
 // the identity table's address and how deep it has walked). It shares the table with top-level
 // `let` but no user can name it, so no program can read it.
 func (l *L) hidden() ir.G {
@@ -5527,7 +5334,7 @@ func describe(e ast.Expr) string {
 	case *ast.Binary:
 		return "(" + x.Op + ")"
 	case *ast.Call:
-		return "调用"
+		return "call"
 	case *ast.Convert:
 		return describe(x.What) + " as …"
 	case *ast.Test:
@@ -5539,11 +5346,11 @@ func describe(e ast.Expr) string {
 	case *ast.StructLit:
 		return x.Type + " {…}"
 	case *ast.ListLit:
-		return "list 字面量"
+		return "list literal"
 	case *ast.MapLit:
-		return "dict 字面量"
+		return "dict literal"
 	case *ast.SetLit:
-		return "hashset 字面量"
+		return "hashset literal"
 	}
 	return fmt.Sprintf("%T", e)
 }

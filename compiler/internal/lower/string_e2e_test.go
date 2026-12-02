@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// TestStringIndexAndIterate 盯文本那两条：按下标取一个码点与按码点遍历。
-// 文本按 UTF-8 存，第 i 格没有现成地址，只能从字节 0 一路跳过去——跳错一个字节就解成别的字。
-// 后半段是越界：`"中文abc"` 只有 5 个码点，取第 5 格当场抛 10031 号。
+// TestStringIndexAndIterate watches the two text paths: indexing one code point and iterating by code point.
+// Text is stored as UTF-8 and there is no direct address for slot i, so the runtime must hop from byte zero -
+// one wrong byte decodes as a different character. The second half covers out of range: a five-code-point text raises 10031 when slot five is indexed.
 func TestStringIndexAndIterate(t *testing.T) {
 	got, code := run(t, `let word:string = "中文abc"
 
@@ -27,7 +27,7 @@ console.print("共", seen, "个")
 		t.Fatalf("文本的下标与遍历不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// 四字节码点（一个 emoji）也要跳得对：长度算法只认首字节的高几位
+	// A four-byte code point (one emoji) must be hopped correctly too: the length routine only reads the high bits of the leading byte.
 	mix, mixCode := run(t, `let s:string = "a😀b"
 console.print(length(s), s[0], s[1], s[2])
 `)

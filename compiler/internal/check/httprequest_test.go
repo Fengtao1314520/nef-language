@@ -26,9 +26,9 @@ let t:Response = http.request("GET", "http://x/", null, [], 5000)
 console.print(r.status, s.status, t.status)
 `)
 	expectErr(t, `let r:Response = http.request("GET")`,
-		"request takes 7 arguments, got 1")
+		"request takes 7 argument(s), got 1")
 	expectErr(t, `let r:Response = http.request("GET", "http://x/", null, [], 5000, false, 0, true)`,
-		"request takes 7 arguments, got 8")
+		"request takes 7 argument(s), got 8")
 	expectErr(t, `let r:Response = http.request("GET", "http://x/", null, [], 5000, 1024)`,
 		"expected boolean, got int; types do not convert automatically")
 	expectErr(t, `let r:Response = http.request(1, "http://x/")`,
@@ -68,7 +68,7 @@ let s:Response = http.post("http://x/", "甲".to_bytes(), hs, 5000)
 console.print(r.status, s.status, length(hs))
 `)
 	expectErr(t, `let r:Response = http.get("http://x/", [], 5000, 5000)`,
-		"get takes 3 arguments, got 4")
+		"get takes 3 argument(s), got 4")
 	expectErr(t, `let r:Response = http.post("http://x/", "甲")`,
 		"expected Bytes, got string; types do not convert automatically")
 }

@@ -4,15 +4,15 @@
 //
 //   - A value nobody catches in a statement is destroyed at the end of that statement - the one
 //     read from a container position (`xs[0];`, `xs.first();`, `xs.remove_at(0);`), a concatenated
-//     string (`"甲乙" + "丙丁";`), one freshly created by the standard library (`s.trim();`).
+//     string (`s1 + s2;`), one freshly created by the standard library (`s.trim();`).
 //   - The entry removed by `d.remove(key)`: the block in the value position must also be destroyed.
 //
 // Both previously left a block per round; 20,000-round measurements (`NEF_HEAP` cumulative column,
 // before fix → after fix; the pre-fix numbers were produced by the same tests after reverting the
 // three changes below):
 //
-//   - `xs[0];`, `xs.first();`, `xs.remove_at(0);` each 800,224 → 264; `d["键"];` 800,384 → 424;
-//     `"甲乙" + "丙丁";` 800,136 → 176; `s.trim();` 640,136 → 168; `new Node(n: 1);` 320,136 → 152;
+//   - `xs[0];`, `xs.first();`, `xs.remove_at(0);` each 800,224 → 264; `d["key"];` 800,384 → 424;
+//     `s1 + s2;` 800,136 → 176; `s.trim();` 640,136 → 168; `new Node(n: 1);` 320,136 → 152;
 //     `[1, 2];` 3,333,008 → 224; `xs.slice(0, 1);` 4,235,280 → 344; `d.values();` 3,514,584 → 536.
 //     Changing the same statement to catch with a name (`let one:string = xs[0];`) is 264 both
 //     before and after the fix - this rule only handles the ones nobody catches.
@@ -96,9 +96,9 @@ for (i:int from 0 until 20000) {
 	}
 }
 
-// TestDiscardLeavesLiveHoldersAlone 验证反方向：只有"没人接住"的那一份才析构。
-// 名字接住了归那个名字、字段读出来那一处还是持有者、print 的只读借用自己那一路已经释放过——
-// 这三种都不应在语句尽头规则下再析构一次。
+// TestDiscardLeavesLiveHoldersAlone checks the opposite direction: only values nobody catches are destroyed.
+// A name holding a value, a field read that stays with its holder, and the read-only borrow of
+// print that has already been released must each not be destroyed again at end of statement.
 func TestDiscardLeavesLiveHoldersAlone(t *testing.T) {
 	got, code := run(t, `
 class Box {
@@ -132,8 +132,8 @@ Row { a: "甲乙" }
 	}
 }
 
-// TestDictRemoveFreesTheValue 验证 `d.remove(key)` 删掉那一条时对其值位置的析构。`hashset.remove` 走的是
-// 同一条运行期例程，值位置一直是 0，所以没有需要析构的东西。
+// TestDictRemoveFreesTheValue checks destruction of the value position when `d.remove(key)` removes
+// an entry. `hashset.remove` uses the same runtime routine; its value position stays 0, so nothing needs destroying.
 func TestDictRemoveFreesTheValue(t *testing.T) {
 	got, code := run(t, `
 let xs:list<string> = ["甲", "乙", "丙"]
@@ -173,7 +173,7 @@ console.print(length(s), s)
 		t.Fatalf("读出来没人接住与删成那一条之后的样子不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// heapAt 会把 NEF_HEAP 设进这一条测试的子进程，跑完再比对别的输出就会多出一行，所以放最后
+	// heapAt sets NEF_HEAP in this test child process; comparing other output afterwards would add an extra line, so this check runs last.
 	for _, one := range []struct{ name, elem, val string }{
 		{"值是文本", "string", `"甲乙" + "丙丁"`},
 		{"值是list", "list<int>", "[1, 2, 3]"},

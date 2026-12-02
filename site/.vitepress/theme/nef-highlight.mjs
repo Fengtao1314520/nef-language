@@ -1,15 +1,15 @@
-// nef 的高亮：记号规则对齐 SPEC §7（关键字、保留名、字面量、两种注释、运算符）。
+// Nef syntax highlighting: token rules match SPEC §7 (keywords, reserved names, literals, both comment forms, operators).
 //
-// 这个文件与 compiler/internal/lexer 认同一套记号；
-// site/tools-site/check-highlight.mjs 把两边的记号流逐条对齐，改了一边另一边就报错。
+// This file and compiler/internal/lexer share one token model;
+// site/tools-site/check-highlight.mjs aligns the two token streams item by item, so changing one side breaks the other.
 
 const KEYWORDS = new Set(
   ('let const method struct class interface enum type import export shared base this new return ' +
     'as is throw try catch if else while for in until switch default break continue true false null').split(/\s+/)
 )
 
-// 这一张名单与 compiler/internal/lexer/lexer.go 的 `Reserved` 一一对齐（33 个）：
-// 少一个就有名字在这两边落进不同的档位，check-site.mjs 的高亮对照那一项当场报出来。
+// This list matches the `Reserved` set in compiler/internal/lexer/lexer.go one for one (33 entries):
+// a missing name would land in different categories on the two sides and check-site.mjs would report it at once.
 const RESERVED = new Set(
   ('boolean int float byte unicode string object list dict hashset Calendar Json bytes ' +
     'Socket Listener Process Response length exit ' +
@@ -31,8 +31,8 @@ export function escapeHtml(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-// tokenize 返回 {kind, text}：kind 与 nf.exe tokens 打出的类型同名（nl/name/num/str/char/op），
-// 只是这里额外把关键字、保留名、注释单列出来，上色要用。
+// tokenize returns {kind, text}: kind uses the same type names as nf.exe tokens (nl/name/num/str/char/op),
+// except that keywords, reserved names, and comments are separated out here for coloring.
 export function tokenize(src) {
   const out = []
   const push = (kind, text) => out.push({ kind, text })
@@ -44,7 +44,7 @@ export function tokenize(src) {
     if (c === ' ' || c === '\t' || c === '\r') {
       let j = i
       while (j < src.length && (src[j] === ' ' || src[j] === '\t' || src[j] === '\r')) j++
-      push('plain', src.slice(i, j)) // 行内空白自己不上色，但要留在输出里
+      push('plain', src.slice(i, j)) // Inline whitespace is not colored on its own, but must stay in the output.
       i = j
       continue
     }

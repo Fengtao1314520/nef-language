@@ -442,11 +442,7 @@ func zeroExtend32(b *rt, slot int) {
 	b.a.MovStore(x64.RBP, off, x64.RAX)
 }
 
-// nameToWide 把 rcx 那个文本翻进这一条线程的 aWide，返回 rax=几个宽字符（0 是翻不成或太长）。
-//
-// 文本对象在翻之前先存进第 srcSlot 格留住：@to_wide 与它调的那些例程都会动寄存器。
-//
-// en: nameToWide translates the text in rcx into the static aWide and returns rax = how many
+// nameToWide translates the text in rcx into the static aWide and returns rax = how many
 // wide characters (0 meaning it could not be translated or is too long). The text object is
 // parked in slot srcSlot before translation, because @to_wide and the routines it calls all
 // move registers.
@@ -457,14 +453,7 @@ func nameToWide(b *rt, srcSlot int) {
 	b.call("@to_wide")
 }
 
-// widen 把第 srcSlot 格那个文本翻进名为 bufName 的宽字符缓冲（状态块里的那一块），返回的宽字符数在 rax。
-//
-// 与 nameToWide 的分别是**空串那个位置**：空串翻出来是"只装一个结尾 0"、宽字符数 0，
-// 这是合法输入——`environment.set("K", "")` 就是把一个变量设成空，`environment.get("")`
-// 也只是"没有这个变量"那一问，应由 API 报 10061 号，不该在翻译这一层就断。
-// 只有"本身有内容却一个都没翻出来"才是坏，那是太长、传不出去，跳到 bad（由调用方 Mark）。
-//
-// en: widen translates the text in slot srcSlot into the static wide buffer named bufName,
+// widen translates the text in slot srcSlot into the static wide buffer named bufName,
 // returning the wide character count in rax. The difference from nameToWide is the EMPTY STRING
 // position: translating one yields "just a terminating 0" with a count of 0, which is a legal
 // input - `environment.set("K", "")` sets a variable to empty, and `environment.get("")` is
@@ -488,18 +477,7 @@ func widen(b *rt, srcSlot, lenSlot int, bufName string, bad x64.Label) {
 	a.Mark(ok)
 }
 
-// wideToText 把第 wideSlot 格那块宽字符（第 countSlot 格那么多个，不含结尾那个 0）翻成
-// UTF-8，造出一个文本对象留在 rax。两次 WideCharToMultiByte：先问要几个字节，
-// 再翻进 aBuf 的正文那一侧，最后 @str_sub 就地造对象。
-//
-// 问出来是 0（那一段本来就是空的）也照同一条走：@str_sub 收零长度返回空文本，不必另开一支。
-// 落点是这一条线程的 aBuf，正文那一侧正好 lineCap 个字节。写入长度恒用 lineCap 作上界，
-// 绝不能把第一次问出来的所需字节数直接交进去——那会越过缓冲写进后面的状态格。
-// 真的装不下时按宽字符截断：一个宽字符最多转成三个 UTF-8 字节，所以先把个数压到
-// (lineCap-1)/3 再翻一次，截出来的文本就是公开文档写明的那条规则。
-// 本函数只用第 wBytes／wSrc 两个槽，调用方的槽排在 0～9，不会重叠。
-//
-// en: wideToText translates the wide characters in slot wideSlot (countSlot of them, excluding
+// wideToText translates the wide characters in slot wideSlot (countSlot of them, excluding
 // the terminating zero) into UTF-8 and leaves a text object in rax. WideCharToMultiByte is
 // called twice: first to ask how many bytes, then into aBuf's body side, and finally @str_sub
 // builds the object in place. An answer of 0 (the run was empty) takes the same path: @str_sub
@@ -512,7 +490,7 @@ func widen(b *rt, srcSlot, lenSlot int, bufName string, bad x64.Label) {
 // cannot collide.
 func wideToText(b *rt, wideSlot, countSlot int) {
 	a := b.a
-	// 第一次：只问长度（lpMultiByteStr 传 NULL、cbMultiByte 传 0）
+	// First call: query only the length (NULL for lpMultiByteStr, 0 for cbMultiByte)
 	a.MovImm(x64.RCX, cpUTF8)
 	a.Xor(x64.RDX, x64.RDX)
 	b.get(x64.R8, wideSlot)
@@ -525,7 +503,7 @@ func wideToText(b *rt, wideSlot, countSlot int) {
 	b.impCall("WideCharToMultiByte")
 	zeroExtend32(b, wBytes)
 
-	// 第二次：真翻。写入上界恒为 lineCap，失败就按上面那条规则截短再来一次。
+	// Second call: the real conversion. The write bound is always lineCap; on failure, shorten it by the rule above and retry.
 	convert := b.label()
 	done := b.label()
 	a.Mark(convert)
@@ -545,10 +523,10 @@ func wideToText(b *rt, wideSlot, countSlot int) {
 	zeroExtend32(b, wBytes)
 	b.get(x64.RAX, wBytes)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.NE, done) // 写出了字节（空串返回 0 也是成功）
+	a.Jcc(x64.NE, done) // bytes written (returning 0 for an empty string is still success)
 	b.get(x64.RAX, countSlot)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, done) // 空串：零长度是正常结果
+	a.Jcc(x64.E, done) // empty string: zero length is a normal result
 	a.MovImm(x64.RCX, (lineCap-1)/3)
 	b.put(countSlot, x64.RCX)
 	a.Jmp(convert)
@@ -560,15 +538,7 @@ func wideToText(b *rt, wideSlot, countSlot int) {
 	b.call("@str_sub")
 }
 
-// segmentBounds 在第 srcSlot 格那个文本上摆出"最后一段"的字节边界：
-// 第 hiSlot 格 = 最后一个不是分隔符的字节下标（整条都是分隔符时是 -1），
-// 第 startSlot 格 = 那一段的起点。两个都按字节算，不是码点。
-//
-// 尾巴上一路是分隔符就一路退掉：`docs\` 的最后一段是 `docs`，不是那个空的东西。
-// 起点那一趟是正着走的：遇到分隔符就把起点挪到它右边一个位置，一路走到段的尾巴为止，
-// 留下的就是"最后一个分隔符之后"。
-//
-// en: segmentBounds computes the byte bounds of the LAST segment of the text in slot srcSlot:
+// segmentBounds computes the byte bounds of the LAST segment of the text in slot srcSlot:
 // hiSlot = the index of the final byte that is not a separator (-1 if the whole string is
 // separators), startSlot = where that segment begins. Both are bytes, not code points. A run of
 // separators at the tail is backed over one by one: the last segment of `docs\` is `docs`, not
@@ -577,7 +547,7 @@ func wideToText(b *rt, wideSlot, countSlot int) {
 // separator".
 func segmentBounds(b *rt, srcSlot, nSlot, hiSlot, startSlot, curSlot int) {
 	a := b.a
-	// 尾巴：hi 从 n-1 起，是分隔符就往前退
+	// Tail: hi starts at n-1 and steps back while the position holds a separator
 	b.get(x64.RAX, nSlot)
 	a.AddImm(x64.RAX, -1)
 	b.put(hiSlot, x64.RAX)
@@ -587,7 +557,7 @@ func segmentBounds(b *rt, srcSlot, nSlot, hiSlot, startSlot, curSlot int) {
 	a.Mark(tTest)
 	b.get(x64.RAX, hiSlot)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.S, tDone) // 退过界：整条都是分隔符
+	a.Jcc(x64.S, tDone) // stepped past the start: the whole string is separators
 	b.get(x64.RSI, srcSlot)
 	a.AddImm(x64.RSI, strHead)
 	b.get(x64.RDX, hiSlot)
@@ -596,7 +566,7 @@ func segmentBounds(b *rt, srcSlot, nSlot, hiSlot, startSlot, curSlot int) {
 	a.CmpImm(x64.RAX, sepA)
 	a.Jcc(x64.E, tHit)
 	a.CmpImm(x64.RAX, sepB)
-	a.Jcc(x64.NE, tDone) // 两个都不是：这个位置就是段的尾巴
+	a.Jcc(x64.NE, tDone) // neither is a separator: this position is the tail of a segment
 	a.Mark(tHit)
 	b.get(x64.RAX, hiSlot)
 	a.AddImm(x64.RAX, -1)
@@ -604,8 +574,8 @@ func segmentBounds(b *rt, srcSlot, nSlot, hiSlot, startSlot, curSlot int) {
 	a.Jmp(tTest)
 	a.Mark(tDone)
 
-	// 起点：0 起头，正着往右走，每遇到一个分隔符就把起点挪到它右边一个位置。
-	// 走到尾巴为止（`cur >= hi` 就停），所以段的第一个字符永远算在段里。
+	// Start: begin at 0 and walk right; at every separator move the start to the position just after it.
+	// Stop at the tail (cur >= hi), so the first character of a segment is always part of it.
 	a.MovImm(x64.RAX, 0)
 	b.put(startSlot, x64.RAX)
 	b.put(curSlot, x64.RAX)
@@ -641,13 +611,7 @@ func segmentBounds(b *rt, srcSlot, nSlot, hiSlot, startSlot, curSlot int) {
 
 // ---- path ----
 
-// @path_join(rcx=甲, rdx=乙)：返回 rax=拼好的路径，斜杠按本机习惯补。
-//
-// 甲的尾巴已经是分隔符就不再补第二个；乙是空的也不补。哪一头是空的就返回另一头的一份拷贝
-// （不是那一个句柄——返回同一个句柄就成了两个持有者指着同一块）。
-// 不做规范化：不去 `..`、不展开 `~`，规则只要求补斜杠这一件事。
-//
-// en: @path_join (rcx = a, rdx = b): returns rax = the joined path with the separator added in
+// @path_join (rcx = a, rdx = b): returns rax = the joined path with the separator added in
 // this machine's style. No second separator when a already ends with one, and none when
 // b is empty. If either side is empty, a COPY of the other is returned (not the same handle -
 // returning one handle to two names would give it two holders). Nothing is normalised: no
@@ -656,9 +620,9 @@ func pathJoin(b *rt) {
 	const (
 		jA    = 0
 		jB    = 1
-		jNA   = 2 // 甲几字节
+		jNA   = 2 // number of bytes in A
 		jNB   = 3
-		jSep  = 4 // 要不要补一个分隔符
+		jSep  = 4 // whether to append a separator
 		jAll  = 5
 		jRuns = 6
 		jObj  = 7
@@ -674,7 +638,7 @@ func pathJoin(b *rt) {
 	a.MovLoad(x64.RAX, x64.RAX, StrBytes)
 	b.put(jNB, x64.RAX)
 
-	// 甲是空的：乙原样返回一份（乙也可能空，那正好是空文本）
+	// A is empty: return a copy of B as is (B may be empty too, which is exactly empty text)
 	b.get(x64.RAX, jNA)
 	a.Test(x64.RAX, x64.RAX)
 	nonEmpty := b.label()
@@ -686,8 +650,8 @@ func pathJoin(b *rt) {
 	b.epilogue()
 	a.Mark(nonEmpty)
 
-	// 要不要补：乙空着不补，甲的尾巴已经是分隔符不补，乙的开头已经是分隔符也不补——
-	// "斜杠按本机习惯补"说的是缺一个才补一个，不是一律加一个。
+	// Whether to append: no append when B is empty, when A already ends in a separator, or when B already starts with one -
+	// "append a separator in the local style" means add one only when one is missing, not add one unconditionally.
 	a.MovImm(x64.R8, 0)
 	b.put(jSep, x64.R8)
 	b.get(x64.RAX, jNB)
@@ -762,12 +726,7 @@ func pathJoin(b *rt) {
 	b.epilogue()
 }
 
-// @path_file_name(rcx=路径)：返回 rax=最后那一段，含扩展名。
-//
-// 尾巴上的分隔符先退掉，所以 `docs\` 返回 `docs` 而不是空串；整条都是分隔符（或本来
-// 就是空串）就返回空文本——那个长度算出来正好是 0，不必另开一支。
-//
-// en: @path_file_name (rcx = path): returns rax = the last segment, extension included.
+// @path_file_name (rcx = path): returns rax = the last segment, extension included.
 // Trailing separators are backed off first, so `docs\` gives `docs` rather than an empty
 // string; a path that is only separators (or empty to begin with) returns empty text - the
 // computed length is exactly 0 there, so no separate branch is needed.
@@ -777,7 +736,7 @@ func pathFileName(b *rt) {
 		fN   = 1
 		fHi  = 2
 		fSt  = 3
-		fCur = 4 // segmentBounds 找起点用的游标
+		fCur = 4 // cursor used by segmentBounds to find the start
 	)
 	a := b.a
 	b.prologue()
@@ -797,11 +756,7 @@ func pathFileName(b *rt) {
 	b.epilogue()
 }
 
-// @path_extension(rcx=路径)：返回 rax=点后面那段；没有点返回空文本。
-//
-// 点必须在最后那一段的**中间**才算：`.nf` 这种以点开头的名字没有扩展名，那点属于名字本身。
-//
-// en: @path_extension (rcx = path): returns rax = the run after the dot, or empty text when
+// @path_extension (rcx = path): returns rax = the run after the dot, or empty text when
 // there is none. The dot must lie INSIDE the last segment to count: a name that starts
 // with a dot, `.nf`, has no extension - that dot belongs to the name.
 func pathExtension(b *rt) {
@@ -810,8 +765,8 @@ func pathExtension(b *rt) {
 		eN   = 1
 		eHi  = 2
 		eSt  = 3
-		eDot = 4 // 点在哪个位置；-1 是没有
-		eCur = 5 // 游标：segmentBounds 用完，下面倒着找点接着用
+		eDot = 4 // which position holds the dot; -1 means none
+		eCur = 5 // cursor: segmentBounds is done, reuse it for the backward dot search below
 	)
 	a := b.a
 	b.prologue()
@@ -821,8 +776,8 @@ func pathExtension(b *rt) {
 	b.put(eN, x64.RAX)
 	segmentBounds(b, eSrc, eN, eHi, eSt, eCur)
 
-	// 从段尾往段首倒着找第一个点；走到段的第一个字符为止（`cur > start`），
-	// 所以 `.nf` 那种以点开头的名字找到的那点不算。
+	// Search backward from the segment tail for the first dot, stopping at the segment's first character (cur > start),
+	// so the dot that starts a name like .nf does not count.
 	a.MovImm(x64.RAX, -1)
 	b.put(eDot, x64.RAX)
 	b.get(x64.RAX, eHi)
@@ -853,7 +808,7 @@ func pathExtension(b *rt) {
 	b.put(eDot, x64.RAX)
 
 	a.Mark(done)
-	// 没有点返回空文本；有点则起 = dot+1、长 = hi - dot（hi 一定在点后面，长度至少 1）
+	// No dot returns empty text; with a dot, start = dot+1 and length = hi-dot (hi is always after the dot, so length is at least 1)
 	b.get(x64.RAX, eDot)
 	a.Test(x64.RAX, x64.RAX)
 	none := b.label()
@@ -875,13 +830,7 @@ func pathExtension(b *rt) {
 	b.epilogue()
 }
 
-// @path_exists(rcx=路径)：返回 rax=1 在／0 不在（这一条只问一句、不抛）。
-//
-// "不抛"管的是**在不在**这一问：路径摆得下、系统答"没有"，就返回 0，不抛 10041 号那一套。
-// 但一条本机根本递不出去的路径（太长、翻不成宽字符）不是"不在"，是"写得不对"——
-// 那与 `file.read` 的同一情形是同一个 10051 号，两边同一条规则（空串走的就是这一支）。
-//
-// en: @path_exists (rcx = path): returns rax = 1 present / 0 absent - this one "asks a
+// @path_exists (rcx = path): returns rax = 1 present / 0 absent - this one "asks a
 // question, throws nothing". The no-throw rule covers the PRESENT/ABSENT question: as long
 // as the path fits and the system says "no", 0 is returned rather than the 10041 family. But a
 // path this machine cannot pass at all (too long, not translatable to wide characters) is not
@@ -914,14 +863,7 @@ func pathExists(b *rt) {
 
 // ---- environment ----
 
-// @env_get(rcx=名字)：返回 rax=那个环境变量的值。
-//
-// 没有这个变量抛 10061 号——规则写明"不返回空串也不返回空句柄"，所以这条路一定有答复。
-// 两次 GetEnvironmentVariableW：第一次传空缓冲问要几个宽字符（返回的数含结尾那个 0），
-// 按那个数 @alloc 一块，第二次真读；第二次的返回值不含那个 0，就是翻成 UTF-8 的格数。
-// 名字翻不成（太长）是 10060 号：那不是"没有这个变量"。
-//
-// en: @env_get (rcx = name): returns rax = that environment variable's value. A missing
+// @env_get (rcx = name): returns rax = that environment variable's value. A missing
 // variable throws code 10061 - the rule states plainly that neither an empty string nor a null
 // handle is handed back, so this path always answers. GetEnvironmentVariableW is called twice:
 // the first
@@ -933,10 +875,10 @@ func pathExists(b *rt) {
 func envGet(b *rt) {
 	const (
 		gName = 0
-		gLen  = 4 // 名字本身几字节，只为"空名字合法、太长才算坏"那一条留着
-		gNeed = 1 // 要几个宽字符（含结尾那个 0）
-		gBuf  = 2 // 堆上那块宽字符
-		gGot  = 3 // 真读到了几个（不含 0，可能是 0：那就是被设成了空）
+		gLen  = 4 // name byte length, kept only for the "empty name is legal, too long is bad" rule
+		gNeed = 1 // number of wide chars needed (including the terminating 0)
+		gBuf  = 2 // wide-char block on the heap
+		gGot  = 3 // characters actually written (excluding the 0, may be 0: that means it was set to empty)
 	)
 	a := b.a
 	b.prologue()
@@ -955,7 +897,7 @@ func envGet(b *rt) {
 	a.Jcc(x64.E, missing)
 
 	b.get(x64.RCX, gNeed)
-	a.ShlImm(x64.RCX, 1) // 两个字节一个宽字符
+	a.ShlImm(x64.RCX, 1) // two bytes per wide char
 	a.MovImm(x64.RDX, 0)
 	b.call("@alloc")
 	b.put(gBuf, x64.RAX)
@@ -965,8 +907,8 @@ func envGet(b *rt) {
 	b.get(x64.R8, gNeed)
 	b.impCall("GetEnvironmentVariableW")
 	zeroExtend32(b, gGot)
-	// 这一次返回 0 不再当"没有这个变量"：第一次已经问过尺寸了，0 格就是被设成了空串。
-	// 规则要的就是"没设过"与"设成了空"分得开——把这个位置再报 10061 号就把两者重新混在一起了。
+	// A zero return no longer means "no such variable": the size was already queried, and zero slots mean it was set to the empty string.
+	// The rule needs "never set" and "set to empty" to stay distinct - reporting code 10061 here would merge them again.
 	wideToText(b, gBuf, gGot)
 	b.epilogue()
 
@@ -978,14 +920,7 @@ func envGet(b *rt) {
 	b.epilogue()
 }
 
-// @env_set(rcx=名字, rdx=值)：设一个环境变量，只对本程序有效。
-//
-// 名字与值分别翻进 aWide 与 wPath 两块缓冲。值本身是空句柄，不在这一层检查——
-// 降级在取用之前先按 10092 号拒绝，这一条只管操作系统那一侧。
-// 不成就是 10060 号：环境这一组的默认错误码，没有为"设不进"另开一号。
-// SetEnvironmentVariableW 返回的是 BOOL（DWORD），不洗高位就没法判成败。
-//
-// en: @env_set (rcx = name, rdx = value): set an environment variable, valid for this program
+// @env_set (rcx = name, rdx = value): set an environment variable, valid for this program
 // only. Name and value are translated into the two static buffers aWide and wPath
 // respectively. A null value handle is not checked here - lowering rejects it with code 10092
 // before use, and this routine only deals with the operating-system side. Any failure is
@@ -997,18 +932,18 @@ func envSet(b *rt) {
 		sName = 0
 		sVal  = 1
 		sOK   = 2
-		sNLen = 3 // 名字几字节
-		sVLen = 4 // 值几字节
+		sNLen = 3 // number of name bytes
+		sVLen = 4 // number of value bytes
 	)
 	a := b.a
 	b.prologue()
 	done := b.label()
-	b.put(sVal, x64.RDX) // 名字那一翻会动 rdx，先把值留住
+	b.put(sVal, x64.RDX) // converting the name clobbers rdx, so hold the value first
 	b.put(sName, x64.RCX)
 	bad := b.label()
 	widen(b, sName, sNLen, "aWide", bad)
-	// 值可以是空串（"把它设成空"是一件事），太长才算坏。对象已经在第 sVal 格里了，
-	// 中间那一次 widen 动过 rcx，所以这里只交槽号、不再交寄存器。
+	// The value may be an empty string ("set it to empty" is a real operation); only too long is bad. The object is already in slot sVal,
+	// and the intermediate widen touched rcx, so pass only the slot number here, not a register.
 	widen(b, sVal, sVLen, "wPath", bad)
 
 	b.leaCell(x64.RCX, "aWide")
@@ -1026,16 +961,7 @@ func envSet(b *rt) {
 	b.epilogue()
 }
 
-// @env_unset(rcx=名字)：删掉一个环境变量，只对本程序有效。
-//
-// 名字翻不进宽字符就是 10060 号，与 @env_set 是同一个默认错误码。值那一侧给的是空句柄：
-// Windows 那一句把"值为空句柄"就当成"把这个变量删掉"。
-//
-// 系统调用说没成时再问一次 GetLastError：203（ERROR_ENVVAR_NOT_FOUND）就是那个变量本来
-// 就不在，这一句按"不做处理"收场，不算错——三个 remove 成员找不到那一样时也是不做处理。
-// 剩下的失败原因（名字里带 `=` 那一类）照 10060 抛：同一组里两处对坏名字的答复不该相反。
-//
-// en: @env_unset (rcx = name): delete an environment variable, valid for this program only.
+// @env_unset (rcx = name): delete an environment variable, valid for this program only.
 // A name that will not fit into wide characters is code 10060, the same fallback as
 // @env_set. The value side passes an empty handle: Windows reads "value is an empty handle" as
 // "delete this variable". When the system call says failure, GetLastError is asked once more:
@@ -1046,7 +972,7 @@ func envSet(b *rt) {
 func envUnset(b *rt) {
 	const (
 		sName = 0
-		sNLen = 1 // 名字几字节
+		sNLen = 1 // number of name bytes
 		sOK   = 2
 	)
 	const errNoEnvVar = 203 // ERROR_ENVVAR_NOT_FOUND
@@ -1079,14 +1005,7 @@ func envUnset(b *rt) {
 	b.epilogue()
 }
 
-// @path_dir(rcx=路径)：返回 rax=上一截（父目录那个位置），没有上一截返回空文本。
-//
-// 起点用的是 @path_file_name 那同一段 segmentBounds：它把尾巴上的分隔符先退掉，再返回最后一段
-// 从哪个字节起。上一截就是那一个位置之前的全部字节，所以 a/b/ 返回 a、/x 返回 /、x 返回空文本——
-// 三条都是同一个算法的落点，不另判形状。分隔符按字节认（/ 与 \ 都是 ASCII），
-// 与 @path_join 那一条同一认法（文本在内存里就是 UTF-8）。
-//
-// en: @path_dir (rcx = path): returns rax = the part above (the parent-directory position), or
+// @path_dir (rcx = path): returns rax = the part above (the parent-directory position), or
 // empty text when there is none. The start point reuses the same
 // segmentBounds as @path_file_name: it backs off trailing separators first, then returns the
 // byte where the last segment begins. The upper part is therefore every byte before that
@@ -1109,9 +1028,9 @@ func pathDir(b *rt) {
 	b.put(dN, x64.RAX)
 	segmentBounds(b, dSrc, dN, dHi, dSt, dCur)
 
-	// dSt 是最后一段的起点，也就是紧跟着分隔符的那个字节。取到 dSt 会把那个分隔符
-	// 一并带上；这一条去尾分隔符，所以长度退一个字节。整条没有分隔符时 dSt 是 0，
-	// 不能退成 -1（那会取到倒数一个字节），保持 0 返回空文本。
+	// dSt is the start of the last segment, that is, the byte right after a separator. Taking it would include that separator
+	// as well; this routine strips trailing separators, so back the length off by one byte. With no separator at all dSt is 0,
+	// which must not go to -1 (that would pick up the last byte); keep 0 and return empty text.
 	b.get(x64.RAX, dSt)
 	a.Test(x64.RAX, x64.RAX)
 	noSep := b.label()
@@ -1123,17 +1042,11 @@ func pathDir(b *rt) {
 	b.get(x64.RCX, dSrc)
 	a.Xor(x64.RDX, x64.RDX)
 	b.get(x64.R8, dSt)
-	b.call("@str_sub") // 起 0、长＝上一截（不含它后面那个分隔符）
+	b.call("@str_sub") // start 0, length = previous chunk (excluding its trailing separator)
 	b.epilogue()
 }
 
-// @path_abs(rcx=路径)：返回 rax=1 这条路是从根起的、0 不是。
-//
-// 三种写法算从根起，一条是 Windows 的盘符（`C:` 那一侧），两条是分隔符打头（`/a/b`、`\\server\share`）。
-// 这一条是新定的规则，没有现成的业界惯例可跟，三种写法各有一条测试钉住。
-// 判的都是字节：盘符的冒号、字母、分隔符全在 ASCII 里，UTF-8 的 lead 字节都 ≥0x80，冒充不了它们。
-//
-// en: @path_abs (rcx = path): returns rax = 1 when the path starts at a root, 0 otherwise.
+// @path_abs (rcx = path): returns rax = 1 when the path starts at a root, 0 otherwise.
 // Three spellings count as rooted: one is a Windows drive letter (`C:`),
 // two start with a separator (`/a/b`, `\\server\share`). There was no convention to follow -
 // this is a newly set rule with one test per case. All
@@ -1153,24 +1066,24 @@ func pathAbs(b *rt) {
 
 	yes, no := b.label(), b.label()
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, no) // 空文本不是一条从根起的路
+	a.Jcc(x64.E, no) // empty text is not a path from the root
 	b.get(x64.RSI, pSrc)
 	a.AddImm(x64.RSI, strHead)
 	a.MovZX8(x64.RAX, x64.RSI, 0)
-	// 第 0 个字节是分隔符：/x 与 \x
+	// Byte 0 is a separator: /x or \x
 	a.CmpImm(x64.RAX, '/')
 	a.Jcc(x64.E, yes)
 	a.CmpImm(x64.RAX, '\\')
 	a.Jcc(x64.E, yes)
-	// 第 1 个字节是冒号、第 0 个是字母：C: 那一侧（大小写都算）
+	// Byte 1 is a colon and byte 0 is a letter: the C: side (either case)
 	b.get(x64.RAX, pN)
 	a.CmpImm(x64.RAX, 2)
-	a.Jcc(x64.B, no) // 不足两个字节，摆不下"字母＋冒号"
+	a.Jcc(x64.B, no) // fewer than two bytes: no room for "letter plus colon"
 	a.MovZX8(x64.RAX, x64.RSI, 1)
 	a.CmpImm(x64.RAX, ':')
 	a.Jcc(x64.NE, no)
 	a.MovZX8(x64.RAX, x64.RSI, 0)
-	a.OrImm(x64.RAX, 0x20) // 只有真是字母时这一并才落到 a～z 那一段
+	a.OrImm(x64.RAX, 0x20) // this combine only lands in a-z when the byte really is a letter
 	a.AddImm(x64.RAX, -'a')
 	a.CmpImm(x64.RAX, 25)
 	a.Jcc(x64.BE, yes)
@@ -1182,14 +1095,7 @@ func pathAbs(b *rt) {
 	b.epilogue()
 }
 
-// @env_chdir(rcx=路径)：换当前目录，返回 rax=1 换成了、0 没换成。
-//
-// 答复风格与 file.ensure_directories 同一条：问的是"这一件事办成了没有"，路不存在、
-// 那是一个文件都不是目录，都算 0，不抛——操作系统那一条错误码在这里没有意义，
-// 因为调用方下一句自己会去问那条路在不在（file.exists）。
-// SetCurrentDirectoryW 返回的是 BOOL（DWORD），不洗高位就没法判成败，与 env_set 同一条。
-//
-// en: @env_chdir (rcx = path): change the current directory, returning rax = 1 changed / 0 not
+// @env_chdir (rcx = path): change the current directory, returning rax = 1 changed / 0 not
 // changed. The answer style matches file.ensure_directories: the question is
 // "did this get done", and a nonexistent path or a file rather than a directory both answer 0
 // without throwing - the OS error code would be meaningless here because the caller's next
@@ -1198,7 +1104,7 @@ func pathAbs(b *rt) {
 func envChdir(b *rt) {
 	const (
 		hName = 0
-		hLen  = 1 // 路径几字节，只为"太长才算坏"那一条留着
+		hLen  = 1 // path byte length, kept only for the "too long is bad" rule
 		hOK   = 2
 	)
 	a := b.a
@@ -1219,23 +1125,14 @@ func envChdir(b *rt) {
 	a.Mark(done)
 	a.MovImm(x64.RAX, 1)
 	b.epilogue()
-	// 路径太长，翻不成宽字符：这一条与 file 那一组同一条答复（10051 号那一句），
-	// 不是"换不成"——摆不进去操作系统的那一侧的确一条路都没问。
+	// Path too long to widen: this reports the same answer as the file group (the code 10051 sentence),
+	// not "cannot convert" - nothing was asked of the OS side, since it could not be placed there at all.
 	a.Mark(bad)
 	b.throwWith(codeBadPath, "sBadPath")
 	b.epilogue()
 }
 
-// @tz_offset()：返回 rax=本地时间比 UTC 快几分钟。
-//
-// GetTimeZoneInformation 那个位置的 Bias 记的是"本地＝UTC 减几分钟"，所以取个负号返回去，
-// 东八区是 480。答 daylight 那一档时再加上 DaylightBias，夏令时就跟着进去了；
-// unknown（这台机器没设时区）只剩 Bias 可用，也照负号返回。
-// 结构体那一侧要 172 字节，帧里的格子摆不下，向堆要一块临时区，问完就归还——
-// 与 str_pad 那几块翻倍的中间文本是同一条做法（块还回链上，下一圈直接拿得回来）。
-// 操作系统答 FAILED 时返回 0：没有时区信息就当没有偏移，不抛。
-//
-// en: @tz_offset(): returns rax = how many minutes local time is ahead of UTC.
+// @tz_offset(): returns rax = how many minutes local time is ahead of UTC.
 // GetTimeZoneInformation's Bias field records "local = UTC minus N minutes", so the sign
 // is flipped on the way out and UTC+8 answers 480. When the daylight rung is answered,
 // DaylightBias is added too so daylight saving comes along; unknown (this machine has no time
@@ -1247,8 +1144,8 @@ func envChdir(b *rt) {
 // information means no offset, and nothing is thrown.
 func tzOffset(b *rt) {
 	const (
-		tBuf  = 0 // 那块临时区（TIME_ZONE_INFORMATION 本身 172 字节，凑到 8 的倍数）
-		tKind = 1 // 操作系统答的那一档
+		tBuf  = 0 // scratch area (TIME_ZONE_INFORMATION is 172 bytes, rounded up to a multiple of 8)
+		tKind = 1 // the variant the OS answered with
 	)
 	a := b.a
 	b.prologue()
@@ -1259,15 +1156,15 @@ func tzOffset(b *rt) {
 
 	b.get(x64.RCX, tBuf)
 	b.impCall("GetTimeZoneInformation")
-	zeroExtend32(b, tKind) // 返回的是 DWORD：洗成无符号才好认 FAILED 那一档
+	zeroExtend32(b, tKind) // the return is a DWORD: treat it as unsigned to recognise the FAILED value
 
-	// Bias 在结构体第 0 格，是有符号 32 位：取出后把符号扩到 64 位（左移 32、算术右移 32）
+	// Bias is slot 0 of the struct and is signed 32-bit: after loading, sign-extend to 64 bits (shift left 32, arithmetic shift right 32)
 	b.get(x64.RAX, tBuf)
 	a.MovZX32(x64.RDX, x64.RAX, 0)
 	a.ShlImm(x64.RDX, 32)
 	a.SarImm(x64.RDX, 32)
 
-	// 答 daylight 那一档时再加上第 168 格的 DaylightBias；standard 与 unknown 只剩 Bias
+	// for the daylight answer also add DaylightBias at slot 168; standard and unknown keep only Bias
 	b.get(x64.RAX, tKind)
 	a.CmpImm(x64.RAX, 2)
 	notDay := b.label()
@@ -1280,16 +1177,16 @@ func tzOffset(b *rt) {
 	a.Mark(notDay)
 
 	b.get(x64.RCX, tBuf)
-	b.call("@free") // 问完了，这个位置里没有要留的东西
+	b.call("@free") // query is done, nothing in this slot needs keeping
 
-	// FAILED（0xFFFFFFFF）那一档：没有时区信息就当没有偏移，返回 0，不抛
+	// FAILED (0xFFFFFFFF): with no time-zone information treat the offset as absent and return 0, without throwing
 	b.get(x64.RAX, tKind)
 	a.MovImm(x64.RCX, int64(0xFFFFFFFF))
 	a.Cmp(x64.RAX, x64.RCX)
 	failed := b.label()
 	a.Jcc(x64.E, failed)
 	a.Mov(x64.RAX, x64.RDX)
-	a.Neg(x64.RAX) // 本地＝UTC 减 Bias 分钟，取负返回的就是"本地快几分钟"
+	a.Neg(x64.RAX) // local = UTC minus Bias minutes, so negating it gives "how many minutes local is ahead"
 	b.epilogue()
 
 	a.Mark(failed)
@@ -1297,11 +1194,7 @@ func tzOffset(b *rt) {
 	b.epilogue()
 }
 
-// @env_cwd()：返回 rax=当前在哪个目录里跑。
-//
-// 与 env_get 同一条两段式：先传空缓冲问要几个宽字符（含结尾那个 0），再按那个数开一块真读。
-//
-// en: @env_cwd(): returns rax = the directory this program is running in. The same
+// @env_cwd(): returns rax = the directory this program is running in. The same
 // two-step as env_get: first ask with an empty buffer how many wide characters are needed
 // (including the terminating zero), then allocate that much and read for real.
 func envCwd(b *rt) {
@@ -1340,12 +1233,7 @@ func envCwd(b *rt) {
 	b.epilogue()
 }
 
-// @sleep(rcx=几毫秒)：让出当前这段时间。
-//
-// 负数先清成 0 再交给 Sleep：那个参数是四个字节无符号的，负的一传过去就成了四十多亿毫秒。
-// 0 也照样传——那一句"等 0 毫秒"本来就是"让出这一次时间片"，这是系统定义的行为。
-//
-// en: @sleep (rcx = milliseconds): yield the current time slice's worth of wait. A negative is
+// @sleep (rcx = milliseconds): yield the current time slice's worth of wait. A negative is
 // zeroed before handing to Sleep: that parameter is a four-byte unsigned number and a negative
 // passed over becomes four billion milliseconds. 0 is still passed - "wait 0 ms" is precisely
 // "yield this time slice", and that is the system's definition.

@@ -92,8 +92,8 @@ console.print(r.go(3), r.step(10))
 	}
 }
 
-// TestFnValueEmptyPositionIsRefused 字段没填函数值时那个位置是 0：照着它调用就是跳进空地址，
-// 这一处按"对着空句柄取成员或调用方法"那一条当场拒绝，位置报的是这一次调用。
+// TestFnValueEmptyPositionIsRefused: an unset function-value slot is 0, so calling it would jump to a
+// null address; this spot is refused on the spot under the "null reference dereference" rule, with the position of this call reported.
 func TestFnValueEmptyPositionIsRefused(t *testing.T) {
 	got, code := run(t, `
 method twice(v:int):int {
@@ -113,13 +113,13 @@ try {
     console.print(code, msg, at)
 }
 `)
-	if !strings.HasPrefix(got, "6\n10092 对着空句柄取成员或调用方法 t.nf 14:21\n") || code != 0 {
+	if !strings.HasPrefix(got, "6\n10092 null reference dereference t.nf:14:21\n") || code != 0 {
 		t.Fatalf("空的那个函数位置没被挡下来：%q 码 %d", got, code)
 	}
 }
 
-// TestFnValueDoesNotGrow 两份负载只差"调用走的是名字还是值"：圈数与每一步的分配完全相同，
-// 向堆累计要过的字节数要一样——函数值那个位置只是一个地址，不另起一块内存。
+// TestFnValueDoesNotGrow: the two workloads differ only in "call through a name or through a value";
+// round counts and every allocation step are identical, and cumulative heap bytes must match - a function-value slot is just an address and allocates no new block.
 func TestFnValueDoesNotGrow(t *testing.T) {
 	const body = `
 method twice(v:int):int {

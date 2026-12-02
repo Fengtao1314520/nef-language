@@ -1,8 +1,8 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// generic_test.go pins that a generic instance reads in the variable view: the shape table row
+// generic_test.go pins that a generic instance reads in the variable view: the runtime type descriptor table row
 // carries the arguments in its name (Cell<int>), a heap block is found either by that written name
-// or - when the annotation only says object - by the type word in its header, while a static
+// or - when the annotation only says object - by the runtime type tag in its header, while a static
 // literal's header holds 0, so only the written name identifies it.
 package debug_test
 
@@ -22,7 +22,7 @@ const (
 
 func newInstTarget() *debug.Target {
 	mem := make([]byte, 0x9000-base)
-	put32(mem, classA-8, 77) // block header: type word
+	put32(mem, classA-8, 77) // block header: runtime type tag
 	put64(mem, classA, 5)    // field v
 	put32(mem, staticLit-8, 0)
 	put32(mem, staticLit-4, 0)

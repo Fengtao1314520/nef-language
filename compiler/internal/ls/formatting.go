@@ -109,9 +109,7 @@ func Formatting(path, text string, opts FormattingOptions) []TextEdit {
 	}}
 }
 
-// lineStarts 是每一行（1 起）在文本里的字节起点。
-//
-// en: lineStarts is the byte offset at which each line (1-based) starts in the text.
+// lineStarts is the byte offset at which each line (1-based) starts in the text.
 func lineStarts(text string) []int {
 	var out []int
 	off := 0
@@ -125,10 +123,7 @@ func lineStarts(text string) []int {
 	}
 }
 
-// rawLen 是一个记号在原文里占的字节数。名字、运算符与数字按记号上的文字数；字符串与字符
-// 记的是解码后的内容，要从开头的引号扫到结尾的引号，转义照词法那一套跳过。
-//
-// en: rawLen is how many bytes a token occupies in the original text. Names, operators and
+// rawLen is how many bytes a token occupies in the original text. Names, operators and
 // numbers count by the text on the token; strings and characters hold decoded content, so the
 // raw span is scanned from the opening quote to the closing one, skipping escapes the way the
 // lexer does.
@@ -159,9 +154,7 @@ func rawLen(text string, start int, t lexer.Tok) int {
 	}
 }
 
-// formatter 攒排好的文本：缩进单位、换行符、写到哪儿了、上一行是不是空行。
-//
-// en: formatter accumulates the laid-out text: the indent unit, the newline, how far it has
+// formatter accumulates the laid-out text: the indent unit, the newline, how far it has
 // written, and whether the previous line was blank.
 type formatter struct {
 	indent    string
@@ -183,31 +176,26 @@ func (f *formatter) indentOf(depth int) string {
 	return strings.Repeat(f.indent, depth)
 }
 
-// leading 排第一颗记号之前的那一段：文件开头的注释行与空行。
-//
-// en: leading lays out the stretch before the first token: comment lines and blank lines at
+// leading lays out the stretch before the first token: comment lines and blank lines at
 // the file's start.
 func (f *formatter) leading(gap string) {
 	segs := strings.Split(gap, "\n")
 	for i, seg := range segs {
 		if i == len(segs)-1 {
-			f.out.WriteString(f.indentOf(0)) // 第一颗记号顶格起
+			f.out.WriteString(f.indentOf(0)) // the first token starts at column zero
 			return
 		}
 		f.commentLine(seg, 0)
 	}
 }
 
-// between 排两颗记号之间的那一段。同一行里没注释就按记号对收空白；跨行就把上一行写完、
-// 中间各行按注释或空行排、下一行按深度缩进。
-//
-// en: between lays out the stretch between two tokens. On one line without a comment the
+// between lays out the stretch between two tokens. On one line without a comment the
 // whitespace follows the token pair; across lines the previous line is closed out, the middle
 // lines are laid out as comments or blanks, and the next line is indented by depth.
 func (f *formatter) between(gap string, prev, cur lexer.Tok, depth int, prevUnary bool) {
 	if !strings.Contains(gap, "\n") {
 		if strings.Contains(gap, "//") || strings.Contains(gap, "/*") {
-			f.out.WriteString(gap) // 行尾注释与代码之间的空白照旧
+			f.out.WriteString(gap) // keep the whitespace between code and a trailing comment as written
 			return
 		}
 		f.out.WriteString(spacing(gap, prev, cur, prevUnary))
@@ -232,10 +220,7 @@ func (f *formatter) between(gap string, prev, cur lexer.Tok, depth int, prevUnar
 	f.out.WriteString(f.indentOf(d))
 }
 
-// trailing 排最后一颗记号之后的那一段：行尾注释留下，后面的注释行与空行排好，
-// 文件最后只留一个换行（那一步在 Formatting 末尾做）。
-//
-// en: trailing lays out the stretch after the last token: a trailing comment stays, following
+// trailing lays out the stretch after the last token: a trailing comment stays, following
 // comment lines and blanks are laid out, and the file keeps a single final newline (that step
 // happens at the end of Formatting).
 func (f *formatter) trailing(gap string) {
@@ -252,9 +237,7 @@ func (f *formatter) trailing(gap string) {
 	}
 }
 
-// commentLine 排空档里的一整行：空行并成一行，注释行按深度缩进，块注释内部照旧。
-//
-// en: commentLine lays out one full line inside a gap: blank lines collapse to one, comment
+// commentLine lays out one full line inside a gap: blank lines collapse to one, comment
 // lines indent by depth, the inside of a block comment stays as written.
 func (f *formatter) commentLine(seg string, depth int) {
 	body := strings.TrimSpace(seg)
@@ -269,15 +252,11 @@ func (f *formatter) commentLine(seg string, depth int) {
 
 func trimRightSpace(s string) string { return strings.TrimRight(s, " \t\r") }
 
-// 控制关键字后面那一对圆括号前有一个空格（`if (`、`for (`），调用与声明后面没有。
-//
-// en: A control keyword's parenthesis pair takes a space before it (`if (`, `for (`); a call's
+// A control keyword's parenthesis pair takes a space before it (`if (`, `for (`); a call's
 // or a declaration's does not.
 var controlKw = map[string]bool{"if": true, "while": true, "for": true, "catch": true, "switch": true}
 
-// 尖括号那四个记号前后的空白不动：类型实参与比较运算共用，词法分不清。
-//
-// en: Whitespace around the four angle-bracket tokens stays: type arguments and comparisons
+// Whitespace around the four angle-bracket tokens stays: type arguments and comparisons
 // share them and lexing cannot tell them apart.
 var angleOps = map[string]bool{"<": true, ">": true, "<<": true, ">>": true}
 
@@ -287,11 +266,7 @@ var binaryOps = map[string]bool{
 	"&": true, "|": true, "^": true,
 }
 
-// spacing 收同一行里两颗记号之间的空白。gap 是原来的空白：拿不准的对（尖括号、冒号后）
-// 照旧，其余按这几条规则。prevUnary 说前一颗是不是一元运算符：是的话后面紧跟操作数，
-// 不留空白。
-//
-// en: spacing tidies the whitespace between two tokens on one line. gap is the original
+// spacing tidies the whitespace between two tokens on one line. gap is the original
 // whitespace: pairs it cannot judge (angle brackets, after a colon) stay as written, the rest
 // follow these rules. prevUnary says the previous token was a unary operator: its operand
 // follows directly, with no whitespace.
@@ -357,10 +332,7 @@ func spacing(gap string, prev, cur lexer.Tok, prevUnary bool) string {
 	return " "
 }
 
-// unaryContext 判前一颗记号后面跟的是不是一个一元运算符：前面是运算符（不是闭合的那几个）、
-// 逗号、或者 return／case／in／until 这几个带表达式的关键字时，后面的 `-`、`!`、`~` 是一元的。
-//
-// en: unaryContext decides whether what follows the previous token is a unary operator: after
+// unaryContext decides whether what follows the previous token is a unary operator: after
 // an operator (not the closing ones), a comma, or the expression-carrying keywords
 // return/case/in/until, a following `-`, `!`, `~` is unary.
 func unaryContext(prev lexer.Tok) bool {

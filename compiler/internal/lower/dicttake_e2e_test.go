@@ -9,7 +9,7 @@ import (
 
 // A take-out spelling for a dict's value position.
 //
-// Reading a position hands back a read-only borrow, so `let one:C = d["甲"]` cannot keep that
+// Reading a position hands back a read-only borrow, so `let one:C = d["key"]` cannot keep that
 // value; a list has `remove_at(position)`, a tree has `json.take`, but a dict's position could
 // only be read, not kept.
 // `d.take(key)` fills that gap: with the key present, the value goes to the name that receives
@@ -85,10 +85,10 @@ for (i:int from 0 until @N@) {
 	}
 }
 
-// TestDictTakeOnValueTypeIsRefused 值类型那一个位置没有"持仓"可摘：编译期拒绝。
+// TestDictTakeOnValueTypeIsRefused: a value-type slot has no held block to take, so checking refuses it.
 //
-// `d["甲"]` 读一次就在自己手上（那是拷贝），要那条记录不在，写 `remove`。这一条落在检查阶段，
-// 所以只编译，不运行。
+// `d["key"]` read once is already in your hands (it is a copy); to take the record out instead,
+// write `remove`. This lands at check time, so this case only compiles and does not run.
 func TestDictTakeOnValueTypeIsRefused(t *testing.T) {
 	src := "let d:dict<string, int> = {\"甲\": 1}\nlet n:int = d.take(\"甲\")\n"
 	if err := compileErr(src); err == nil {

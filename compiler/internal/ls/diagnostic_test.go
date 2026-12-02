@@ -5,8 +5,8 @@
 //
 // Two things easily confused: nf's column is a 1-based **byte** column (advance in
 // internal/lexer/lexer.go adds one for each byte consumed), LSP's character is a 0-based
-// **UTF-16** unit count, so as long as a line has had Chinese or emoji, the two numbers differ by
-// several; the other is that when an error points past the end of a line, a backwards-going
+// **UTF-16** unit count, so as long as a line has had non-ASCII text or emoji, the two numbers
+// differ; the other is that when an error points past the end of a line, a backwards-going
 // squiggle must not be drawn.
 package ls
 
@@ -40,7 +40,7 @@ func TestCheckErrorUnderlinesTheName(t *testing.T) {
 	const text = "method main(): int {\n    let n: int = tru\n    return n\n}\n"
 
 	d := onlyDiag(t, "/p/p1.nf", text)
-	if d.Message != "没有 tru 这个名字" {
+	if d.Message != "undefined name 'tru'" {
 		t.Errorf("the error message is wrong: %s", d.Message)
 	}
 	// Source line 2, column 18 (1-based) is exactly the three letters of tru.
@@ -53,13 +53,13 @@ func TestCheckErrorUnderlinesTheName(t *testing.T) {
 	}
 }
 
-// When there is Chinese and emoji earlier on the same line, the byte column must be converted to
-// a UTF-16 column: 甲乙丙 each count as one position, 😀 counts as two cells.
+// When there is non-ASCII text and emoji earlier on the same line, the byte column must be converted to
+// a UTF-16 column: three CJK ideographs each count as one position, while 😀 counts as two cells.
 func TestByteColumnBecomesUTF16Column(t *testing.T) {
 	const text = "method main(): int {\n    let s: string = \"甲乙😀丙\" + tru\n    return 0\n}\n"
 
 	d := onlyDiag(t, "/p/p4.nf", text)
-	if d.Message != "没有 tru 这个名字" {
+	if d.Message != "undefined name 'tru'" {
 		t.Errorf("the error message is wrong: %s", d.Message)
 	}
 	wantRange(t, d, 1, 30, 33)
@@ -71,29 +71,29 @@ func TestStringLiteralUnderlinesQuotes(t *testing.T) {
 	const text = "method main(): int {\n    let n: int = \"abc\"\n    return n\n}\n"
 
 	d := onlyDiag(t, "/p/p6.nf", text)
-	if d.Message != `这里要的是 int，给的是 string；类型之间不自动转换` {
+	if d.Message != "expected int, got string; types do not convert automatically" {
 		t.Errorf("the error message is wrong: %s", d.Message)
 	}
 	wantRange(t, d, 1, 17, 22)
 }
 
-// 括号漏了，报错落在行尾之后：这时候退一个位置盖住行尾那一个字符，不能画在下一行去。
+// With a missing closing parenthesis the diagnostic sits past end of line: step back one position to cover that line's last character, never draw on the next line.
 func TestErrorPastEndOfLineClampsToLastChar(t *testing.T) {
 	const text = "method main(): int {\n    let n: int = (1 + 2\n    return n\n}\n"
 
 	d := onlyDiag(t, "/p/p2.nf", text)
-	if d.Message != `想要 ")"，实际看到 行尾` {
+	if d.Message != `expected ")", found newline` {
 		t.Errorf("语法错的原文不对：%s", d.Message)
 	}
 	wantRange(t, d, 1, 22, 23)
 }
 
-// 词法错时整个记号流都拿不到，这一条也得画出来，不能一句答复都没有。
+// With a lexical error the whole token stream is unavailable, but this diagnostic must still be drawn rather than returning no answer at all.
 func TestLexerErrorIsStillReported(t *testing.T) {
 	const text = "method main(): int {\n    console.print(\"abc\n    return 0\n}\n"
 
 	d := onlyDiag(t, "/p/p3.nf", text)
-	if d.Message != "字符串没有完成就换行了" {
+	if d.Message != "unterminated string literal" {
 		t.Errorf("词法错的原文不对：%s", d.Message)
 	}
 	if d.Range.Start.Line != 1 {
@@ -113,26 +113,26 @@ func TestCleanProgramHasNoDiagnostics(t *testing.T) {
 	}
 }
 
-// import 那一侧读不进来时，要说清是哪一句 import 找不到文件，别只报"没有这个名字"。
+// When an import cannot be read, say which import failed to find its file, not just "undefined name".
 func TestMissingImportFilePointsAtTheImport(t *testing.T) {
 	const text = "import { half } from \"./gone.nf\"\n\nmethod main(): int {\n    return 0\n}\n"
 
 	got := Diagnostics("/p/main.nf", text)
 	var found *Diagnostic
 	for i, d := range got["/p/main.nf"] {
-		if d.Message == `读不到 ./gone.nf 这个文件` {
+		if d.Message == "cannot read file ./gone.nf" {
 			found = &got["/p/main.nf"][i]
 		}
 	}
 	if found == nil {
-		t.Fatalf("少了那一条读不到文件的诊断：%+v", got["/p/main.nf"])
+		t.Fatalf("missing diagnostic for the unreadable import: %+v", got["/p/main.nf"])
 	}
 	if found.Range.Start.Line != 0 || found.Range.Start.Character != 21 {
-		t.Errorf("该盖住 import 里那个路径，得到 %+v", found.Range)
+		t.Errorf("diagnostic should cover the import path, got %+v", found.Range)
 	}
 }
 
-// 错在 import 进来的那一份文件里时，诊断要按文件分开返回，编辑器才能画到对的那一个页签上。
+// An error inside an imported file must be returned per file so the editor can draw it on the correct tab.
 func TestErrorsAreGroupedByFile(t *testing.T) {
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "main.nf")
@@ -145,26 +145,26 @@ func TestErrorsAreGroupedByFile(t *testing.T) {
 	got := Diagnostics(entry, read(t, mainPath))
 
 	if len(got[entry]) != 0 {
-		t.Errorf("main.nf 本身没错，却有诊断：%+v", got[entry])
+		t.Errorf("main.nf has no error but got a diagnostic: %+v", got[entry])
 	}
 	list := got[other]
 	if len(list) != 1 {
-		t.Fatalf("util.nf 上该有一条诊断，实际 %d 条：%+v", len(list), list)
+		t.Fatalf("util.nf should have one diagnostic, got %d: %+v", len(list), list)
 	}
-	if list[0].Message != "没有 nope 这个名字" {
-		t.Errorf("报错原话不对：%s", list[0].Message)
+	if list[0].Message != "undefined name 'nope'" {
+		t.Errorf("diagnostic message is wrong: %s", list[0].Message)
 	}
 	if list[0].Range.Start.Line != 1 || list[0].Range.Start.Character != 19 {
-		t.Errorf("行列不对：%+v", list[0].Range)
+		t.Errorf("diagnostic position is wrong: %+v", list[0].Range)
 	}
 	if len(got) != 2 {
-		t.Errorf("该只有这两份文件有账，得到 %d 份：%v", len(got), got)
+		t.Errorf("expected diagnostics for exactly two files, got %d: %v", len(got), got)
 	}
 }
 
-// 整块挂名那一句 `import greet from "libs/greet"` 走的是 pkgload 那套规则：那一个
-// 路径是一个目录或一份容器，不是一份 .nf 文件。装载自己另算一份路径就会说"读不到 libs/greet
-// 这个文件"，而命令行那一条编得过——两处各算各的就会出现这种不一致。
+// The whole-module form `import greet from "libs/greet"` follows pkgload rules: that
+// path is a directory or a container, not a .nf file. If the loader computes a different path it says "cannot read libs/greet
+// file" while the CLI compiles fine - the two paths must agree.
 func TestPackageImportFollowsTheLoaderRules(t *testing.T) {
 	dir := t.TempDir()
 	writeIn(t, dir, filepath.Join("libs", "greet", "nf.json"), `{"name":"greet","version":"1.0.0"}`)
@@ -175,8 +175,8 @@ func TestPackageImportFollowsTheLoaderRules(t *testing.T) {
 
 	got := Diagnostics(entry, src)
 	for _, d := range got[entry] {
-		if strings.Contains(d.Message, "读不到") {
-			t.Errorf("那一条路径是包目录，不该说读不到：%s", d.Message)
+		if strings.Contains(d.Message, "cannot read") {
+			t.Errorf("package directory should not be reported as unreadable: %s", d.Message)
 		}
 	}
 	var inside []Diagnostic
@@ -185,8 +185,8 @@ func TestPackageImportFollowsTheLoaderRules(t *testing.T) {
 			inside = list
 		}
 	}
-	if len(inside) != 1 || inside[0].Message != "没有 gone 这个名字" {
-		t.Fatalf("包里那一句该报在 libs/greet/greet.nf 上，实际分到的文件与诊断：%+v", got)
+	if len(inside) != 1 || inside[0].Message != "undefined name 'gone'" {
+		t.Fatalf("error should be reported in libs/greet/greet.nf; got %+v", got)
 	}
 }
 
@@ -194,7 +194,7 @@ func writeIn(t *testing.T, dir, rel, text string) {
 	t.Helper()
 	full := filepath.Join(dir, rel)
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		t.Fatalf("开目录 %s 失败：%v", filepath.Dir(full), err)
+		t.Fatalf("cannot create directory %s: %v", filepath.Dir(full), err)
 	}
 	write(t, full, text)
 }
@@ -202,7 +202,7 @@ func writeIn(t *testing.T, dir, rel, text string) {
 func write(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-		t.Fatalf("写 %s 失败：%v", path, err)
+		t.Fatalf("cannot write %s: %v", path, err)
 	}
 }
 
@@ -210,7 +210,7 @@ func read(t *testing.T, path string) string {
 	t.Helper()
 	src, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("读 %s 失败：%v", path, err)
+		t.Fatalf("cannot read %s: %v", path, err)
 	}
 	return string(src)
 }

@@ -84,7 +84,7 @@ file.append(where, body)
 console.print(file.read(where), length(body), length(where) > 0)
 file.remove(where)
 `)
-	want := "借一下\n借一下\n 4 true\n" // 读回来的那份自带两个换行，`body` 是四个字（三汉字＋一个换行）
+	want := "借一下\n借一下\n 4 true\n" // the read-back value carries two newlines, and `body` is four characters (three characters plus one newline)
 	if got != want || code != 0 {
 		t.Fatalf("借用不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}

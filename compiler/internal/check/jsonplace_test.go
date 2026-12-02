@@ -2,9 +2,9 @@
 
 // jsonplace_test.go covers Json entering containers, generic instances and class fields.
 // Two places used to refuse it: a container position's shape and dismantling relied on a runtime
-// type word that a Json node did not carry, and a class field holding Json only failed later, at
-// emit time, with "the backend does not do this yet". The shape table now always has its KindJson
-// row (printing nef.json.render, dismantling nef.json.free), and a container's type word names
+// runtime type tag that a Json node did not carry, and a class field holding Json only failed later, at
+// emit time, with "the backend does not do this yet". The runtime type descriptor table now always has its KindJson
+// row (printing nef.json.render, dismantling nef.json.free), and a container's runtime type tag names
 // the container itself rather than its element, so all three places accept it; keys still hash by
 // identity, the same rule as a class.
 package check

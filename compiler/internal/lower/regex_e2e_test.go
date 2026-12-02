@@ -9,10 +9,10 @@ import (
 	"neflang.org/nf/internal/rtre"
 )
 
-// nfLit 把一个原始字符串转成一段 Nef 文本字面量。
+// nfLit turns a raw string into a Nef text literal.
 //
-// 文本字面量认识的转义只有五个（\n \t \" \\ \uXXXX），所以式子里的反斜杠在源文件里
-// 要写两遍——`"\\d+"` 表示式子 `\d+`。这个 helper 就是替测试把这件事做对。
+// A text literal recognizes only five escapes (\n \t \" \\ \uXXXX), so a backslash in the pattern must be
+// written twice in the source - `"\\d+"` means the pattern `\d+`. This helper gets that right for the tests.
 func nfLit(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
@@ -34,10 +34,10 @@ func nfLit(s string) string {
 	return b.String()
 }
 
-// TestRegexRun 是四条成员各运行一遍真实产物。期望串来自实际运行结果。
+// TestRegexRun runs a real executable once for each of the four members; expected strings come from actual runs.
 //
-// 挑的用例覆盖三条规则：`.` 匹配一个码点（汉字算一个）、`|` 先写的分支优先、
-// 能匹配空串的式子不逐码点拆开占位。
+// The cases cover three rules: `.` matches one code point (a Han character counts as one), `|` prefers the
+// earlier branch, and a pattern that can match empty is not split into one placeholder per code point.
 func TestRegexRun(t *testing.T) {
 	got, code := run(t, `let s:string = "let total:int = 42"
 console.print(regular_expression.matches(s, "\\d+"), "|", regular_expression.matches(s, "^[a-z]+"), "|", regular_expression.matches(s, "\\w+:\\w+"))
@@ -60,11 +60,11 @@ console.print(regular_expression.matches("甲乙", "^.乙$"), "|", regular_expre
 	}
 }
 
-// TestRegexMatchesReference 用 internal/rtre 的参考实现作对照表：同一批式子、同一批文本，
-// 产物跑出的 match／find／replace／split 必须与它逐字一致。
+// TestRegexMatchesReference uses the reference implementation in internal/rtre as a lookup table: for the same patterns and
+// texts, the executable's match/find/replace/split results must agree byte for byte.
 //
-// 这一组是这个匹配器的主要测试——手写期望串只能固定几个点，逐项比对能覆盖
-// 优先级、贪婪、空匹配、字符组、锚、码点这些全部行为。
+// This group is the main test of the matcher: hand-written expectations pin only a few points, while comparing
+// item by item covers precedence, greediness, empty matches, character classes, anchors, and code points.
 func TestRegexMatchesReference(t *testing.T) {
 	pats := []string{
 		`\d+`, `\w+`, `\s`, `\S+`, `[a-z]+`, `[^a-z]`, `a|b`, `ab|a`, `(a|b)+`, `(甲|乙)`,
@@ -75,7 +75,7 @@ func TestRegexMatchesReference(t *testing.T) {
 		`let total:int = 42`, `甲,乙,丙`, `a1b2c3`, `2026-10-01`, `中文 混着 english 一起`,
 		`one two three`, `aaaab`, `...---...`, `X`, ``, `a@b`, `abab`,
 	}
-	// 一次跑一批：单个产物进程处理整行断言，省去几十次 build 的开销
+	// One executable handles a whole batch of assertions, avoiding the cost of dozens of builds for individual cases.
 	var src strings.Builder
 	for _, pat := range pats {
 		for _, text := range texts {
@@ -97,7 +97,7 @@ func TestRegexMatchesReference(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("跑出来的码是 %d，输出：\n%s", code, got)
 	}
-	// 期望串按同一顺序现拼一遍：每段对应一条 print，产物逐行输出
+	// Expected strings are assembled in the same order: one segment per print, with the executable emitting one line each in that order.
 	var exp strings.Builder
 	for _, pat := range pats {
 		re, err := rtre.Compile(pat)
@@ -127,7 +127,7 @@ func boolLine(b bool) string {
 	return "false\n"
 }
 
-// commonPrefixLines 返回两侧从头起相同的行数：逐项比对失败时先看这个数，比读两段长字符串容易。
+// commonPrefixLines returns the number of identical leading lines: on a mismatch this is easier to read than two long strings.
 func commonPrefixLines(a, b string) int {
 	al, bl := strings.SplitAfter(a, "\n"), strings.SplitAfter(b, "\n")
 	n := 0
@@ -140,37 +140,37 @@ func commonPrefixLines(a, b string) int {
 	return n
 }
 
-// TestRegexNamesBadPatterns 固定 10071 号：不支持的写法要当场点名，不许悄悄当成字面字符吞掉。
+// TestRegexNamesBadPatterns pins 10071: unsupported syntax must be named on the spot, never silently swallowed as a literal character.
 func TestRegexNamesBadPatterns(t *testing.T) {
 	for _, one := range []struct{ pat, msg string }{
 		{`a{2,3}`, "{m,n}"},
-		{`a*?`, "量词"},
+		{`a*?`, "quantifier"},
 		{`(?i)ab`, "(?...)"},
 		{`()`, "(?...)"},
-		{`\1`, "反向引用"},
-		{`\b`, "词边界"},
-		{`(a`, "括号没配上"},
-		{`a)`, "括号没配上"},
-		{`[a`, "收尾的 ]"},
-		{`[z-a]`, "范围反了"},
+		{`\1`, "backreference"},
+		{`\b`, "word boundaries"},
+		{`(a`, "unbalanced parentheses"},
+		{`a)`, "unbalanced parentheses"},
+		{`[a`, "missing the closing ]"},
+		{`[z-a]`, "range is reversed"},
 		{`[\D]`, "\\D \\W \\S"},
-		{`\`, "反斜杠收尾"},
-		{`*a`, "量词前面"},
-		{``, "是空的"},
+		{`\`, "ends with a backslash"},
+		{`*a`, "quantifier has nothing to quantify"},
+		{``, "pattern is empty"},
 	} {
 		got, code := run(t, "console.print(regular_expression.matches(\"甲1\", "+nfLit(one.pat)+"))\n")
-		if code != 1 || !strings.Contains(got, "出错了（10071）") {
-			t.Errorf("%q 该报 10071 号：got %q 码 %d", one.pat, got, code)
+		if code != 1 || !strings.Contains(got, "error (10071)") {
+			t.Errorf("%q 该报 10071 号: got %q 码 %d", one.pat, got, code)
 			continue
 		}
 		if !strings.Contains(got, one.msg) {
-			t.Errorf("%q 该点名到 %q：got %q", one.pat, one.msg, got)
+			t.Errorf("%q 该点名到 %q: got %q", one.pat, one.msg, got)
 		}
 	}
 }
 
-// TestRegexEmptyPatternIsRuntime 验证：正则式子是运行期的值，写错的式子无法在编译期拒绝。
-// 接住它的是 catch，拿到的错误码是 10071。
+// TestRegexEmptyPatternIsRuntime checks that a pattern is a run-time value, so a bad pattern cannot be refused at check time.
+// It is caught by catch, with error code 10071.
 func TestRegexCatchSees71(t *testing.T) {
 	got, code := run(t, `let pat:string = "a{2}"
 try {
@@ -185,8 +185,8 @@ try {
 	}
 }
 
-// TestRegexAnchorsAndCodepoints 验证"一切按码点走"的规则：`.` 与 `[^x]` 匹配的都是一个码点，
-// 汉字不会被拆成三个字节各算一次；`\w` 只匹配 ASCII，汉字不在其内。
+// TestRegexAnchorsAndCodepoints checks the "all code points" rule: `.` and `[^x]` each match one code point,
+// and a Han character is never counted as three bytes; `\w` covers ASCII only and excludes Han characters.
 func TestRegexAnchorsAndCodepoints(t *testing.T) {
 	got, code := run(t, `console.print(regular_expression.replace("甲乙", "[^甲]", "#"))
 console.print(regular_expression.matches("甲", "."), "|", regular_expression.matches("甲乙", "^..$"), "|", regular_expression.matches("甲", "^...$"))

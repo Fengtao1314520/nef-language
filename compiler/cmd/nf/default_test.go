@@ -74,6 +74,6 @@ inside()
 	// 18 = 10 + 2*4; 9 = 1 + 2*4; 20 = 40/2; turn twice, each adding STEP(=2) -> 2 4
 	// The three lines in the function body: 10 = 2 + 2*4; 20 = 40/2; 2 = 0 + STEP
 	if got != "18\n9\n20\n2 4\n10\n20\n2\n" {
-		t.Fatalf("defaults should read the const in the callee's file; got %q, want seven lines "18 9 20 2 4 10 20 2"", got)
+		t.Fatalf("defaults should read the const in the callee's file; got %q, want seven lines \"18 9 20 2 4 10 20 2\"", got)
 	}
 }

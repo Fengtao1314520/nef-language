@@ -1,12 +1,12 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
-// listremove_e2e_test.go 覆盖 `list`.remove(值)` 的两条相等判据。
+// listremove_e2e_test.go covers the two equality rules of `list`.remove(value).
 //
-// 运行期"怎么算相等"的模式与 @key_eq 同一条规则：**0 比那 64 位，1 比文本内容**。
-// 此前 @list_remove 头上判反了方向，两种元素类型各出一种错误：数字 list 按文本比较
-//（把 1、2、3 当指针读，有时当场段错误，有时读错位置也不报错），文本 list 只按句柄判断
-//（`xs.remove(当场算出的同一个串)` 删不掉，只有相同字面量才命中）。
-// 这条测试源于实战样例一轮的实际运行——此前只有 hashset／dict 的 remove 有测试，`list` 一条没有。
+// At run time, "what counts as equal" follows the same rule as @key_eq: **0 compares the 64 bits, 1 compares text content**.
+// @list_remove used to have this reversed, producing one error for each element kind: a numeric list compared text
+// (reading 1, 2, 3 as pointers, sometimes faulting on the spot and sometimes reading the wrong place silently), while a text list compared handles only
+// (`xs.remove(an identically computed string)` could not remove anything; only the same literal matched).
+// This test came from a real sample run - previously only hashset/dict remove had coverage, and `list` had none.
 
 package lower_test
 
@@ -54,12 +54,12 @@ console.print(length(xs))
 	}
 }
 
-// TestListRemoveFreesTheRemovedOne 覆盖一处已修复的泄漏：`xs.remove(值)` 删掉的那个元素
-// 被后面的元素盖住，语言里再没有名字指着它，当时无人析构——两万圈每轮留一块（实测峰值 800,224 字节，
-// 同一段代码不删是 264）。现在 @list_remove 返回那个句柄，降级按元素形状当场析构。
+// TestListRemoveFreesTheRemovedOne covers a fixed leak: the element removed by `xs.remove(value)`
+// was overwritten by the following elements and no name pointed at it, so it was never destroyed - 20,000 rounds left one block each time (measured peak 800,224 bytes,
+// versus 264 for the same code without removal). Now @list_remove returns that handle and lowering destroys it according to the element's shape.
 //
-// 第二条用例覆盖挪动完成后的尾部位置：那个位置与新的最后一个位置指向同一块，不抹零就有两个持有者，
-// 这只 list 析构时会把同一块析构两次。删到只剩一个位置、再删掉最后一个位置，是同时遇到这两件事的最短写法。
+// The second case covers the tail slot after the move: that slot and the new last slot point to the same block, and without
+// zeroing it there would be two holders, so destroying this list would destroy the same block twice. Removing down to one slot and then removing the last one is the shortest way to hit both.
 func TestListRemoveFreesTheRemovedOne(t *testing.T) {
 	got, code := run(t, `
 let xs:list<string> = ["甲", "乙", "丙"]
@@ -82,7 +82,7 @@ console.print(ns)
 		t.Fatalf("删掉之后剩下的与再往里添不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 
-	// heapAt 会把 NEF_HEAP 设进这一条测试的子进程，跑完再比对别的输出就会多出一行，所以放最后
+	// heapAt sets NEF_HEAP in this test's child process; comparing other output afterwards would add an extra line, so this check runs last
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {
     let xs:list<string> = ["甲乙" + "丙丁", "尾"]
@@ -93,9 +93,9 @@ for (i:int from 0 until 20000) {
 	}
 }
 
-// TestRemoveAnswersBoolean 覆盖三种容器的 remove 现在都答 boolean：删成 true，没删成 false。
-// 值类型那一路最容易判错——被删掉的那个值本身就可能就是 0，与"没删成"的 0 分不开，
-// 所以那一档走的是专门答 1／0 的例程（@list_remove_flag／@map_remove_flag）。
+// TestRemoveAnswersBoolean checks that remove on all three containers now answers boolean: true when something was removed, false otherwise.
+// The value-type path is easiest to get wrong - the removed value itself may be 0, indistinguishable from the 0 meaning "nothing removed",
+// so that band uses dedicated routines answering 1/0 (@list_remove_flag/@map_remove_flag).
 func TestRemoveAnswersBoolean(t *testing.T) {
 	got, code := run(t, `
 let xs:list<int> = [0, 1]
@@ -120,7 +120,7 @@ console.print(names.remove("甲"), length(names))
 	}
 }
 
-// TestRemoveBooleanFreesLikeBefore 复核答 boolean 之后，删掉的那一份照样当场析构。
+// TestRemoveBooleanFreesLikeBefore rechecks that after answering boolean, the removed value is still destroyed on the spot.
 func TestRemoveBooleanFreesLikeBefore(t *testing.T) {
 	if used := heapAt(t, `
 for (i:int from 0 until 20000) {

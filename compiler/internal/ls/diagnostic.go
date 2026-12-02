@@ -76,7 +76,7 @@ func (u *unit) at(line, col int, msg string) Diagnostic {
 	if end != start {
 		return diag(line-1, start, end, msg)
 	}
-	// 零宽的那几种（落在行尾之后、落在 EOF 上）退一个位置，盖住行尾最后一个字符。
+	// Zero-width spans (past end of line, or at EOF) step back one position to cover the last character on the line.
 	if byteCol == 0 {
 		return diag(line-1, 0, utf16Len(text), msg)
 	}
@@ -93,12 +93,7 @@ func diag(line, from, to int, msg string) Diagnostic {
 	}
 }
 
-// Diagnostics 从内存里这一份文本走完 词法 → 语法 → 静态检查，返回按文件分开的诊断。
-//
-// 当前这一份文件不读盘；`import` 指到的那些才从盘上读，读不进来就在这一句 import 上记一条。
-// 返回的表里每一参与的文件都有一个键（哪怕那一份没问题），为的是编辑器能把上一轮的波浪线擦掉。
-//
-// en: Diagnostics runs lexer, parser and static check over the text held in memory and returns
+// Diagnostics runs lexer, parser and static check over the text held in memory and returns
 // diagnostics grouped by file. The current file is not read from disk; only the files `import`
 // points at are, and one that cannot be read is noted on that import line. Every file that took
 // part gets a key in the returned table, even a clean one, so the editor can erase last round's
@@ -119,8 +114,8 @@ func Diagnostics(path, text string) map[string][]Diagnostic {
 		}
 		out[file] = append(out[file], u.at(e.Line, e.Col, e.Msg))
 	}
-	// 检查过了还可能在降级时拒掉（例如标准库名单没对齐）。这些拒绝现在也带行列，
-	// 编辑器里能直接指出位置；检查已经报错时不叠加降级的连锁错误。
+	// A check may pass and still be rejected by lowering (for example, mismatched standard-library lists). Those rejections now carry line and column,
+	// so the editor can point at the place; when checking has already reported an error, lower's cascading errors are not added.
 	if len(checkErrs) == 0 {
 		for file, ds := range lowerDiags(fe) {
 			out[file] = append(out[file], ds...)
@@ -137,13 +132,7 @@ func Diagnostics(path, text string) map[string][]Diagnostic {
 	return out
 }
 
-// lowerDiags 跑一遍降级，把带位置的拒绝也画成波浪线。
-//
-// 检查已经报错时调用方不会走这里（降级那份程序是残缺的，报出来只会是连锁错误）。
-// 位置为 0 的整程序级错误附加到入口文件第一行；Source 用 nf-lower 区分，编辑器里看得出
-// 这一条是后端能力问题，不是语言规则写错。
-//
-// en: lowerDiags runs lowering once and turns its positioned refusals into squiggles. The caller
+// lowerDiags runs lowering once and turns its positioned refusals into squiggles. The caller
 // skips this when checking already failed - lowering a broken program only produces cascading
 // errors. Whole-program errors with no position go to line one of the entry file, and Source
 // says nf-lower so the editor can tell a backend gap from a language-rule mistake.
@@ -173,10 +162,7 @@ func lowerDiags(fe *front) map[string][]Diagnostic {
 	return out
 }
 
-// front 是一份文本走完词法与语法的结果，加上这一趟参与检查的那几份文件。
-// early 非空说的是前两步就过不去：那时候没有程序可查，波浪线只有那一条。
-//
-// en: front is the result of lexing and parsing one text, plus the files that took part in this
+// front is the result of lexing and parsing one text, plus the files that took part in this
 // pass. A non-empty early means the first two steps already failed: there is no program to
 // check then, and the only squiggle is that one.
 type front struct {
@@ -189,10 +175,7 @@ type front struct {
 	early     *Diagnostic
 }
 
-// frontEnd 是波浪线、补全与悬停共用的那一次装载：三份算法要的是同一份文本、同一套 import 找法，
-// 各写一遍迟早会漂。
-//
-// en: frontEnd is the single load shared by squiggles, completion and hover: all three want the
+// frontEnd is the single load shared by squiggles, completion and hover: all three want the
 // same text and the same import resolution, and writing it three times would drift.
 func frontEnd(path, text string) *front {
 	entry := &unit{lines: splitLines(text)}
@@ -212,15 +195,13 @@ func frontEnd(path, text string) *front {
 	}
 	fe.prog = &check.Program{Entry: path, Files: []*ast.File{f}}
 	fe.missing = loadImports(fe.prog, fe.units, map[string]bool{path: true}, pkgload.New(), f, "")
-	// 结论表要留给降级的那一次判定用：Diagnostics 只在检查全过时才跑 lower。
+	// The fact table is kept for lowering's own decision: Diagnostics runs lower only when checking has fully passed.
 	fe.checkErrs, fe.facts = check.RunWithFacts(fe.prog, true)
 	return fe
 }
 
-// inspect 走完前端并留下结论表：补全与悬停问的是"检查器算出了什么"，不是"哪里报错"。
-// 过不去词法语法时返回 nil——那一句写到一半，检查器根本没机会算出点号左边是什么类型。
-//
-// en: inspect runs the front end and keeps the resulting tables: completion and hover ask "what
+// inspect runs the front end and keeps the fact table: completion and hover ask "what did the checker compute?", not "where are the errors?".
+// inspect runs the front end and keeps the resulting tables: completion and hover ask "what
 // did the checker compute", not "where did it error". It returns nil when lexing or parsing
 // fails - a half-written statement never gives the checker a chance to work out the type left
 // of the dot.
@@ -237,14 +218,7 @@ type plain struct {
 	msg       string
 }
 
-// loadImports 递归把 import 指到的文件读进来，连它们自己的 import 一起读。
-//
-// 读不进来（没有这个文件、词法或语法过不去）只在这一句 import 上记一条，不去拦别的文件：
-// 新建一份还没写的文件是最常见的写法，这时候要的是一行提示，不是一屏"没有 xxx 这个名字"。
-//
-// root 是这一份文件所属的包根（工程自己的文件为空），整块挂名那一种引入由 pk 解析。
-//
-// en: loadImports recursively reads the files import points at, together with their own
+// loadImports recursively reads the files import points at, together with their own
 // imports. A file that cannot be read (missing, or failing lex or parse) is noted on that
 // import line only and does not block the other files: creating a new file before writing it is
 // the most common case, and what is wanted then is one hint, not a screen full of "no such name
@@ -280,8 +254,8 @@ func loadImports(prog *check.Program, units map[string]*unit, seen map[string]bo
 			}
 			continue
 		}
-		// 这一句不去盘上找：不是 ./ 或 ../ 开头的路径，检查那一侧会把它说清楚，
-		// 这里再画一条"读不到"只会盖掉那句更有用的话。
+		// This statement is not looked up on disk: a path that does not start with ./ or ../ is explained by the checker,
+		// and adding a "cannot read" here would only cover up that more useful message.
 		if !check.IsLocalImportPath(imp.Path) {
 			continue
 		}
@@ -290,15 +264,15 @@ func loadImports(prog *check.Program, units map[string]*unit, seen map[string]bo
 			continue
 		}
 		seen[target] = true
-		bad := plain{line: imp.PathPos.Line, col: imp.PathPos.Col, msg: "读不到 " + imp.Path + " 这个文件"}
+		bad := plain{line: imp.PathPos.Line, col: imp.PathPos.Col, msg: "cannot read file " + imp.Path}
 
 		g, u, ok := parseFile(pk, target)
 		if !ok {
 			missing = append(missing, bad)
 			continue
 		}
-		// 包里的文件引包内另一片才算这个包的东西；伸到包外面去的不能登记成这个包的，
-		// 否则"包里的文件只能引同一个包里的文件"这一条在编辑器里画不出来。
+		// Only a file inside the same package belongs to it; files outside the package must not be registered as package files,
+		// otherwise "a file in a package may import only files in the same package" cannot be drawn in the editor.
 		next := root
 		if root != "" && !strings.HasPrefix(target, root+"/") {
 			next = ""
@@ -313,10 +287,7 @@ func loadImports(prog *check.Program, units map[string]*unit, seen map[string]bo
 	return missing
 }
 
-// parseFile 读一份源文件并走完词法与语法。读不到、过不去都返回 ok 为假：
-// 编辑器这一侧只想知道"这一句 import 有没有东西可画"。
-//
-// en: parseFile reads one source file and runs lex and parse. An unreadable file or a failure
+// parseFile reads one source file and runs lex and parse. An unreadable file or a failure
 // returns a false ok: the editor side only wants to know whether this import line has anything
 // to draw.
 func parseFile(pk *pkgload.Loader, path string) (*ast.File, *unit, bool) {
@@ -336,10 +307,8 @@ func parseFile(pk *pkgload.Loader, path string) (*ast.File, *unit, bool) {
 	return g, &unit{lines: lines, widths: tokenWidths(lines, toks)}, true
 }
 
-// tokenWidths 记下每个记号在源码里占几个字节。文本与字符字面量的 Text 是解码后的内容，
-// 与源码那一侧的长度不等，所以那两样要照着源码重新数一遍引号。
-//
-// en: tokenWidths records how many bytes each token occupies in the source. The Text of a
+// tokenWidths records how many bytes each token occupies in the source. Text and character literals hold decoded content in Text,
+// tokenWidths records how many bytes each token occupies in the source. The Text of a
 // string and of a character literal is the decoded content, whose length differs from the
 // source form, so those two kinds are re-counted against the source including the quotes.
 func tokenWidths(lines []string, toks []lexer.Tok) map[[2]int]int {
@@ -359,10 +328,7 @@ func tokenWidths(lines []string, toks []lexer.Tok) map[[2]int]int {
 	return w
 }
 
-// quotedLen 从 line 的第 from 个字节（那应当是一个引号）数到配对的引号，两头都算进去；
-// 数不出来就算到行尾。
-//
-// en: quotedLen counts from byte `from` of line (which should be a quote) to the matching
+// quotedLen counts from byte `from` of line (which should be a quote) to the matching
 // quote, counting both ends; if no match is found it counts to the end of the line.
 func quotedLen(line string, from int) int {
 	if from < 0 || from >= len(line) {
@@ -388,9 +354,7 @@ func lineAt(lines []string, line int) string {
 	return lines[line-1]
 }
 
-// splitLines 按词法那一侧的行切法切：换行结束一行，行尾那个 \r 不算进列。
-//
-// en: splitLines splits the way the lexer does: a line feed ends a line and the trailing \r
+// splitLines splits the way the lexer does: a line feed ends a line and the trailing \r
 // does not count into the column.
 func splitLines(text string) []string {
 	var out []string
@@ -428,19 +392,15 @@ func utf16Len(s string) int {
 	return n
 }
 
-// prevRuneStart 返回 pos 之前那一个字符的起始字节；pos 是 0 起的字节位，且大于 0。
-//
-// en: prevRuneStart returns the starting byte of the character before pos, where pos is a
+// prevRuneStart returns the starting byte of the character before pos, where pos is a
 // 0-based byte offset greater than 0.
 func prevRuneStart(s string, pos int) int {
 	_, size := utf8.DecodeLastRuneInString(s[:pos])
 	return pos - size
 }
 
-// errPos、errCol、errText 从词法与语法那两种错误里取行列与原文；
-// 取不到就退回第一行第一列，把错误对象的话原样当报错文字。
-//
-// en: errPos, errCol and errText pull line, column and the original text out of the two kinds
+// errPos, errCol and errText take the line, column and original text from lexical and syntax errors;
+// errPos, errCol and errText pull line, column and the original text out of the two kinds
 // of lexer and parser errors; when they cannot, the fallback is line 1 column 1 with the error
 // object's message as the reported text.
 func errPos(err error) int {

@@ -503,7 +503,7 @@ func condFor(op string) (x64.Cond, error) {
 	case ">=":
 		return x64.GE, nil
 	}
-return 0, fmt.Errorf("unrecognized comparison operator %q", op)
+	return 0, fmt.Errorf("unrecognized comparison operator %q", op)
 }
 
 func (e *em) cmp(x *ir.Cmp) error {
@@ -780,7 +780,7 @@ func (e *em) callee(name string) (x64.Label, error) {
 	if l, ok := e.fn[name]; ok {
 		return l, nil
 	}
-return 0, fmt.Errorf("function %s not found", name)
+	return 0, fmt.Errorf("function %s not found", name)
 }
 
 // into moves a value into the general-purpose register reg.

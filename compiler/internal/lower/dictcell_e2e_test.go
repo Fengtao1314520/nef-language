@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Forms like `d["甲"].n = 4` previously could not reach runtime: `placeOf` took the first type
+// Forms like `d["key"].n = 4` previously could not reach runtime: `placeOf` took the first type
 // inside the container's angle brackets as "the type stored in the slot", which for a dict is the
 // key type. Reading back the key type, lowering went to its field table looking for `n`, and
 // reported "string has no field n: the field table given by the frontend does not match" - the

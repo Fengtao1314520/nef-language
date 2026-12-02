@@ -69,7 +69,7 @@ console.print(use(acc))
 }
 
 // TestAnonymousArgFreedAtCallSite covers the **nameless** half: `use([1, 2, 3])`,
-// `count("甲" + "乙")`, `hold(new Bag(n: i))` - a block freshly created by an expression, with no
+// `count("a" + "b")`, `hold(new Bag(n: i))` - a block freshly created by an expression, with no
 // second holder besides the call-site position register, and the callee does not take it, so the
 // call layer registers it and releases it at the block tail (this family previously leaked whole
 // blocks).
@@ -93,7 +93,7 @@ for (i:int from 0 until 2000) {
 }
 console.print(total)
 `
-	// 一圈 3 + 2 = 5
+	// 3 + 2 = 5 per round
 	out, used := runHeap(t, src)
 	if strings.TrimSpace(out) != "10000" {
 		t.Fatalf("没名字的新造一块跑两千圈数不对：%q", out)
@@ -101,8 +101,8 @@ console.print(total)
 	if used > 1<<20 {
 		t.Fatalf("交出去的三处都该有持有者，两千圈不该涨出最初那一块：%d 字节", used)
 	}
-	// 中间码那一侧：调用点上那个位置是本层唯一的一笔持有者（同一条路径可能执行三回——
-	// 溢出退出清理代码、块尾、帧内清理记录，每回释放完都把那个位置抹成 0，所以数的是位置不是笔数）。
+	// On the IR side, the slot at the call site is the only holder at this layer (the same path may be
+	// taken three times - exit-cleanup code, end of body, and the frame cleanup record - and each release zeroes the slot, so the count is of slots, not of releases).
 	top := findFn(progOf(t, `
 method use(xs:list<int>):int {
     return length(xs)
@@ -116,13 +116,13 @@ console.print(total)
 	}
 }
 
-// TestAnonymousArgKeptFreedAtReceiver 覆盖转手规则的另一面：式子当场新造的那一块被容器接走，
-// 再从容器里摘出来交给一个名字 ⇒ 新造它的那一处不许当场释放（释放过早），
-// 而 `got` 那个位置登记成持有者、块尾释放。
-//
-// 两头都要固定：输出照旧正确（当场释放就会读到已析构的块），块尾那一笔也必须在。
-// 旧规则里那条"被调方把参数原样 return 出来"已经走不通（实参是只读借用），
-// 而系统句柄与 `thread.start` 那两处接手在别的用例里覆盖。
+// TestAnonymousArgKeptFreedAtReceiver covers the other side of the handover rule: a block freshly
+// created by an expression is taken in by a container, then taken out and handed to a name ⇒ the
+// creation site must not release it on the spot (that would be too early), while the `got` slot is
+// registered as holder and released at end of body.
+// Both ends are pinned: output stays correct (an early release would read a destroyed block), and the
+// end-of-body release is present. The old "callee returns the argument unchanged" line no longer
+// `thread.start`, are covered elsewhere.
 func TestAnonymousArgKeptFreedAtReceiver(t *testing.T) {
 	src := `
 let total:int = 0
@@ -134,7 +134,7 @@ for (i:int from 0 until 500) {
 }
 console.print(total)
 `
-	// 一圈 2 + i：500×2 + (0+1+…+499) = 1000 + 124750
+	// 2 + i per round: 500×2 + (0+1+...+499) = 1,000 + 124,750
 	got, code := run(t, src)
 	if want := "125750\n"; got != want || code != 0 {
 		t.Fatalf("被调方带走的写法被多还了一笔：\n got %q 码 %d\nwant %q", got, code, want)
@@ -144,7 +144,7 @@ console.print(total)
 	}
 }
 
-// keys 把 map 的键摊平成切片，让报错更短。
+// keys flattens a map's keys into a slice to make the error shorter.
 func keys(m map[string]bool) []string {
 	var out []string
 	for k := range m {
@@ -153,7 +153,7 @@ func keys(m map[string]bool) []string {
 	return out
 }
 
-// destroysIn 数这一个函数里有几笔 nef.destroy。
+// destroysIn counts how many nef.destroy releases are in this one function.
 func destroysIn(fn *ir.Func) int {
 	n := 0
 	for _, in := range fn.Body {
@@ -164,21 +164,21 @@ func destroysIn(fn *ir.Func) int {
 	return n
 }
 
-// TestKeptArgNotFreedByCaller 反向验证：值交出去之后源位置那一笔都不许多还——
-// 写进容器的那个位置、写进 class 的字段、交进另一条线程的入口、装进盒子，四处都是接手的位置，
-// 那块内存从此另有出处（或者无人认领，那是泄漏不是错误）。
-// 每一段都写明了哪些位置**该**释放：它们自己也是持有者，一释放其位置里那一块随之析构，
-// 所以交进去的那一号绝不能再释放第二次。
+// TestKeptArgNotFreedByCaller checks the reverse: after a value is handed over, the source slot must
+// never release it again - writing it into a container slot, a class field, a thread's entry point,
+// or a box are all taking-over slots, and the block then has another source (or is unowned, which
+// would be a leak, not an error). Every section states which slots **should** be released: they are
+// holders themselves, and releasing them destroys the block in their slot, so the handed-in slot must never release a second time.
 //
-// 旧规则里"实参交进用户函数、被调方把它留住"那几条已经不成立：实参是只读借用，
-// 交不出去；剩下会接手的两处调用是系统句柄的参数与 `thread.start` 的第二个入参，这里取后者。
+// The old "argument handed to a user function and kept by the callee" cases no longer hold:
+// a system-handle parameter and `thread.start`'s second argument, and this uses the latter.
 func TestKeptArgNotFreedByCaller(t *testing.T) {
 	cases := []struct {
 		name string
 		src  string
-		// denied 是这一段的源位置（不许出现在尽头那份记录上）
+		// denied is this section's source slot (it must not appear in the final list)
 		denied string
-		// extra 记的是这一段里**该**释放的那些编号，写出来以便静态槽编号漂移时能被发现
+		// extra lists the slot numbers that **should** be released in this section, written out so a drift in static slot numbering is noticed.
 		extra []string
 		want  string
 	}{
@@ -234,11 +234,11 @@ console.print((o as Bag).n)
 	}
 }
 
-// TestConsumedMixedStress 是"跑几千圈不崩溃"的压力用例：三类位置混在一圈里——
-// 交给只读借用的函数（本帧释放）、写进字段那一个位置（源名字交出之后作废）、
-// 写进容器的一个位置再摘出来交给一个名字（由接住它的那个位置释放）、
-// 就地修改它（修改不算带走，仍由本帧释放）。
-// 数值正确、空闲链未被破坏，这条测试才算通过。
+// TestConsumedMixedStress is a "thousands of rounds without crashing" stress case: three kinds of
+// slot mix in one round - handing a value to a read-only-borrow function (released in this frame),
+// writing a container slot (the source name becomes invalid after handing over), writing a container
+// slot then taking it out for a name (released by the catching slot), and modifying it in place
+// free list intact for this test to pass.
 func TestConsumedMixedStress(t *testing.T) {
 	src := `
 class Box {
@@ -277,7 +277,7 @@ for (i:int from 0 until 3000) {
 }
 console.print(total)
 `
-	// 一圈的账：use(a)=1、length(f)=5、length(got)=3、length(box.held)=2、code=141 ⇒ 一圈 152
+	// One round's ledger: use(a)=1, length(f)=5, length(got)=3, length(box.held)=2, code=141 ⇒ 152 per round
 	if got, code := run(t, src); got != "456000\n" || code != 0 {
 		t.Fatalf("混着跑三千圈不对：\n got %q 码 %d\nwant 456000\n（一圈 152＝1+5+3+2+141）", got, code)
 	}

@@ -1,7 +1,7 @@
 // Copyright 2026 Feng Tao (Nate). Apache-2.0. See LICENSE.
 
 // decl_test.go pins finding a comment by name: the debug adapter holds a name and a file, and
-// must get back the same three sections the editor's hover shows. An unknown name or an unreadable
+// must get back the same markdown body the editor's hover shows. An unknown name or an unreadable
 // file answer with nothing.
 package ls
 
@@ -12,28 +12,27 @@ import (
 	"testing"
 )
 
-const docSample = `// 把两个数加起来。
-// en: Adds two numbers together.
-// 例：
+const docSample = `// Adds two numbers together.
+// Example:
 // let s:int = add(1, 2)
 method add(a:int, b:int):int {
     return a + b
 }
 
-// 这一次运行的总数。
+// The total for this run.
 let total:int = add(1, 2)
 console.print(total)
 `
 
-func TestDocForNameReturnsTheSameThreeSections(t *testing.T) {
+func TestDocForNameReturnsDescriptionAndExample(t *testing.T) {
 	path := writeSample(t, docSample)
 	got := DocForName(path, "add")
-	for _, want := range []string{"把两个数加起来", "Adds two numbers together", "let s:int = add(1, 2)"} {
+	for _, want := range []string{"Adds two numbers together", "**Example**", "let s:int = add(1, 2)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the comment for add does not contain %q, got: %q", want, got)
 		}
 	}
-	if !strings.Contains(DocForName(path, "total"), "这一次运行的总数") {
+	if !strings.Contains(DocForName(path, "total"), "The total for this run") {
 		t.Errorf("the top-level let comment was not read out: %q", DocForName(path, "total"))
 	}
 }

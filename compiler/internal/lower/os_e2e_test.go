@@ -94,12 +94,12 @@ func TestOsGroupThrows(t *testing.T) {
 console.print(or_default("一定没有的变量名", "算了"))
 `)
 	if got != "算了\n" || code != 0 {
-		t.Fatalf("10061 号该能被接住：got %q 码 %d", got, code)
+		t.Fatalf("10061 号该能被接住: got %q 码 %d", got, code)
 	}
 }
 
-// TestOsGroupsBorrow 验证这一组的入参都是只读借用：调用结束原名字仍在、仍可继续使用，
-// 返回的也是一份新文本，而不是把借来的句柄传出去。
+// TestOsGroupsBorrow checks that arguments in this group are read-only borrows: after a call the
+// original name is still present and usable, and what comes back is new text rather than the borrowed handle being passed out.
 func TestOsGroupsBorrow(t *testing.T) {
 	got, code := run(t, `let dir:string = environment.current_directory()
 let one:string = path.file_name(dir)
@@ -109,13 +109,13 @@ let full:string = path.join("docs", "SPEC.md")
 console.print(full, path.file_name(full), path.extension(full))
 `)
 	if code != 0 || !strings.HasPrefix(got, "true true\ntrue true\n") {
-		t.Fatalf("借用不对：got %q 码 %d", got, code)
+		t.Fatalf("借用不对: got %q 码 %d", got, code)
 	}
 	if !strings.Contains(got, "docs\\SPEC.md SPEC.md md") {
-		t.Fatalf("三段交回的串不对：got %q", got)
+		t.Fatalf("三段交回的串不对: got %q", got)
 	}
-	// 借用之后原名字仍可使用；文本收到另一个名字里也是同一道理：那一份是共用的，不作废
+	// After a borrow the original name stays usable; handing text to another name follows the same rule: that value is shared, not invalidated
 	if err := compileErr("let p:string = path.join(\"a\", \"b\")\nlet q:string = p\nconsole.print(p, q)\n"); err != nil {
-		t.Fatalf("path 交回的文本共用后该留着原名：err=%v", err)
+		t.Fatalf("path 交回的文本共用后该留着原名: err=%v", err)
 	}
 }

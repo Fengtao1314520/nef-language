@@ -51,7 +51,7 @@ class Bag {
 let a:Bag = new Bag(n: 1)
 let b:Bag = a
 
-console.print(a.n)             // 报：a 已经交出去了，这个名字不能再写
+console.print(a.n)             // 报：a has already been handed out, this name cannot be written again
 ```
 
 文本走的是另一条：`let other:string = txt` 之后 `txt` 照旧能写，两处读到的还是同一块。
@@ -114,7 +114,7 @@ class Bag {
 
 let a:Bag = new Bag(n: 1)
 let cs:list<Bag> = [a]
-console.print(a)      // 报：a 已经交出去了，这个名字不能再写
+console.print(a)      // 报：a has already been handed out, this name cannot be written again
 ```
 
 字面量中的 `[a]` 与 `cs.add(a)` 遵循同一条规则：容器里的这个位置成为该值的新持有者。因此 `[a, a]` 也是编译错误：一个值不能有两个持有者，一个位置只保存一份值。
@@ -133,7 +133,7 @@ class Box {
 
 let b:Bag = new Bag(n: 1)
 let x:Box = new Box(inner: b)
-console.print(b)      // 报：b 已经交出去了，这个名字不能再写
+console.print(b)      // 报：b has already been handed out, this name cannot be written again
 ```
 
 `new Box(inner: b)` 之后 `b` 失效，`x.inner` 成为这个值的新持有者。
@@ -164,7 +164,7 @@ method pick(take:int) {
     } else {
         cs.add(other)
     }
-    console.print(one.n)      // 报：one 已经交出去了，这个名字不能再写
+    console.print(one.n)      // 报：one has already been handed out, this name cannot be written again
 }
 ```
 
@@ -215,9 +215,9 @@ class Bag {
 
 method shout_all(items:list<Bag>, cs:list<Bag>) {
     for (one:Bag in items) {
-        cs.add(one)        // 报：one 是遍历交出的只读借用，不能交给参数
+        cs.add(one)        // 报：one is a read-only borrow from iteration and cannot be passed as an argument
     }
-    console.print(one.n)   // 报：没有 one 这个名字
+    console.print(one.n)   // 报：undefined name 'one'
 }
 ```
 
@@ -261,7 +261,7 @@ class Bag {
     }
 
     method copyOut():Bag {
-        return this        // 报：this 是方法接收者的只读借用，不能交出去
+        return this        // 报：'this' is a read-only borrow of the method receiver and cannot be handed out
     }
 }
 ```

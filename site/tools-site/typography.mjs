@@ -1,16 +1,16 @@
-// 中文 markdown 的排版检查：站上每一页，加上 `docs/`、两份 README、`CHANGELOG.md`；调 zhlint，
-// 文件列表由这份脚本自己展开。
-// npm 脚本在 Windows 上走 cmd，通配与 sed 都不可靠，所以列表不能交给 shell。
+// Typography check for Chinese markdown: every site page plus `docs/`, two READMEs, and `CHANGELOG.md`; it calls zhlint,
+// with the file list expanded by this script itself.
+// The npm scripts run through cmd on Windows, where globbing and sed are unreliable, so the list cannot be handed to the shell.
 //
-// 跑法：node tools-site/typography.mjs          只报
-//       node tools-site/typography.mjs --fix    能自动修的直接修
+// Run: node tools-site/typography.mjs           report only
+//      node tools-site/typography.mjs --fix    apply automatic fixes
 //
-// 逐份调用，不能一次把整张列表交给 zhlint：实测它只报第一个有问题的文件，
-// 后面几份的错误会被吞掉，"0 处违规"因此是假的。
+// Call zhlint one file at a time; passing the whole list at once reports only the first bad file in practice,
+// swallowing later errors, so "0 violations" would be a false result.
 //
-// 配置在仓库根的 .zhlintrc，三处按站上正文的写法关掉：方括号与花括号保持半角、括号外侧
-// 不塞空格；全角引号 `“……”` 紧贴汉字，外侧不塞空格；加粗小标题以句号收尾时，句号后面那个
-// 空格是 markdown 里的分段（`**说明。** 正文`），不算排版空格。
+// The config is .zhlintrc at the repository root; three rules are disabled to match site prose: keep square and curly brackets half-width,
+// do not pad around parentheses; full-width quotes `“……”` sit directly against Han characters with no outer spaces; when a bold subheading ends with a period,
+// the following space is a markdown paragraph break (`**note.** text`), not a typography space.
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -21,7 +21,7 @@ const siteRoot = resolve(here, '..')
 const repoRoot = resolve(siteRoot, '..')
 const fix = process.argv.includes('--fix')
 
-// zhlint 要的是相对仓库根、用正斜杠写的路径：site/learn/021_index.md
+// zhlint expects paths relative to the repository root using forward slashes: site/learn/021_index.md
 const rel = (f) => f.slice(repoRoot.length + 1).split(sep).join('/')
 
 function* walk(dir) {
@@ -33,13 +33,13 @@ function* walk(dir) {
   }
 }
 
-// site/README.md 是仓库里的目录说明，不是网页：它引用 srcDir 之外的路径，也不在构建范围里
+// site/README.md is a repository directory description, not a web page: it references paths outside srcDir and is not part of the build
 const siteFiles = [...walk(siteRoot)].filter((f) => !f.endsWith('README.md'))
 
-// 站上之外那批中文 markdown：`docs/`（本地留存的技术文档）、两份 README、更新记录。
-// 它们不在 vitepress 的构建范围里，此前没有任何工具管过排版，实测一次就有两百多处。
-// 仓库里那批按天写的开发记录不进这一列：历史条目保留当天的用词与写法，
-// 而且 zhlint 会把链接文字里那对半角括号判成"括号未匹配"，误报比有用多。
+// The other Chinese markdown files outside the site: `docs/` (locally kept technical documents), two
+// READMEs, and the changelog. They are outside the vitepress build, no tool had checked their typography
+// before, and one run found over two hundred issues. The day-by-day development notes in the
+// repository are excluded: historical entries keep their original wording, and zhlint reports a false "unmatched parenthesis" on half-width parentheses in link text, causing more noise than signal.
 const extraFiles = []
 for (const rel of ['README.zh-CN.md', 'CHANGELOG.md', 'vscode/README.md', 'webtest/README.md']) {
   if (existsSync(join(repoRoot, rel))) extraFiles.push(join(repoRoot, rel))
@@ -49,8 +49,8 @@ if (existsSync(join(repoRoot, 'docs'))) {
 }
 const files = [...siteFiles, ...extraFiles]
 
-// Windows 上全局装的 zhlint 是一个 .cmd 壳，只能走 shell；走 shell 就要把参数拼成一条命令，
-// 拼的时候每个路径都加双引号，路径里不含引号与空格以外的特殊字符（仓库内成立）。
+// A global zhlint on Windows is a .cmd shim and must go through the shell; that means assembling one
+// command line, with each path quoted. Paths contain no special characters beyond quotes and spaces (true in this repository).
 function runZhlint(args) {
   const command = ['zhlint', ...args.map((a) => `"${a}"`)].join(' ')
   return spawnSync(command, { cwd: repoRoot, shell: true, encoding: 'utf8' })

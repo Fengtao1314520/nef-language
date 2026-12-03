@@ -143,7 +143,7 @@ func (c *Checker) recordCall(call *ast.Call, ref CallRef) {
 		// a borrowed element handed in together with the whole container while the callee
 		// rewrites it: refused during checking. This does not depend on Facts - the nf check pass
 		// has to stop it too.
-		c.checkBorrowedArgWrite(call, ref.Func)
+		c.checkBorrowedArgWrite(call, ref)
 	}
 }
 

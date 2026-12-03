@@ -537,7 +537,11 @@ throw (20000, "x")    // 报：throw codes must be between 0 and 9999, 20000 is 
 let x:int = throw (100, "a")    // 报：throw is a statement and cannot appear in an expression position
 ```
 
-`exit` 的码遵守同一条规则：`exit (10000, "不对")` 报 `exit codes must be between 0 and 9999, 10000 is in the language-reserved range (10000 and above)`。这个错误同样发生在编译期，程序不会开始运行。`exit (0, "跑完了")` 是允许的写法：打印一句话，再正常结束。
+`exit` 的码遵守同一条规则：`exit (10000, "不对")` 报 `exit codes must be between 0 and 9999, 10000 is in the language-reserved range (10000 and above)`。
+
+这个错误同样发生在编译期，程序不会开始运行。
+
+`exit (0, "跑完了")` 是允许的写法：打印一句话，再正常结束。
 
 ```nf-bad
 console.print(1 << 70)    // 报：shift count must be between 0 and 63, got 70

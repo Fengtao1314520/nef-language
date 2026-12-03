@@ -7,10 +7,12 @@
 //	method sink(xs: list<Item>, one: Item) { xs.clear() }
 //	sink(a, a[0]) // rejected: `a[0]` borrows an element while `xs.clear()` frees it
 //
-// Each function is summarized by which parameters (and field paths) it mutates directly
-// via assignment, increment/decrement, or container `clear`/`remove`/`set`, propagated
-// to a fixed point across same-file top-level calls. Method and cross-package calls remain
-// protected at runtime by `@free_guarded` (error 10097).
+// Each function or class method is summarized by which parameters (and field paths) it mutates
+// directly via assignment, increment/decrement, or container `clear`/`remove`/`set`. Method
+// calls and package-qualified calls are resolved to canonical keys using the checker's own
+// import tables, then propagated to a fixed point. Interface method summaries take the union
+// of all known implementations because dispatch is dynamic. Calls that cannot be resolved
+// remain protected at runtime by `@free_guarded` (error 10097).
 package check
 
 import (
@@ -19,19 +21,154 @@ import (
 	"neflang.org/nf/internal/ast"
 )
 
+// writeResolver builds canonical symbol keys from the raw Program tables before the checking
+// phase installs per-file scopes. It mirrors the name resolution in checkImports and pkgMember
+// without recording diagnostics or marking imports as used.
+type writeResolver struct {
+	c        *Checker
+	files    map[string]*ast.File
+	funcs    map[string]map[string]string // file path -> local name -> canonical function key
+	packages map[string]map[string]string // file path -> package alias -> package root
+	types    map[string]map[string]string // file path -> local type name -> canonical type key
+}
+
+func (c *Checker) newWriteResolver() *writeResolver {
+	r := &writeResolver{
+		c:        c,
+		files:    map[string]*ast.File{},
+		funcs:    map[string]map[string]string{},
+		packages: map[string]map[string]string{},
+		types:    map[string]map[string]string{},
+	}
+	for _, f := range c.prog.Files {
+		r.files[f.Path] = f
+		r.funcs[f.Path] = map[string]string{}
+		r.packages[f.Path] = map[string]string{}
+		r.types[f.Path] = map[string]string{}
+	}
+	for _, f := range c.prog.Files {
+		for _, imp := range f.Imports {
+			if imp.Package != "" {
+				if root, ok := c.prog.PkgRefs[PkgRefKey(f.Path, imp.Path)]; ok {
+					r.packages[f.Path][imp.Package] = root
+				}
+				continue
+			}
+			if !IsLocalImportPath(imp.Path) {
+				continue
+			}
+			g, ok := r.files[ResolveImportPath(f.Path, imp.Path)]
+			if !ok {
+				continue
+			}
+			root, _ := c.prog.packageOf(g.Path)
+			for _, nm := range imp.Names {
+				local := nm.Alias
+				if local == "" {
+					local = nm.Name
+				}
+				canon := qualKey(root, nm.Name)
+				for _, d := range g.Defs {
+					if fn, ok := d.(*ast.Func); ok && !fn.IsMethod && fn.NameText == nm.Name {
+						r.funcs[f.Path][local] = canon
+					}
+					switch d.(type) {
+					case *ast.Object, *ast.Interface, *ast.Enum, *ast.TypeAlias:
+						if d.Name() == nm.Name {
+							r.types[f.Path][local] = canon
+						}
+					}
+				}
+			}
+		}
+	}
+	return r
+}
+
+// funcKey resolves a bare callee name in file to its canonical key.
+func (r *writeResolver) funcKey(file *ast.File, name string) string {
+	if m := r.funcs[file.Path]; m != nil {
+		if k, ok := m[name]; ok {
+			return k
+		}
+	}
+	root, _ := r.c.prog.packageOf(file.Path)
+	k := qualKey(root, name)
+	if _, ok := r.c.funcs[k]; ok {
+		return k
+	}
+	return ""
+}
+
+// pkgFuncKey resolves `alias.name(...)` to the exported function's canonical key.
+func (r *writeResolver) pkgFuncKey(file *ast.File, alias, name string) string {
+	root, ok := r.packages[file.Path][alias]
+	if !ok {
+		return ""
+	}
+	k := qualKey(root, name)
+	if _, ok := r.c.funcs[k]; ok {
+		return k
+	}
+	return ""
+}
+
+// typeKey resolves a syntactic type annotation name to a canonical type key.
+func (r *writeResolver) typeKey(file *ast.File, name string) string {
+	if dot := strings.IndexByte(name, '.'); dot > 0 {
+		root, ok := r.packages[file.Path][name[:dot]]
+		if !ok {
+			return ""
+		}
+		return qualKey(root, name[dot+1:])
+	}
+	if m := r.types[file.Path]; m != nil {
+		if k, ok := m[name]; ok {
+			return k
+		}
+	}
+	root, _ := r.c.prog.packageOf(file.Path)
+	return qualKey(root, name)
+}
+
+// syntacticTypeName reads the nominal name from a parameter annotation. Containers and other
+// composite annotations have no user-defined methods, so only NamedType is relevant here.
+func syntacticTypeName(t ast.Type) string {
+	nt, ok := t.(*ast.NamedType)
+	if !ok {
+		return ""
+	}
+	return nt.Name
+}
+
+// writeArg is a caller-side expression reduced to a root parameter and a field path.
+type writeArg struct {
+	root string
+	path string
+}
+
 // writeScan collects direct parameter writes and forwarding call edges within one function body.
 type writeScan struct {
-	params  map[string]int
-	written []bool
-	fields  []map[string]bool // Mutated field paths per parameter (e.g. "xs", "xs.y"); empty means whole-parameter mutation.
-	calls   []writeForward
-	root    string // Enclosing package root used to qualify same-package callees.
+	params      map[string]int
+	paramTypes  []string
+	written     []bool
+	fields      []map[string]bool // Mutated field paths per parameter (e.g. "xs", "xs.y"); empty means whole-parameter mutation.
+	calls       []writeForward
+	root        string // Enclosing package root used to qualify same-package callees.
+	file        *ast.File
+	res         *writeResolver
+	method      bool   // True while scanning a class method body.
+	ownerType   string // Canonical type key of `this` inside a method.
+	recvWritten bool   // True when the method body mutates its receiver.
+	recvFields  map[string]bool
 }
 
 // writeForward records parameter names passed directly at each argument slot of a call to key.
 type writeForward struct {
-	key  string
-	args []string
+	key     string
+	args    []writeArg
+	recv    writeArg
+	hasRecv bool
 }
 
 // summarizeWrites computes the fixed-point parameter-mutation summary after collecting all
@@ -39,31 +176,64 @@ type writeForward struct {
 func (c *Checker) summarizeWrites() {
 	c.writes = map[string][]bool{}
 	c.writeFields = map[string][]map[string]bool{}
+	c.writeRecv = map[string]bool{}
+	c.writeRecvFields = map[string]map[string]bool{}
+	res := c.newWriteResolver()
 	type rec struct {
 		key  string
 		scan *writeScan
 	}
 	var recs []*rec
-	for key, fi := range c.funcs {
-		if fi.fn == nil || len(fi.fn.Body) == 0 {
-			continue
+	seen := map[string]bool{}
+	add := func(key string, fn *ast.Func, file *ast.File, method bool, owner string) {
+		if fn == nil || len(fn.Body) == 0 || seen[key] {
+			return
 		}
-		sc := &writeScan{params: map[string]int{}, written: make([]bool, len(fi.fn.Params)), fields: make([]map[string]bool, len(fi.fn.Params))}
-		for i, p := range fi.fn.Params {
+		seen[key] = true
+		sc := &writeScan{params: map[string]int{}, written: make([]bool, len(fn.Params)),
+			fields: make([]map[string]bool, len(fn.Params)), paramTypes: make([]string, len(fn.Params)),
+			file: file, res: res, method: method, ownerType: owner}
+		for i, p := range fn.Params {
 			sc.params[p.NameText] = i
+			if file != nil {
+				sc.paramTypes[i] = res.typeKey(file, syntacticTypeName(p.Typ))
+			}
 		}
-		if root, ok := c.prog.packageOf(fi.file.Path); ok {
+		if root, ok := c.prog.packageOf(file.Path); ok {
 			sc.root = root
 		}
-		scanStmts(fi.fn.Body, sc)
+		if method {
+			sc.recvFields = map[string]bool{}
+		}
+		scanStmts(fn.Body, sc)
 		recs = append(recs, &rec{key: key, scan: sc})
+	}
+	for key, fi := range c.funcs {
+		add(key, fi.fn, fi.file, false, "")
+	}
+	for _, ti := range c.types {
+		if ti.obj == nil || genericTemplate(ti) || ti.file == nil {
+			continue
+		}
+		for _, m := range ti.obj.Methods {
+			if len(m.TypeParams) > 0 {
+				// Generic templates are instantiated during checking with a different key.
+				continue
+			}
+			add(ti.name+"."+m.NameText, m, ti.file, true, ti.name)
+		}
 	}
 
 	// Seed direct writes before running fixed-point propagation over call edges.
 	for _, r := range recs {
 		c.writes[r.key] = r.scan.written
 		c.writeFields[r.key] = r.scan.fields
+		if r.scan.method {
+			c.writeRecv[r.key] = r.scan.recvWritten
+			c.writeRecvFields[r.key] = r.scan.recvFields
+		}
 	}
+	c.unionInterfaceWrites(res)
 	for changed := true; changed; {
 		changed = false
 		for _, r := range recs {
@@ -72,27 +242,16 @@ func (c *Checker) summarizeWrites() {
 				if !ok {
 					continue
 				}
-				for i, name := range fw.args {
-					if name == "" || i >= len(callee) || !callee[i] {
+				for i, arg := range fw.args {
+					if arg.root == "" || i >= len(callee) || !callee[i] {
 						continue
 					}
-					j := r.scan.params[name]
-					if j >= len(r.scan.fields) {
-						continue
-					}
-					if r.scan.fields[j] == nil {
-						r.scan.fields[j] = map[string]bool{}
-					}
-					for f := range calleeFields(c, fw.key, i) {
-						if !r.scan.fields[j][f] {
-							r.scan.fields[j][f] = true
-							changed = true
-						}
-					}
-					if !r.scan.written[j] {
-						r.scan.written[j] = true
+					if r.scan.forwardMark(arg, calleeFields(c, fw.key, i)) {
 						changed = true
 					}
+				}
+				if fw.hasRecv && c.writeRecv[fw.key] && r.scan.forwardMark(fw.recv, c.writeRecvFields[fw.key]) {
+					changed = true
 				}
 			}
 		}
@@ -100,8 +259,81 @@ func (c *Checker) summarizeWrites() {
 	for _, r := range recs {
 		c.writes[r.key] = r.scan.written
 		c.writeFields[r.key] = r.scan.fields
+		if r.scan.method {
+			c.writeRecv[r.key] = r.scan.recvWritten
+			c.writeRecvFields[r.key] = r.scan.recvFields
+		}
 		if c.facts != nil {
 			c.facts.Writes[r.key] = r.scan.written
+		}
+	}
+}
+
+// unionInterfaceWrites gives an interface method the union of the writes performed by every
+// known implementation, since a call through an interface value dispatches dynamically.
+func (c *Checker) unionInterfaceWrites(res *writeResolver) {
+	impls := map[string][]string{}
+	for _, ti := range c.types {
+		if ti.obj == nil || genericTemplate(ti) || ti.file == nil {
+			continue
+		}
+		base := c.baseName(ti)
+		if base == "" {
+			continue
+		}
+		baseKey := res.typeKey(ti.file, base)
+		if baseKey == "" {
+			continue
+		}
+		for _, m := range ti.obj.Methods {
+			if len(m.TypeParams) > 0 {
+				continue
+			}
+			implKey := ti.name + "." + m.NameText
+			if _, ok := c.writes[implKey]; !ok {
+				continue
+			}
+			ifaceKey := baseKey + "." + m.NameText
+			impls[ifaceKey] = append(impls[ifaceKey], implKey)
+		}
+	}
+	for ifaceKey, keys := range impls {
+		if len(keys) == 0 {
+			continue
+		}
+		maxParams := 0
+		for _, k := range keys {
+			if len(c.writes[k]) > maxParams {
+				maxParams = len(c.writes[k])
+			}
+		}
+		c.writes[ifaceKey] = make([]bool, maxParams)
+		c.writeFields[ifaceKey] = make([]map[string]bool, maxParams)
+		c.writeRecvFields[ifaceKey] = map[string]bool{}
+		for _, k := range keys {
+			for i, w := range c.writes[k] {
+				if i >= len(c.writes[ifaceKey]) {
+					break
+				}
+				if w {
+					c.writes[ifaceKey][i] = true
+				}
+				for f := range calleeFields(c, k, i) {
+					if c.writeFields[ifaceKey][i] == nil {
+						c.writeFields[ifaceKey][i] = map[string]bool{}
+					}
+					c.writeFields[ifaceKey][i][f] = true
+				}
+			}
+			if c.writeRecv[k] {
+				c.writeRecv[ifaceKey] = true
+			}
+			for f := range c.writeRecvFields[k] {
+				if c.writeRecvFields[ifaceKey] == nil {
+					c.writeRecvFields[ifaceKey] = map[string]bool{}
+				}
+				c.writeRecvFields[ifaceKey][f] = true
+			}
 		}
 	}
 }
@@ -162,7 +394,7 @@ func scanStmts(list []ast.Stmt, sc *writeScan) {
 	}
 }
 
-// scanExpr visits expressions to detect mutating container method calls and bare-name call forwards.
+// scanExpr visits expressions to detect mutating container method calls and call forwards.
 func scanExpr(e ast.Expr, sc *writeScan) {
 	switch x := e.(type) {
 	case nil:
@@ -179,15 +411,8 @@ func scanExpr(e ast.Expr, sc *writeScan) {
 				}
 			}
 		}
-		if n, ok := x.Callee.(*ast.Name); ok {
-			fw := writeForward{key: qualKey(sc.root, n.Text), args: make([]string, len(x.Args))}
-			for i, a := range x.Args {
-				if an, ok := a.(*ast.Name); ok {
-					if _, is := sc.params[an.Text]; is {
-						fw.args[i] = an.Text
-					}
-				}
-			}
+		fw, ok := sc.forwardOf(x)
+		if ok {
 			sc.calls = append(sc.calls, fw)
 		}
 		scanExpr(x.Callee, sc)
@@ -238,8 +463,113 @@ func scanExpr(e ast.Expr, sc *writeScan) {
 	}
 }
 
-// mark records a whole-parameter mutation if name refers to a parameter.
+// forwardOf resolves a call to a canonical callee key when the target is statically known.
+func (sc *writeScan) forwardOf(call *ast.Call) (writeForward, bool) {
+	fw := writeForward{}
+	if n, ok := call.Callee.(*ast.Name); ok {
+		fw.key = sc.res.funcKey(sc.file, n.Text)
+	} else if m, ok := call.Callee.(*ast.Member); ok {
+		if n, ok := m.What.(*ast.Name); ok {
+			if key := sc.res.pkgFuncKey(sc.file, n.Text, m.NameText); key != "" {
+				fw.key = key
+			} else {
+				fw.key, fw.hasRecv = sc.methodForward(n.Text, m.NameText)
+				if fw.hasRecv {
+					fw.recv = sc.argOf(m.What)
+				}
+			}
+		}
+	}
+	if fw.key == "" {
+		return writeForward{}, false
+	}
+	fw.args = make([]writeArg, len(call.Args))
+	for i, a := range call.Args {
+		if _, isName := a.(*ast.Name); isName {
+			fw.args[i] = sc.argOf(a)
+		}
+	}
+	return fw, true
+}
+
+// methodForward resolves `recv.method(...)` to a class or interface method key when recv is a
+// parameter or the implicit receiver of the enclosing method.
+func (sc *writeScan) methodForward(recvName, methodName string) (string, bool) {
+	var typeKey string
+	if sc.method && recvName == "this" {
+		typeKey = sc.ownerType
+	} else if j, ok := sc.params[recvName]; ok {
+		typeKey = sc.paramTypes[j]
+	}
+	if typeKey == "" {
+		return "", false
+	}
+	return typeKey + "." + methodName, true
+}
+
+// argOf reduces a caller-side expression to a parameter root and field path.
+func (sc *writeScan) argOf(e ast.Expr) writeArg {
+	name, path := fieldPath(e)
+	if name == "" {
+		return writeArg{}
+	}
+	if sc.method && name == "this" {
+		return writeArg{root: name, path: path}
+	}
+	if _, ok := sc.params[name]; !ok {
+		return writeArg{}
+	}
+	return writeArg{root: name, path: path}
+}
+
+// forwardMark records a mutation reached through a forwarding edge. It reports whether any
+// new information was added so the fixed-point loop can stop.
+func (sc *writeScan) forwardMark(arg writeArg, fields map[string]bool) bool {
+	if arg.root == "" {
+		return false
+	}
+	changed := false
+	if sc.method && arg.root == "this" {
+		if !sc.recvWritten {
+			sc.recvWritten = true
+			changed = true
+		}
+		for f := range fields {
+			p := joinField(arg.path, f)
+			if !sc.recvFields[p] {
+				sc.recvFields[p] = true
+				changed = true
+			}
+		}
+		return changed
+	}
+	j, ok := sc.params[arg.root]
+	if !ok || j >= len(sc.written) {
+		return false
+	}
+	if !sc.written[j] {
+		sc.written[j] = true
+		changed = true
+	}
+	if sc.fields[j] == nil {
+		sc.fields[j] = map[string]bool{}
+	}
+	for f := range fields {
+		p := joinField(arg.path, f)
+		if !sc.fields[j][p] {
+			sc.fields[j][p] = true
+			changed = true
+		}
+	}
+	return changed
+}
+
+// mark records a whole-parameter mutation if name refers to a parameter or `this`.
 func (sc *writeScan) mark(name string) {
+	if sc.method && name == "this" {
+		sc.recvWritten = true
+		return
+	}
 	if j, ok := sc.params[name]; ok {
 		sc.written[j] = true
 	}
@@ -249,6 +579,14 @@ func (sc *writeScan) mark(name string) {
 func (sc *writeScan) markField(name, path string) {
 	if path == "" {
 		sc.mark(name)
+		return
+	}
+	if sc.method && name == "this" {
+		sc.recvWritten = true
+		if sc.recvFields == nil {
+			sc.recvFields = map[string]bool{}
+		}
+		sc.recvFields[path] = true
 		return
 	}
 	if j, ok := sc.params[name]; ok {
@@ -312,33 +650,59 @@ func calleeFields(c *Checker, key string, i int) map[string]bool {
 }
 
 // checkBorrowedArgWrite rejects calls where an indexed borrow `a[...]` is passed alongside `a`
-// (or an enclosing object) to a callee that mutates the underlying container.
-func (c *Checker) checkBorrowedArgWrite(call *ast.Call, callee string) {
+// (or an enclosing object) to a callee that mutates the underlying container. For method calls
+// the implicit receiver occupies slot -1 and the explicit arguments keep their source indices.
+func (c *Checker) checkBorrowedArgWrite(call *ast.Call, ref CallRef) {
+	callee := ref.Func
 	writes := c.writes[callee]
-	if len(writes) == 0 {
+	if len(writes) == 0 && !c.writeRecv[callee] {
 		return
 	}
+	type borrowSlot struct {
+		expr ast.Expr
+		idx  int
+	}
+	var slots []borrowSlot
+	if ref.Kind == CallUser && ref.Recv.Name != "" {
+		if m, ok := call.Callee.(*ast.Member); ok {
+			slots = append(slots, borrowSlot{expr: m.What, idx: -1})
+		}
+	}
 	for i, a := range call.Args {
-		if _, ok := a.(*ast.Index); !ok {
+		slots = append(slots, borrowSlot{expr: a, idx: i})
+	}
+	for _, from := range slots {
+		if _, ok := from.expr.(*ast.Index); !ok {
 			continue
 		}
 		// Strings use shared immutable storage and are not freed by container clear/overwrite.
-		if c.exprTypeOf(a).Kind == Str {
+		if c.exprTypeOf(from.expr).Kind == Str {
 			continue
 		}
-		borrowRoot, borrowFields := fieldPath(a)
+		borrowRoot, borrowFields := fieldPath(from.expr)
 		if borrowRoot == "" {
 			continue
 		}
-		for j, b := range call.Args {
-			if j == i || j >= len(writes) || !writes[j] {
+		for _, to := range slots {
+			if to.idx == from.idx {
 				continue
 			}
-			contRoot, contFields := fieldPath(b)
+			var fs map[string]bool
+			if to.idx < 0 {
+				if !c.writeRecv[callee] {
+					continue
+				}
+				fs = c.writeRecvFields[callee]
+			} else {
+				if to.idx >= len(writes) || !writes[to.idx] {
+					continue
+				}
+				fs = calleeFields(c, callee, to.idx)
+			}
+			contRoot, contFields := fieldPath(to.expr)
 			if contRoot != borrowRoot {
 				continue
 			}
-			fs := calleeFields(c, callee, j)
 			if len(fs) == 0 {
 				if !pathPrefix(joinField(contFields, ""), borrowFields) {
 					continue
@@ -355,7 +719,7 @@ func (c *Checker) checkBorrowedArgWrite(call *ast.Call, callee string) {
 					continue
 				}
 			}
-			c.fail(call.Args[i].Where(), "cannot pass element borrowed from '%s' alongside '%s' to a function that mutates it", borrowRoot, borrowRoot)
+			c.fail(from.expr.Where(), "cannot pass element borrowed from '%s' alongside '%s' to a function that mutates it", borrowRoot, borrowRoot)
 			return
 		}
 	}

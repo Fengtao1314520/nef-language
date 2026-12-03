@@ -24,15 +24,18 @@ package runtime
 
 // proc.go implements the `process` module via kernel32.dll (without invoking a shell):
 //
-//	@proc_start(cmdLine) -> 1-based procTable index (throws 10111 on start failure, 10112 if full)
+//	@proc_start(cmdLine) -> 64-bit Process handle (throws 10111 on start failure, 10112 if full)
 //	@proc_wait(handle)   -> child exit code (throws 10110 on wait/exit-code failure)
 //	@proc_close(handle)  -> terminates child if running, closes OS process handle, zeroes table slot
 //
-// `Process` values are 1-based indices into a chunked `procTable`: chunks of 128 entries are
-// allocated with VirtualAlloc and never move, while the directory of chunk pointers grows on
-// the heap under procLock. CreateProcessW returns both process and primary thread handles; the
-// thread handle is closed immediately upon start, and `procTable` stores the OS process handle
-// protected by `procLock`. Command lines are passed verbatim to CreateProcessW.
+// `Process` values are 64-bit generational handles: the low 32 bits are a 1-based flat index into
+// a chunked `procTable`, the high 32 bits the generation stored in that entry. Chunks of 128
+// entries are allocated with VirtualAlloc and never move, while the directory of chunk pointers
+// grows on the heap under procLock. A zero OS handle marks a free slot; the generation persists
+// after release and is incremented on the next claim, so a stale handle can neither close nor
+// wait on a later child that reused the same slot. CreateProcessW returns both process and primary
+// thread handles; the thread handle is closed immediately upon start, and `procTable` stores the
+// OS process handle protected by `procLock`. Command lines are passed verbatim to CreateProcessW.
 
 import "neflang.org/nf/internal/x64"
 
@@ -48,7 +51,8 @@ const (
 
 const (
 	procChunkSlots      = 128 // entries per stable VirtualAlloc chunk
-	procEntryBytes      = 8
+	procEntryBytes      = 16  // OS process handle, generation
+	procGen             = 8   // generation offset in an entry; survives slot release
 	procStartupInfoSize = 104 // sizeof(STARTUPINFOW) on Win64
 
 	// STARTUPINFOW offsets used by process.run (the rest of the structure stays zero).
@@ -245,45 +249,56 @@ func procEnsureChunk(b *rt, chunkSlot int, fail x64.Label) {
 	a.Mark(ok)
 }
 
-// procIndex resolves the 1-based handle in frame slot 0 to RSI = the address of that entry.
-// Handles are chunk*128 + slot + 1. Callers check `handle <= 0` beforehand; a handle whose
-// chunk was never allocated jumps to `bad`.
-func procIndex(b *rt, bad x64.Label) {
+// procLookup decodes the generational handle in frame slot `hSlot` and leaves RSI pointing at
+// its entry. procLock must be held; `bad` must release it before throwing or returning. A zero
+// handle, an out-of-range index, or a generation mismatch all jump to `bad`.
+func procLookup(b *rt, bad x64.Label, hSlot int) {
 	a := b.a
-	b.get(x64.RAX, 0)
-	a.AddImm(x64.RAX, -1)
-	a.ShrImm(x64.RAX, 7) // chunk number
-	b.get(x64.RDX, 0)
-	a.AddImm(x64.RDX, -1)
-	a.AndImm(x64.RDX, procChunkSlots-1) // slot inside the chunk
-	b.loadPtrCell(x64.RSI, "procTable")
-	a.Test(x64.RSI, x64.RSI)
+	b.get(x64.RAX, hSlot)
+	a.ShrImm(x64.RAX, 32) // generation
+	a.Mov(x64.R8, x64.RAX)
+	b.get(x64.RCX, hSlot)
+	a.ShlImm(x64.RCX, 32)
+	a.ShrImm(x64.RCX, 32) // 1-based flat index, zero-extended
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.E, bad)
+	a.AddImm(x64.RCX, -1)
+	a.Mov(x64.R9, x64.RCX)
+	a.ShrImm(x64.R9, 7) // chunk number
+	a.AndImm(x64.RCX, procChunkSlots-1)
+	a.ShlImm(x64.RCX, 4) // byte offset in that chunk
+	b.loadPtrCell(x64.R10, "procTable")
+	a.Test(x64.R10, x64.R10)
 	a.Jcc(x64.E, bad)
 	// The directory's header records its byte size; divide by eight to get the chunk count.
-	a.MovLoad(x64.R8, x64.RSI, -8)
-	a.ShrImm(x64.R8, 3)
-	a.Cmp(x64.R8, x64.RAX)
+	a.MovLoad(x64.R11, x64.R10, -8)
+	a.ShrImm(x64.R11, 3)
+	a.Cmp(x64.R11, x64.R9)
 	a.Jcc(x64.BE, bad)
-	a.ShlImm(x64.RAX, 3)
-	a.Add(x64.RSI, x64.RAX)
-	a.MovLoad(x64.RSI, x64.RSI, 0)
-	a.Test(x64.RSI, x64.RSI)
+	a.ShlImm(x64.R9, 3)
+	a.Add(x64.R10, x64.R9)
+	a.MovLoad(x64.R10, x64.R10, 0)
+	a.Test(x64.R10, x64.R10)
 	a.Jcc(x64.E, bad)
-	a.ShlImm(x64.RDX, 3)
-	a.Add(x64.RSI, x64.RDX)
+	a.Add(x64.R10, x64.RCX)
+	a.Mov(x64.RSI, x64.R10)
+	a.MovLoad(x64.R9, x64.RSI, procGen)
+	a.Cmp(x64.R9, x64.R8)
+	a.Jcc(x64.NE, bad)
 }
 
-// @proc_start(RCX = cmdLine string) -> RAX = 1-based `Process` handle.
+// @proc_start(RCX = cmdLine string) -> RAX = 64-bit `Process` handle.
 // Converts `cmdLine` into mutable UTF-16 buffer `wPath` and invokes CreateProcessW.
 // Empty or overlong command lines throw 10111 without an OS error suffix.
 func procStart(b *rt) {
 	const (
-		zCmd   = 0 // command line string handle
-		zI     = 1 // flat scan index, 0 based
-		zChunk = 2
-		zSlot  = 3
-		zEntry = 4
-		zErr   = 5 // scratch slot for GetLastError DWORD
+		zCmd    = 0 // command line string handle
+		zI      = 1 // flat scan index, 0 based
+		zChunk  = 2
+		zSlot   = 3
+		zEntry  = 4
+		zErr    = 5 // scratch slot for GetLastError DWORD
+		zHandle = 6
 	)
 	a := b.a
 	b.prologue()
@@ -322,7 +337,7 @@ func procStart(b *rt) {
 	b.srwTake("procLock")
 	a.Xor(x64.RAX, x64.RAX)
 	b.put(zI, x64.RAX)
-	top, free, full := b.label(), b.label(), b.label()
+	top, free, full, wrap := b.label(), b.label(), b.label(), b.label()
 	a.Mark(top)
 	b.get(x64.RAX, zI)
 	a.ShrImm(x64.RAX, 7)
@@ -333,7 +348,7 @@ func procStart(b *rt) {
 	procEnsureChunk(b, zChunk, full)
 	b.put(zEntry, x64.RAX)
 	b.get(x64.RDX, zSlot)
-	a.ShlImm(x64.RDX, 3)
+	a.ShlImm(x64.RDX, 4)
 	a.Add(x64.RAX, x64.RDX)
 	b.put(zEntry, x64.RAX)
 	a.MovLoad(x64.RDX, x64.RAX, 0)
@@ -345,16 +360,27 @@ func procStart(b *rt) {
 	a.Jmp(top)
 
 	a.Mark(free)
+	b.get(x64.RSI, zEntry)
 	b.leaCell(x64.RAX, "procPI")
 	a.MovLoad(x64.RDX, x64.RAX, 0)
-	b.get(x64.RSI, zEntry)
 	a.MovStore(x64.RSI, 0, x64.RDX) // store hProcess in this entry
+	a.MovLoad(x64.RDX, x64.RSI, procGen)
+	a.AddImm(x64.RDX, 1)
+	a.Test(x64.RDX, x64.RDX)
+	a.Jcc(x64.NE, wrap)
+	a.MovImm(x64.RDX, 2) // generation 0 is reserved for an unused entry
+	a.Mark(wrap)
+	a.MovStore(x64.RSI, procGen, x64.RDX)
+	a.ShlImm(x64.RDX, 32)
+	b.get(x64.RAX, zI)
+	a.AddImm(x64.RAX, 1) // 1-based flat index in the low half
+	a.Or(x64.RDX, x64.RAX)
+	b.put(zHandle, x64.RDX)
 	b.srwGive("procLock")
 	b.leaCell(x64.RAX, "procPI")   // reload after srwGive clobbers RAX
 	a.MovLoad(x64.RCX, x64.RAX, 8) // close hThread immediately
 	b.impCall("CloseHandle")
-	b.get(x64.RAX, zI)
-	a.AddImm(x64.RAX, 1) // 1-based Process handle
+	b.get(x64.RAX, zHandle)
 	b.epilogue()
 
 	a.Mark(full)
@@ -388,26 +414,28 @@ func procStart(b *rt) {
 }
 
 // @proc_wait(RCX = Process handle) -> RAX = child exit code.
-// Waits indefinitely (`INFINITE`) on `hProcess` and queries `GetExitCodeProcess`.
-// Invalid/null handles (<= 0 or pointing at an unallocated chunk) throw 10092; an already closed slot throws 10110.
-// Does not hold `procLock` while blocked in `WaitForSingleObject` (`Process` handles are not sendable across threads).
+// Waits indefinitely (`INFINITE`) on `hProcess` and queries `GetExitCodeProcess`. The table slot is
+// released under `procLock` before the wait, so a later start can reuse it immediately; the OS
+// handle is owned by this frame and closed on both success and failure. Invalid, stale, or null
+// handles throw 10092 without touching a child that may now own the slot.
+// `procLock` is not held while blocked in `WaitForSingleObject` (`Process` handles are not sendable across threads).
 func procWait(b *rt) {
 	const (
-		wHp  = 1 // OS hProcess
-		wErr = 2 // scratch slot for DWORD return / GetLastError
+		wHp   = 1 // OS hProcess
+		wCode = 2 // child exit code
+		wErr  = 3 // scratch slot for DWORD return / GetLastError
 	)
 	a := b.a
 	b.prologue()
 	b.put(0, x64.RCX)
 
-	bad := b.label()  // invalid or null handle
-	gone := b.label() // slot already closed
-	a.Test(x64.RCX, x64.RCX)
-	a.Jcc(x64.LE, bad)
-	procIndex(b, bad)
+	bad := b.label() // invalid, stale, or null handle
+	b.srwTake("procLock")
+	procLookup(b, bad, 0)
 	a.MovLoad(x64.RDX, x64.RSI, 0)
-	a.Test(x64.RDX, x64.RDX)
-	a.Jcc(x64.E, gone)
+	a.Xor(x64.R8, x64.R8)
+	a.MovStore(x64.RSI, 0, x64.R8) // zero hProcess marks the slot free for immediate reuse
+	b.srwGive("procLock")
 	b.put(wHp, x64.RDX)
 
 	b.get(x64.RCX, wHp)
@@ -427,71 +455,66 @@ func procWait(b *rt) {
 	a.Jcc(x64.E, noCode)
 	b.leaCell(x64.RAX, "procExit")
 	a.MovLoad(x64.RAX, x64.RAX, 0) // upper 32 bits of procExit remain 0
+	b.put(wCode, x64.RAX)
+	b.get(x64.RCX, wHp)
+	b.impCall("CloseHandle")
+	b.get(x64.RAX, wCode)
 	b.epilogue()
 
 	a.Mark(notWaited)
 	b.impCall("GetLastError")
+	b.put(wErr, x64.RAX)
+	b.get(x64.RCX, wHp)
+	b.impCall("CloseHandle")
+	b.get(x64.RAX, wErr)
 	procFailLastError(b, wErr, "sProcWait", codeProcAsk)
 
 	a.Mark(noCode)
 	b.impCall("GetLastError")
+	b.put(wErr, x64.RAX)
+	b.get(x64.RCX, wHp)
+	b.impCall("CloseHandle")
+	b.get(x64.RAX, wErr)
 	procFailLastError(b, wErr, "sProcExit", codeProcAsk)
 
-	a.Mark(gone)
-	a.MovImm(x64.RCX, 0)
-	b.leaCell(x64.RDX, "sProcWait")
-	a.MovImm(x64.R8, codeProcAsk)
-	b.call("@proc_fail")
-
 	a.Mark(bad)
+	b.srwGive("procLock")
 	b.throwWith(codeNullRef, "sNullRef")
 	b.epilogue()
 }
 
 // @proc_close(RCX = Process handle) -> void.
-// Handles <= 0 are a no-op (scope-exit cleanup on moved/null handles). Otherwise acquires `procLock`,
-// calls TerminateProcess + CloseHandle, and zeroes `procTable[handle - 1]`.
-// Out-of-range or already-zeroed handles release `procLock` and throw 10092.
+// Null and stale handles are no-ops (scope-exit cleanup after wait/close, including fields whose
+// slot was reused). Otherwise acquires `procLock`, validates the generation, clears the entry and
+// calls TerminateProcess + CloseHandle. Out-of-range handles are no-ops too; no new error code.
 func procClose(b *rt) {
 	const zHp = 1 // OS hProcess
 	a := b.a
 	b.prologue()
 	b.put(0, x64.RCX)
 
-	bad := b.label()  // throw 10092 after releasing lock
-	done := b.label() // normal or no-op return
-	out := b.label()  // release procLock then jump to bad
+	done := b.label()  // normal or no-op return
+	stale := b.label() // release procLock, then return
 	a.Test(x64.RCX, x64.RCX)
-	a.Jcc(x64.LE, done) // null handle: no-op
+	a.Jcc(x64.E, done) // null handle: no-op
 	b.srwTake("procLock")
-	procIndex(b, out)
+	procLookup(b, stale, 0)
 	a.MovLoad(x64.RDX, x64.RSI, 0)
-	a.Test(x64.RDX, x64.RDX)
-	a.Jcc(x64.E, out) // slot already closed
 	b.put(zHp, x64.RDX)
+	a.Xor(x64.R8, x64.R8)
+	a.MovStore(x64.RSI, 0, x64.R8) // zero hProcess marks the slot free
+	b.srwGive("procLock")
 
 	b.get(x64.RCX, zHp)
 	a.Xor(x64.RDX, x64.RDX) // exit code 0 on explicit close
 	b.impCall("TerminateProcess")
 	b.get(x64.RCX, zHp)
 	b.impCall("CloseHandle")
-
-	b.get(x64.RCX, 0)
-	procIndex(b, out) // recompute RSI after Win32 calls clobber caller-saved registers
-	a.Xor(x64.RAX, x64.RAX)
-	a.MovStore(x64.RSI, 0, x64.RAX)
-	b.srwGive("procLock")
 	a.Jmp(done)
 
-	a.Mark(out)
+	a.Mark(stale)
 	b.srwGive("procLock")
-	a.Jmp(bad)
-
 	a.Mark(done)
-	b.epilogue()
-
-	a.Mark(bad)
-	b.throwWith(codeNullRef, "sNullRef")
 	b.epilogue()
 }
 

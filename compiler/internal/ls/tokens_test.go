@@ -55,6 +55,16 @@ func (o oneToken) at(line, char, kind int) bool {
 	return o.line == line && o.char == char && o.kind == kind
 }
 
+func TestU16ColWithLeadingBOM(t *testing.T) {
+	s := newSource("\ufefflet rows:list<int> = [1]\n")
+	if got := s.u16Col(1, 4); got != 1 {
+		t.Errorf("first token after BOM should start at UTF-16 column 1, got %d", got)
+	}
+	if got := s.u16Col(1, 8); got != 5 {
+		t.Errorf("column byte 7 should be UTF-16 column 5, got %d", got)
+	}
+}
+
 func TestSemanticTokensClassifyNames(t *testing.T) {
 	list := decodeTokens(t, SemanticTokens("p.nf", tokensSample))
 	wants := []struct {

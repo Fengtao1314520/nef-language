@@ -10,6 +10,7 @@ package ls
 
 import (
 	"sort"
+	"strings"
 
 	"neflang.org/nf/internal/ast"
 	"neflang.org/nf/internal/check"
@@ -318,7 +319,16 @@ func (s source) tokenRange(t lexer.Tok) Range {
 	if t.Line-1 >= 0 && t.Line-1 < len(s.lines) {
 		line = s.lines[t.Line-1]
 	}
-	start := utf16Len(string([]rune(line)[:minInt(t.Col-1, len([]rune(line)))]))
+	runes := []rune(line)
+	n := minInt(t.Col-1, len(runes))
+	// A leading UTF-8 BOM occupies three byte columns but one code point.
+	if strings.HasPrefix(line, "\ufeff") {
+		n -= 2
+	}
+	if n < 0 {
+		n = 0
+	}
+	start := utf16Len(string(runes[:n]))
 	return Range{
 		Start: Position{Line: t.Line - 1, Character: start},
 		End:   Position{Line: t.Line - 1, Character: start + utf16Len(t.Text)},

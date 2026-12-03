@@ -29,6 +29,19 @@ func TestFormattingIndentAndSpacing(t *testing.T) {
 	}
 }
 
+func TestFormattingLeadingBOM(t *testing.T) {
+	const plain = "let a:int=1\n"
+	const want = "let a:int = 1\n"
+	if got := formatOnce(t, plain); got != want {
+		t.Fatalf("plain source formatted wrong: %q", got)
+	}
+	// The BOM occupies three byte columns in the lexer, so the formatter must slice
+	// from byte 3 rather than writing the marker into the first token.
+	if got := formatOnce(t, "\ufeff"+plain); got != want {
+		t.Fatalf("BOM source formatted wrong:\n got %q\nwant %q", got, want)
+	}
+}
+
 func TestFormattingKeepsStringsAndComments(t *testing.T) {
 	const text = "//  头上这一段照旧\nmethod run() {\nlet s:string = \"里面  的空格不动\\n\"\nconsole.print(s) //  行尾这一截也照旧\n}\n"
 	const want = "//  头上这一段照旧\nmethod run() {\n    let s:string = \"里面  的空格不动\\n\"\n    console.print(s) //  行尾这一截也照旧\n}\n"

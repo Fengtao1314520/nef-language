@@ -12,6 +12,7 @@ package ls
 
 import (
 	"sort"
+	"strings"
 
 	"neflang.org/nf/internal/ast"
 	"neflang.org/nf/internal/check"
@@ -324,8 +325,17 @@ func encodeTokens(s source, found map[int]mark) []int {
 // column. Names are ASCII, so this only matters when the same line holds a non-ASCII string or
 // comment before the name.
 func (s source) u16Col(line, col int) int {
-	runes := []rune(s.lineAt(line))
+	text := s.lineAt(line)
+	runes := []rune(text)
 	n := minInt(col-1, len(runes))
+	// The lexer skips a leading UTF-8 BOM but keeps its three bytes in the column
+	// count. The BOM is a single code point, so remove the two extra byte columns.
+	if strings.HasPrefix(text, "\ufeff") {
+		n -= 2
+	}
+	if n < 0 {
+		n = 0
+	}
 	return utf16Len(string(runes[:n]))
 }
 

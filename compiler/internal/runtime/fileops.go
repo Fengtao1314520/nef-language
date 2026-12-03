@@ -50,13 +50,66 @@ const (
 
 	moveBegin = 0 // SetFilePointerEx's "count from the start"
 
-	// Upper bound on bytes one translation can move: a path too long to fit is treated as
-	// unusable on this machine (the 10051 sentence).
-	cvCap = 16384
+	// cvPtrSlot is the one scratch slot used by cvWideToText; callers here use slots 0-12.
+	cvPtrSlot = 20
 
 	codeNoAttrs = 10045 // attributes unavailable: that path is not there
 	codeIsDir   = 10043 // a directory cannot be opened, or a directory was used to ask for file attributes
 )
+
+// cvWideToText converts the zero-terminated wide string in frame slot srcSlot through the
+// dynamic cvBuf. The byte count is queried first, so a long file name is carried in full or
+// rejected with 10051; it is never silently skipped at an arbitrary fixed capacity.
+func cvWideToText(b *rt, srcSlot, byteSlot int, bad x64.Label) {
+	a := b.a
+	a.MovImm(x64.RCX, cpUTF8)
+	a.Xor(x64.RDX, x64.RDX)
+	b.get(x64.R8, srcSlot)
+	a.MovImm(x64.R9, -1)
+	a.Xor(x64.RAX, x64.RAX)
+	a.MovStore(x64.RBP, arg5, x64.RAX)
+	a.MovStore(x64.RBP, arg6, x64.RAX)
+	a.MovStore(x64.RBP, arg7, x64.RAX)
+	a.MovStore(x64.RBP, arg8, x64.RAX)
+	b.impCall("WideCharToMultiByte")
+	zeroExtend32(b, byteSlot)
+	need := b.label()
+	b.get(x64.RDX, byteSlot)
+	a.Test(x64.RDX, x64.RDX) // -1 always includes the terminator, but stay defensive
+	a.Jcc(x64.NE, need)
+	a.AddImm(x64.RDX, 1)
+	a.Mark(need)
+	a.AddImm(x64.RDX, strHead)
+	b.storageCell(x64.RCX, "cvBuf")
+	b.call("@buf_ensure")
+	b.put(cvPtrSlot, x64.RAX)
+
+	a.MovImm(x64.RCX, cpUTF8)
+	a.Xor(x64.RDX, x64.RDX)
+	b.get(x64.R8, srcSlot)
+	a.MovImm(x64.R9, -1)
+	b.get(x64.RAX, cvPtrSlot)
+	a.AddImm(x64.RAX, strHead)
+	a.MovStore(x64.RBP, arg5, x64.RAX)
+	b.get(x64.RAX, byteSlot)
+	a.MovStore(x64.RBP, arg6, x64.RAX)
+	a.Xor(x64.RAX, x64.RAX)
+	a.MovStore(x64.RBP, arg7, x64.RAX)
+	a.MovStore(x64.RBP, arg8, x64.RAX)
+	b.impCall("WideCharToMultiByte")
+	zeroExtend32(b, cvPtrSlot) // temporary: the returned byte count
+	b.get(x64.RDX, byteSlot)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.NE, bad)
+	b.get(x64.RAX, byteSlot)
+	a.AddImm(x64.RAX, -1) // drop the terminating zero
+	b.put(byteSlot, x64.RAX)
+
+	b.leaCell(x64.RCX, "cvBuf")
+	a.Xor(x64.RDX, x64.RDX)
+	b.get(x64.R8, byteSlot)
+	b.call("@str_sub")
+}
 
 // This section's cells that hold a value across a call, and its two temporary texts, all
 // live in each thread's state block (see stateCells): the block a search brings back, the
@@ -79,7 +132,7 @@ func fileAttrs(b *rt) {
 	a := b.a
 	b.prologue()
 	b.put(xPath, x64.RCX)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, xPath)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -200,7 +253,7 @@ func fileList(b *rt) {
 	b.call("@list_new")
 	b.put(xOut, x64.RAX)
 
-	b.leaCell(x64.RDX, "enumPat")
+	b.storageCell(x64.RDX, "enumPat")
 	b.get(x64.RCX, xDir)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -319,32 +372,10 @@ func fileList(b *rt) {
 	b.leaCell(x64.RAX, "enumPat")
 	b.put(xSrc, x64.RAX)
 
-	// Translate wide characters to UTF-8 into cvBuf: -1 means "up to the first 0"; the
-	// returned byte count includes that 0, so subtract it. If it does not fit, skip this entry
-	// rather than treating the whole directory as unopenable.
+	// Translate wide characters to UTF-8 through the dynamic cvBuf. A name that cannot be
+	// converted is reported explicitly instead of being skipped.
 	a.Mark(translate)
-	a.MovImm(x64.RCX, cpUTF8)
-	a.Xor(x64.RDX, x64.RDX)
-	b.get(x64.R8, xSrc)
-	a.MovImm(x64.R9, -1)
-	b.leaCell(x64.RAX, "cvBuf")
-	a.AddImm(x64.RAX, strHead)
-	a.MovStore(x64.RBP, arg5, x64.RAX)
-	a.MovImm(x64.RAX, cvCap)
-	a.MovStore(x64.RBP, arg6, x64.RAX)
-	a.Xor(x64.RAX, x64.RAX)
-	a.MovStore(x64.RBP, arg7, x64.RAX)
-	a.MovStore(x64.RBP, arg8, x64.RAX)
-	b.impCall("WideCharToMultiByte")
-	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, nxt)
-	a.AddImm(x64.RAX, -1)
-	b.put(xBytes, x64.RAX)
-
-	b.leaCell(x64.RCX, "cvBuf")
-	a.Xor(x64.RDX, x64.RDX)
-	b.get(x64.R8, xBytes)
-	b.call("@str_sub")
+	cvWideToText(b, xSrc, xBytes, badPath)
 	b.get(x64.RCX, xOut)
 	a.Mov(x64.RDX, x64.RAX)
 	b.call("@list_add")
@@ -417,7 +448,7 @@ func fileReadFrom(b *rt) {
 	a.CmpImm(x64.RAX, 1)
 	a.Jcc(x64.L, none)
 
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, xPath)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -618,7 +649,7 @@ func fileWriteAt(b *rt) {
 	b.put(xStart, x64.RDX)
 	b.put(xText, x64.R8)
 
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, xPath)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -699,7 +730,7 @@ func fileMkdir(b *rt) {
 	a := b.a
 	b.prologue()
 	b.put(kPath, x64.RCX)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, kPath)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -740,7 +771,7 @@ func fileIsDir(b *rt) {
 	a := b.a
 	b.prologue()
 	b.put(jPath, x64.RCX)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, jPath)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -791,13 +822,13 @@ func fileRename(b *rt) {
 	b.prologue()
 	b.put(oOld, x64.RCX)
 	b.put(oNew, x64.RDX)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, oOld)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
 	badPath := b.label()
 	a.Jcc(x64.E, badPath)
-	b.leaCell(x64.RDX, "aWide")
+	b.storageCell(x64.RDX, "aWide")
 	b.get(x64.RCX, oNew)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -825,7 +856,7 @@ func fileRemoveDir(b *rt) {
 	a := b.a
 	b.prologue()
 	b.put(rPath, x64.RCX)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, rPath)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -860,13 +891,13 @@ func fileCopy(b *rt) {
 	b.prologue()
 	b.put(cFrom, x64.RCX)
 	b.put(cTo, x64.RDX)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, cFrom)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
 	badPath := b.label()
 	a.Jcc(x64.E, badPath)
-	b.leaCell(x64.RDX, "aWide")
+	b.storageCell(x64.RDX, "aWide")
 	b.get(x64.RCX, cTo)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -925,7 +956,7 @@ func fileMkdirs(b *rt) {
 	a := b.a
 	b.prologue()
 	b.put(mI, x64.RCX) // the path text is kept here first; the wide-character conversion needs it
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, mI)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -1050,9 +1081,9 @@ func fileMkdirs(b *rt) {
 // would force it to ask all over again which entries are directories. Every element in the list
 // is a fresh copy of the text, and the list is its only owner. The answers match
 // file.list_names_paths' two: a directory that will not open is the 10043 sentence, a path too long
-// for the wide buffer is the 10051 sentence. Descent stops at level 64: symbolic links and
-// mount points can build a tree that never ends, so capping the depth trades a few missing
-// levels for not blocking the program. The stack is a linked list held by the wTop slot on
+// for the wide buffer is the 10051 sentence. Descent past level 64 is an explicit 10051 error:
+// symbolic links and mount points can build a tree that never ends, so capping the depth keeps the
+// program from blocking without silently dropping entries. The stack is a linked list held by the wTop slot on
 // the frame, each node 24 bytes: [next position][the text of that path][which level].
 // The text pushed is always a copied copy; when popped and used it is @free'd, independent of
 // the element in the list.
@@ -1149,7 +1180,7 @@ func fileWalk(b *rt) {
 	a.Mov(x64.RCX, x64.RSI)
 	b.call("@free") // this 24-byte node is returned as soon as it is used
 
-	b.leaCell(x64.RDX, "enumPat")
+	b.storageCell(x64.RDX, "enumPat")
 	b.get(x64.RCX, wText)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -1252,31 +1283,10 @@ func fileWalk(b *rt) {
 	b.leaCell(x64.RAX, "enumPat")
 	b.put(wSrc, x64.RAX)
 
-	// Translate wide characters to UTF-8 into cvBuf; an entry too long to translate is skipped,
-	// and this directory is descended into as usual
+	// Translate wide characters to UTF-8 through the dynamic cvBuf. Long names are carried
+	// in full; a conversion failure is reported instead of silently skipped.
 	a.Mark(translate)
-	a.MovImm(x64.RCX, cpUTF8)
-	a.Xor(x64.RDX, x64.RDX)
-	b.get(x64.R8, wSrc)
-	a.MovImm(x64.R9, -1)
-	b.leaCell(x64.RAX, "cvBuf")
-	a.AddImm(x64.RAX, strHead)
-	a.MovStore(x64.RBP, arg5, x64.RAX)
-	a.MovImm(x64.RAX, cvCap)
-	a.MovStore(x64.RBP, arg6, x64.RAX)
-	a.Xor(x64.RAX, x64.RAX)
-	a.MovStore(x64.RBP, arg7, x64.RAX)
-	a.MovStore(x64.RBP, arg8, x64.RAX)
-	b.impCall("WideCharToMultiByte")
-	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, nxt)
-	a.AddImm(x64.RAX, -1)
-	b.put(wByte, x64.RAX)
-
-	b.leaCell(x64.RCX, "cvBuf")
-	a.Xor(x64.RDX, x64.RDX)
-	b.get(x64.R8, wByte)
-	b.call("@str_sub")
+	cvWideToText(b, wSrc, wByte, badPath)
 	b.put(wOne, x64.RAX)
 	b.get(x64.RCX, wOut)
 	b.get(x64.RDX, wOne)
@@ -1286,9 +1296,10 @@ func fileWalk(b *rt) {
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, nxt) // not a directory: this entry is done here
 	b.get(x64.RAX, wDep)
-	a.CmpImm(x64.RAX, 64) // at this level, stop descending
+	a.CmpImm(x64.RAX, 64) // one more level would exceed the documented depth
+	tooDeep := b.label()
 	a.Jcc(x64.B, deep)
-	a.Jmp(nxt) // at the depth limit: this branch is not descended into
+	a.Jmp(tooDeep) // explicit error instead of silently dropping the subtree
 	a.Mark(deep)
 	b.get(x64.RCX, wOne)
 	a.Xor(x64.RDX, x64.RDX)
@@ -1318,6 +1329,8 @@ func fileWalk(b *rt) {
 	a.Mark(noDir)
 	b.throwWith(codeIsDir, "sNoDir")
 	a.Mark(badPath)
+	b.throwWith(codeBadPath, "sBadPath")
+	a.Mark(tooDeep)
 	b.throwWith(codeBadPath, "sBadPath")
 }
 

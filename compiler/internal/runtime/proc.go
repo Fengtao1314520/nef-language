@@ -28,10 +28,11 @@ package runtime
 //	@proc_wait(handle)   -> child exit code (throws 10110 on wait/exit-code failure)
 //	@proc_close(handle)  -> terminates child if running, closes OS process handle, zeroes table slot
 //
-// `Process` values are 1-based indices into the 128-entry static `procTable` (0 = null handle).
-// CreateProcessW returns both process and primary thread handles; the thread handle is closed
-// immediately upon start, and `procTable` stores the OS process handle protected by `procLock`.
-// Command lines are passed verbatim to CreateProcessW (`lpApplicationName = NULL`).
+// `Process` values are 1-based indices into a chunked `procTable`: chunks of 128 entries are
+// allocated with VirtualAlloc and never move, while the directory of chunk pointers grows on
+// the heap under procLock. CreateProcessW returns both process and primary thread handles; the
+// thread handle is closed immediately upon start, and `procTable` stores the OS process handle
+// protected by `procLock`. Command lines are passed verbatim to CreateProcessW.
 
 import "neflang.org/nf/internal/x64"
 
@@ -39,19 +40,20 @@ import "neflang.org/nf/internal/x64"
 const (
 	codeProcAsk   = 10110 // wait or exit-code query failed
 	codeProcStart = 10111 // CreateProcessW or command-line conversion failed
-	codeProcFull  = 10112 // procTable (128 slots) is full
+	codeProcFull  = 10112 // procTable could not grow to hold another child
 )
 
 const (
-	procSlots           = 128 // maximum concurrent child processes
+	procChunkSlots      = 128 // entries per stable VirtualAlloc chunk
+	procEntryBytes      = 8
 	procStartupInfoSize = 104 // sizeof(STARTUPINFOW) on Win64
 )
 
-// procData reserves `procTable` and built-in error message string objects.
+// procData reserves `procTable` (the directory pointer) and built-in error message string objects.
 // Per-thread STARTUPINFOW (`procSI`, 128 bytes with only `cb` set to 104), PROCESS_INFORMATION
 // (`procPI`, 32 bytes), and `procExit` live in the thread-local state block (`stateCells`).
 func procData(put func(name string, bs []byte)) {
-	put("procTable", make([]byte, procSlots*8))
+	put("procTable", make([]byte, 8))
 	put("sProcStart", strObject("failed to start process"))
 	put("sProcWait", strObject("failed to wait for process"))
 	put("sProcExit", strObject("failed to read process exit code"))
@@ -119,18 +121,67 @@ func procFailLastError(b *rt, slot int, msgName string, code int64) {
 	b.call("@proc_fail")
 }
 
-// procIndex resolves the 1-based handle in frame slot 0 to RSI = `&procTable[handle - 1]`.
-// Jumps to `bad` if `(uint64)handle > procSlots`; callers check `handle <= 0` beforehand.
+// procEnsureChunk (chunk number in frame slot `chunkSlot`) makes sure that chunk exists and
+// leaves its address in RAX. The directory may move; chunks never do. A failure to allocate
+// either one jumps to `fail`, whose caller still holds procLock.
+func procEnsureChunk(b *rt, chunkSlot int, fail x64.Label) {
+	a := b.a
+	b.get(x64.RDX, chunkSlot)
+	a.AddImm(x64.RDX, 1)
+	a.ShlImm(x64.RDX, 3) // directory bytes needed for this chunk
+	b.storageCell(x64.RCX, "procTable")
+	b.call("@buf_ensure")
+	b.loadPtrCell(x64.R10, "procTable")
+	b.get(x64.RAX, chunkSlot)
+	a.ShlImm(x64.RAX, 3)
+	a.Add(x64.R10, x64.RAX)
+	a.MovLoad(x64.RAX, x64.R10, 0) // an already allocated chunk is stable
+	ok := b.label()
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.NE, ok)
+	a.Xor(x64.RCX, x64.RCX)
+	a.MovImm(x64.RDX, procChunkSlots*procEntryBytes)
+	a.MovImm(x64.R8, allocCommitReserve)
+	a.MovImm(x64.R9, pageReadWrite)
+	b.impCall("VirtualAlloc")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, fail)
+	// R10 is caller-saved: VirtualAlloc wiped the directory-slot address. Rebuild it
+	// from the chunk number and the (possibly updated) directory pointer before storing.
+	b.get(x64.R11, chunkSlot)
+	a.ShlImm(x64.R11, 3)
+	b.loadPtrCell(x64.R9, "procTable")
+	a.Add(x64.R11, x64.R9)
+	a.MovStore(x64.R11, 0, x64.RAX)
+	a.Mark(ok)
+}
+
+// procIndex resolves the 1-based handle in frame slot 0 to RSI = the address of that entry.
+// Handles are chunk*128 + slot + 1. Callers check `handle <= 0` beforehand; a handle whose
+// chunk was never allocated jumps to `bad`.
 func procIndex(b *rt, bad x64.Label) {
 	a := b.a
-	b.get(x64.RSI, 0)
 	b.get(x64.RAX, 0)
-	a.CmpImm(x64.RAX, procSlots)
-	a.Jcc(x64.A, bad) // unsigned compare catches > procSlots and negative values
-	a.AddImm(x64.RSI, -1)
-	a.ShlImm(x64.RSI, 3)
-	b.leaCell(x64.RAX, "procTable")
+	a.AddImm(x64.RAX, -1)
+	a.ShrImm(x64.RAX, 7) // chunk number
+	b.get(x64.RDX, 0)
+	a.AddImm(x64.RDX, -1)
+	a.AndImm(x64.RDX, procChunkSlots-1) // slot inside the chunk
+	b.loadPtrCell(x64.RSI, "procTable")
+	a.Test(x64.RSI, x64.RSI)
+	a.Jcc(x64.E, bad)
+	// The directory's header records its byte size; divide by eight to get the chunk count.
+	a.MovLoad(x64.R8, x64.RSI, -8)
+	a.ShrImm(x64.R8, 3)
+	a.Cmp(x64.R8, x64.RAX)
+	a.Jcc(x64.BE, bad)
+	a.ShlImm(x64.RAX, 3)
 	a.Add(x64.RSI, x64.RAX)
+	a.MovLoad(x64.RSI, x64.RSI, 0)
+	a.Test(x64.RSI, x64.RSI)
+	a.Jcc(x64.E, bad)
+	a.ShlImm(x64.RDX, 3)
+	a.Add(x64.RSI, x64.RDX)
 }
 
 // @proc_start(RCX = cmdLine string) -> RAX = 1-based `Process` handle.
@@ -138,17 +189,19 @@ func procIndex(b *rt, bad x64.Label) {
 // Empty or overlong command lines throw 10111 without an OS error suffix.
 func procStart(b *rt) {
 	const (
-		zCmd  = 0 // command line string handle
-		zI    = 1 // procTable scan index
-		zBase = 2 // &procTable[0]
-		zErr  = 3 // scratch slot for GetLastError DWORD
+		zCmd   = 0 // command line string handle
+		zI     = 1 // flat scan index, 0 based
+		zChunk = 2
+		zSlot  = 3
+		zEntry = 4
+		zErr   = 5 // scratch slot for GetLastError DWORD
 	)
 	a := b.a
 	b.prologue()
 	b.put(zCmd, x64.RCX)
 
 	badCmd := b.label()
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, zCmd)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -174,23 +227,27 @@ func procStart(b *rt) {
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, startFail)
 
-	// Scan procTable and claim a free slot under procLock so concurrent @proc_start calls
-	// cannot overwrite the same slot.
+	// Scan the chunked procTable and claim a free slot under procLock so concurrent
+	// @proc_start calls cannot overwrite the same slot. A new chunk is never moved once
+	// allocated, so handles handed out earlier stay valid while the directory grows.
 	b.srwTake("procLock")
-	b.leaCell(x64.RAX, "procTable")
-	b.put(zBase, x64.RAX)
 	a.Xor(x64.RAX, x64.RAX)
 	b.put(zI, x64.RAX)
 	top, free, full := b.label(), b.label(), b.label()
 	a.Mark(top)
 	b.get(x64.RAX, zI)
-	a.CmpImm(x64.RAX, procSlots)
-	a.Jcc(x64.AE, full)
-	b.get(x64.RSI, zBase)
+	a.ShrImm(x64.RAX, 7)
+	b.put(zChunk, x64.RAX)
 	b.get(x64.RAX, zI)
-	a.ShlImm(x64.RAX, 3)
-	a.Add(x64.RSI, x64.RAX)
-	a.MovLoad(x64.RDX, x64.RSI, 0)
+	a.AndImm(x64.RAX, procChunkSlots-1)
+	b.put(zSlot, x64.RAX)
+	procEnsureChunk(b, zChunk, full)
+	b.put(zEntry, x64.RAX)
+	b.get(x64.RDX, zSlot)
+	a.ShlImm(x64.RDX, 3)
+	a.Add(x64.RAX, x64.RDX)
+	b.put(zEntry, x64.RAX)
+	a.MovLoad(x64.RDX, x64.RAX, 0)
 	a.Test(x64.RDX, x64.RDX)
 	a.Jcc(x64.E, free)
 	b.get(x64.RAX, zI)
@@ -201,7 +258,8 @@ func procStart(b *rt) {
 	a.Mark(free)
 	b.leaCell(x64.RAX, "procPI")
 	a.MovLoad(x64.RDX, x64.RAX, 0)
-	a.MovStore(x64.RSI, 0, x64.RDX) // store hProcess in procTable[zI]
+	b.get(x64.RSI, zEntry)
+	a.MovStore(x64.RSI, 0, x64.RDX) // store hProcess in this entry
 	b.srwGive("procLock")
 	b.leaCell(x64.RAX, "procPI")   // reload after srwGive clobbers RAX
 	a.MovLoad(x64.RCX, x64.RAX, 8) // close hThread immediately
@@ -242,7 +300,7 @@ func procStart(b *rt) {
 
 // @proc_wait(RCX = Process handle) -> RAX = child exit code.
 // Waits indefinitely (`INFINITE`) on `hProcess` and queries `GetExitCodeProcess`.
-// Invalid/null handles (<= 0 or > procSlots) throw 10092; an already closed slot throws 10110.
+// Invalid/null handles (<= 0 or pointing at an unallocated chunk) throw 10092; an already closed slot throws 10110.
 // Does not hold `procLock` while blocked in `WaitForSingleObject` (`Process` handles are not sendable across threads).
 func procWait(b *rt) {
 	const (

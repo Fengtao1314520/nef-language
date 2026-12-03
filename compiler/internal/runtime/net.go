@@ -332,7 +332,7 @@ func netConnect(b *rt) {
 	a.Jcc(x64.A, badPort)
 
 	// Convert the address text to wide characters: empty and over-capacity both mean "this address is no good" (the resolver has not been called yet)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, cHost)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -632,7 +632,7 @@ func netListen(b *rt) {
 	a.Test(x64.RCX, x64.RCX)
 	parsed := b.label()
 	a.Jcc(x64.E, parsed) // address omitted: keep all zeros
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, badPort) // text could not be converted: invalid address

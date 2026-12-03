@@ -58,24 +58,44 @@ func fileData(put func(name string, bs []byte)) {
 	put("hstdin", make([]byte, 8))
 }
 
-// @to_wide (rcx = text object, rdx = target buffer): converts UTF-8 into wide characters,
-// appends a zero, and returns rax = how many wide characters; 0 means it could not be converted
-// or did not fit.
+// @to_wide (rcx = text object, rdx = address of a pointer cell): converts UTF-8 into wide
+// characters in the heap block behind that cell, appends a zero, and returns rax = how many
+// wide characters; 0 means it could not be converted. The cell is grown before the system call,
+// so an arbitrarily long path or argument no longer stops at wideCap. Callers that need the
+// buffer itself use leaCell(name), which now reads the pointer out of the same cell.
 func toWide(b *rt) {
 	const (
-		xDst = 0
+		xCell = 0 // address of the pointer cell, then the grown block itself
+		xText = 1
+		xLen  = 2
+		xDst  = 3
 	)
 	a := b.a
 	b.prologue()
-	b.put(xDst, x64.RDX)
+	b.put(xCell, x64.RDX)
+	b.put(xText, x64.RCX)
 	a.MovLoad(x64.R9, x64.RCX, 0) // byte count
+	b.put(xLen, x64.R9)
+	a.Mov(x64.RDX, x64.R9) // required bytes are based on the text length, not the cell address
+	// Worst case is two UTF-16 code units per UTF-8 byte (a four-byte UTF-8 sequence becomes
+	// a surrogate pair), plus two bytes for the terminator and a 4 KiB-wide-character spare
+	// for callers that append a separator and a file name after the conversion.
+	a.ShlImm(x64.RDX, 2)
+	a.AddImm(x64.RDX, 2+8192)
+	b.get(x64.RCX, xCell)
+	b.call("@buf_ensure")
+	b.put(xDst, x64.RAX)
+
+	b.get(x64.RCX, xText)
 	a.LeaMem(x64.R8, x64.RCX, strHead)
+	b.get(x64.R9, xLen)
 	a.MovImm(x64.RCX, cpUTF8)
 	a.Xor(x64.RDX, x64.RDX)
-	b.get(x64.RAX, xDst)
-	a.MovStore(x64.RBP, arg5, x64.RAX)
-	a.MovImm(x64.RAX, wideCap)
-	a.MovStore(x64.RBP, arg6, x64.RAX)
+	b.get(x64.R10, xDst)
+	a.MovStore(x64.RBP, arg5, x64.R10)
+	a.MovLoad(x64.R10, x64.R10, -8) // capacity recorded by @buf_ensure just before the data
+	a.ShrImm(x64.R10, 1)
+	a.MovStore(x64.RBP, arg6, x64.R10)
 	b.impCall("MultiByteToWideChar")
 	// The trailing 0: a wide character is two bytes, written one at a time to avoid crossing the buffer bound
 	b.get(x64.RDI, xDst)
@@ -260,7 +280,7 @@ func fileRead(b *rt) {
 	// Failures after the open also reach this exit; set the block still awaiting return to a null handle first.
 	a.Xor(x64.RAX, x64.RAX)
 	b.put(xObj, x64.RAX)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, 4)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -430,7 +450,7 @@ func fileReadBytes(b *rt) {
 	// Failures after opening also go to noRead, where the block to return is first set to a null handle.
 	a.Xor(x64.RAX, x64.RAX)
 	b.put(xObj, x64.RAX)
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, xPath)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -509,8 +529,8 @@ func fileReadBytes(b *rt) {
 // ending). Bytes are requested one at a time: ReadFile on a console already delivers line by
 // line, the length is unknown beforehand, and only this way can it stop at the moment a newline
 // arrives. When there is nothing further to read and not one byte was received, it returns
-// null; an empty line returns a zero-length text instead, so the two are distinct. A line longer than lineCap stops there - the remainder stays in the input
-// and the next call continues reading it.
+// null; an empty line returns a zero-length text instead, so the two are distinct. The line
+// buffer grows on demand, so a line is no longer cut at lineCap.
 func readLine(b *rt) {
 	const (
 		xN   = 0
@@ -536,9 +556,12 @@ func readLine(b *rt) {
 	nl := b.label()
 	done := b.label()
 	a.Mark(top)
-	b.get(x64.RAX, xN)
-	a.CmpImm(x64.RAX, lineCap)
-	a.Jcc(x64.AE, out)
+	// Grow the line buffer before each byte so the read can never cross the block. Two spare
+	// bytes cover the byte just read and the zeroed tail used by @str_sub.
+	b.get(x64.RDX, xN)
+	a.AddImm(x64.RDX, strHead+2)
+	b.storageCell(x64.RCX, "rdBuf")
+	b.call("@buf_ensure")
 	b.leaCell(x64.RCX, "hstdin")
 	a.MovLoad(x64.RCX, x64.RCX, 0)
 	b.leaCell(x64.RDX, "rdBuf")
@@ -587,8 +610,8 @@ func readLine(b *rt) {
 	a.Jmp(done)
 
 	a.Mark(out)
-	// Two reasons to get here: the line is too long (xN already equals lineCap) and "not a single byte was received".
-	// The latter means nothing more to read, and returns null; an empty line never gets here - it did receive the newline
+	// Only one reason to get here: "not a single byte was received". That means nothing more to read, and returns null;
+	// an empty line never gets here - it did receive the newline
 	// and comes from the nl branch, with zero length but an object present. The two are distinct: `== null` tests end of input, `== ""` tests an empty line.
 	b.get(x64.RAX, xN)
 	a.Test(x64.RAX, x64.RAX)
@@ -614,14 +637,18 @@ func readLine(b *rt) {
 // translation is left to the system, so the two do not tangle.
 func args(b *rt) {
 	const (
-		xOut  = 0 // list handle
-		xP    = 1 // main cursor: where the previous token ended
-		xQ    = 2 // cursor for the current token
-		xWL   = 3 // how many wide characters were produced
-		xQuo  = 4 // inside quotes?
-		xN    = 5 // count of consecutive backslashes
-		xK    = 6 // how many more to add
-		xSeen = 7 // have we seen the first token? that one is the script name itself and does not enter args
+		xOut   = 0  // list handle
+		xP     = 1  // main cursor: where the previous token ended
+		xQ     = 2  // cursor for the current token
+		xWL    = 3  // how many wide characters were produced
+		xQuo   = 4  // inside quotes?
+		xN     = 5  // count of consecutive backslashes
+		xK     = 6  // how many more to add
+		xSeen  = 7  // have we seen the first token? that one is the script name itself and does not enter args
+		xChar  = 8  // the wide character across @buf_ensure
+		xCell  = 9  // the grown scratch block across @buf_ensure
+		xQuery = 10 // queried UTF-8 byte count
+		xBytes = 11 // bytes actually converted
 	)
 	a := b.a
 	b.prologue()
@@ -641,12 +668,22 @@ func args(b *rt) {
 	a.MovImm(x64.RAX, 0)
 	b.put(xSeen, x64.RAX)
 
-	// putWide appends the wide character in R8 to the end of aWide and touches only rax/rdi.
+	// putWide appends the wide character in R8 to aWide, growing the heap block first. The
+	// old fixed buffer had no bounds check here and a long command line wrote past its end.
 	putWide := func() {
+		b.put(xChar, x64.R8)
 		b.get(x64.RAX, xWL)
 		a.ShlImm(x64.RAX, 1)
-		b.leaCell(x64.RDI, "aWide")
+		a.AddImm(x64.RAX, 2)
+		b.storageCell(x64.RCX, "aWide")
+		a.Mov(x64.RDX, x64.RAX)
+		b.call("@buf_ensure")
+		b.put(xCell, x64.RAX)
+		b.get(x64.RDI, xWL)
+		a.ShlImm(x64.RDI, 1)
+		b.get(x64.RAX, xCell)
 		a.Add(x64.RDI, x64.RAX)
+		b.get(x64.R8, xChar)
 		a.MovStore8(x64.RDI, 0, x64.R8)
 		a.Mov(x64.RAX, x64.R8)
 		a.ShrImm(x64.RAX, 8)
@@ -812,26 +849,66 @@ func args(b *rt) {
 	b.get(x64.RAX, xSeen)
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, skip) // the first token is the script name itself, not collected into the list
+	// Query the exact byte count, grow aBuf, then convert once. A conversion failure is an
+	// explicit 10051 rather than a truncated argument. Even the script-name token has zero
+	// wide characters, so make sure the aWide block exists before asking the system about it.
+	b.storageCell(x64.RCX, "aWide")
+	a.MovImm(x64.RDX, 2)
+	b.call("@buf_ensure")
+	b.put(xCell, x64.RAX)
+	a.MovImm(x64.RCX, cpUTF8)
+	a.Xor(x64.RDX, x64.RDX)
+	b.get(x64.R8, xCell)
+	b.get(x64.R9, xWL)
+	a.Xor(x64.RAX, x64.RAX)
+	a.MovStore(x64.RBP, arg5, x64.RAX)
+	a.MovStore(x64.RBP, arg6, x64.RAX)
+	a.MovStore(x64.RBP, arg7, x64.RAX)
+	a.MovStore(x64.RBP, arg8, x64.RAX)
+	b.impCall("WideCharToMultiByte")
+	zeroExtend32(b, xQuery)
+
+	b.get(x64.RDX, xQuery)
+	a.Test(x64.RDX, x64.RDX)
+	nonEmpty := b.label()
+	a.Jcc(x64.NE, nonEmpty)
+	a.AddImm(x64.RDX, 1)
+	a.Mark(nonEmpty)
+	a.AddImm(x64.RDX, strHead)
+	b.storageCell(x64.RCX, "aBuf")
+	b.call("@buf_ensure")
+	b.put(xCell, x64.RAX)
+
 	a.MovImm(x64.RCX, cpUTF8)
 	a.Xor(x64.RDX, x64.RDX)
 	b.leaCell(x64.R8, "aWide")
 	b.get(x64.R9, xWL)
-	b.leaCell(x64.RAX, "aBuf")
+	b.get(x64.RAX, xCell)
 	a.AddImm(x64.RAX, strHead)
 	a.MovStore(x64.RBP, arg5, x64.RAX)
-	a.MovImm(x64.RAX, lineCap)
+	b.get(x64.RAX, xQuery)
 	a.MovStore(x64.RBP, arg6, x64.RAX)
 	a.Xor(x64.RAX, x64.RAX)
 	a.MovStore(x64.RBP, arg7, x64.RAX)
 	a.MovStore(x64.RBP, arg8, x64.RAX)
 	b.impCall("WideCharToMultiByte")
+	zeroExtend32(b, xBytes)
+	b.get(x64.RAX, xBytes)
+	b.get(x64.RDX, xQuery)
+	a.Cmp(x64.RAX, x64.RDX)
+	badArg := b.label()
+	a.Jcc(x64.NE, badArg)
+
 	b.leaCell(x64.RCX, "aBuf")
 	a.Xor(x64.RDX, x64.RDX)
-	a.Mov(x64.R8, x64.RAX)
+	b.get(x64.R8, xBytes)
 	b.call("@str_sub")
 	b.get(x64.RCX, xOut)
 	a.Mov(x64.RDX, x64.RAX)
 	b.call("@list_add")
+	a.Jmp(skip)
+	a.Mark(badArg)
+	b.throwWith(codeBadPath, "sBadPath")
 	a.Mark(skip)
 	a.MovImm(x64.RAX, 1)
 	b.put(xSeen, x64.RAX)

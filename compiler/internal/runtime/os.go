@@ -55,6 +55,7 @@ const (
 	// are always 0-9, and these two are fixed for them, never overlapping the caller's slots
 	wBytes = 22
 	wSrc   = 23
+	wBuf   = 21
 )
 
 // osData lays out this group's static data: that one backslash and the two runtime sentences.
@@ -448,7 +449,7 @@ func zeroExtend32(b *rt, slot int) {
 // move registers.
 func nameToWide(b *rt, srcSlot int) {
 	b.put(srcSlot, x64.RCX)
-	b.leaCell(x64.RDX, "aWide")
+	b.storageCell(x64.RDX, "aWide")
 	b.get(x64.RCX, srcSlot)
 	b.call("@to_wide")
 }
@@ -466,7 +467,7 @@ func widen(b *rt, srcSlot, lenSlot int, bufName string, bad x64.Label) {
 	a.MovLoad(x64.RAX, x64.RAX, StrBytes)
 	b.put(lenSlot, x64.RAX)
 	b.get(x64.RCX, srcSlot)
-	b.leaCell(x64.RDX, bufName)
+	b.storageCell(x64.RDX, bufName)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
 	ok := b.label()
@@ -480,14 +481,10 @@ func widen(b *rt, srcSlot, lenSlot int, bufName string, bad x64.Label) {
 // wideToText translates the wide characters in slot wideSlot (countSlot of them, excluding
 // the terminating zero) into UTF-8 and leaves a text object in rax. WideCharToMultiByte is
 // called twice: first to ask how many bytes, then into aBuf's body side, and finally @str_sub
-// builds the object in place. An answer of 0 (the run was empty) takes the same path: @str_sub
-// with zero length returns empty text, so no extra branch is needed. The write size is ALWAYS
-// capped at lineCap; handing the required size straight to the second call would write past
-// the buffer into the following state cells. When it does not fit, the wide run is truncated
-// to (lineCap-1)/3 characters (three UTF-8 bytes is the worst case per wide character) and
-// converted again - this is the truncation rule published in the library docs.
-// This function uses only slots wBytes/wSrc while the caller's are numbered 0-9, so they
-// cannot collide.
+// builds the object in place. aBuf is grown to the queried size first, so a long directory
+// entry or environment value is no longer truncated at lineCap. An empty run is still a normal
+// result: @str_sub with zero length returns empty text.
+// This function uses only slots wBytes/wSrc/wBuf while the caller's are numbered 0-9.
 func wideToText(b *rt, wideSlot, countSlot int) {
 	a := b.a
 	// First call: query only the length (NULL for lpMultiByteStr, 0 for cbMultiByte)
@@ -503,18 +500,30 @@ func wideToText(b *rt, wideSlot, countSlot int) {
 	b.impCall("WideCharToMultiByte")
 	zeroExtend32(b, wBytes)
 
-	// Second call: the real conversion. The write bound is always lineCap; on failure, shorten it by the rule above and retry.
-	convert := b.label()
-	done := b.label()
-	a.Mark(convert)
+	// Grow aBuf to fit the queried byte count plus the 16-byte text header. A zero-byte
+	// conversion still needs a sane buffer, so ask for one byte in that case.
+	b.get(x64.RDX, wBytes)
+	a.Test(x64.RDX, x64.RDX)
+	nonEmpty := b.label()
+	a.Jcc(x64.NE, nonEmpty)
+	a.AddImm(x64.RDX, 1)
+	a.Mark(nonEmpty)
+	a.AddImm(x64.RDX, strHead)
+	b.storageCell(x64.RCX, "aBuf")
+	b.call("@buf_ensure")
+	b.put(wBuf, x64.RAX)
+
+	// Second call: the real conversion into the freshly-sized buffer.
 	a.MovImm(x64.RCX, cpUTF8)
 	a.Xor(x64.RDX, x64.RDX)
 	b.get(x64.R8, wideSlot)
 	b.get(x64.R9, countSlot)
-	b.leaCell(x64.RAX, "aBuf")
+	b.get(x64.RAX, wBuf)
 	a.AddImm(x64.RAX, strHead)
 	a.MovStore(x64.RBP, arg5, x64.RAX)
-	a.MovImm(x64.RAX, lineCap)
+	b.get(x64.RAX, wBuf)
+	a.MovLoad(x64.RAX, x64.RAX, -8)
+	a.AddImm(x64.RAX, -strHead)
 	a.MovStore(x64.RBP, arg6, x64.RAX)
 	a.Xor(x64.RAX, x64.RAX)
 	a.MovStore(x64.RBP, arg7, x64.RAX)
@@ -522,20 +531,22 @@ func wideToText(b *rt, wideSlot, countSlot int) {
 	b.impCall("WideCharToMultiByte")
 	zeroExtend32(b, wBytes)
 	b.get(x64.RAX, wBytes)
-	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.NE, done) // bytes written (returning 0 for an empty string is still success)
-	b.get(x64.RAX, countSlot)
-	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, done) // empty string: zero length is a normal result
-	a.MovImm(x64.RCX, (lineCap-1)/3)
-	b.put(countSlot, x64.RCX)
-	a.Jmp(convert)
+	b.get(x64.RDX, wBuf)
+	a.MovLoad(x64.RDX, x64.RDX, -8)
+	a.AddImm(x64.RDX, -strHead)
+	a.Cmp(x64.RAX, x64.RDX)
+	bad := b.label()
+	a.Jcc(x64.A, bad)
 
-	a.Mark(done)
 	b.leaCell(x64.RCX, "aBuf")
 	a.Xor(x64.RDX, x64.RDX)
 	b.get(x64.R8, wBytes)
 	b.call("@str_sub")
+	done := b.label()
+	a.Jmp(done)
+	a.Mark(bad)
+	b.throwWith(codeBadPath, "sBadPath")
+	a.Mark(done)
 }
 
 // segmentBounds computes the byte bounds of the LAST segment of the text in slot srcSlot:

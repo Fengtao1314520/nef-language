@@ -56,10 +56,10 @@ func (d *drv) label() x64.Label {
 
 func (d *drv) call(name string) { d.a.Call(d.lbl[name]) }
 
-// addString accepts a text in the shape of "byte count 8 + code point count 8 + UTF-8 bytes".
+// addString accepts a text in the shape of "byte count + code point count + RC slot + UTF-8 bytes".
 func (d *drv) addString(s string) int {
 	off := len(d.data)
-	var hdr [16]byte
+	var hdr [runtime.StrHead]byte
 	binary.LittleEndian.PutUint64(hdr[0:], uint64(len(s)))
 	binary.LittleEndian.PutUint64(hdr[8:], uint64(utf8.RuneCountInString(s)))
 	d.data = append(d.data, hdr[:]...)

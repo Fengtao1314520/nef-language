@@ -40,9 +40,9 @@ const (
 	hdrTagBack  = 8
 	hdrSizeBack = 4
 
-	textBytes = 0  // text object: number of UTF-8 bytes
-	textRunes = 8  // number of code points
-	textData  = 16 // body starts at this offset
+	textBytes = 0               // text object: number of UTF-8 bytes
+	textRunes = 8               // number of code points
+	textData  = runtime.StrHead // body starts at this offset
 
 	jsonKind   = 0 // a Json block is 48 bytes: kind, integer, decimal scale, text handle, key table, value table
 	jsonInt    = 8

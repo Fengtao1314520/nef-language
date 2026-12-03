@@ -759,6 +759,15 @@ func (c *fc) copyValAt(v ir.Val, t check.Type, onPath []string) (ir.Val, error) 
 	path := append(append([]string{}, onPath...), t.Name)
 	for _, fi := range c.l.f.Fields[t.Name] {
 		if fi.Typ.Kind != check.Struct {
+			if fi.Typ.Kind == check.Str {
+				// The byte-wise block copy duplicates the string handle. The new
+				// struct owns one reference of its own, matched when nef.destroy
+				// walks this block; without it the original and the copy would
+				// each release the same single reference.
+				s := c.f.Temp()
+				c.f.Emit(&ir.Load{D: s, Base: d, Off: int(fi.Off), T: ir.TInt})
+				c.f.Emit(&ir.Call{Fn: "@str_retain", Args: []ir.Val{s}, FT: []ir.T{ir.TInt}})
+			}
 			continue
 		}
 		inner := c.f.Temp()
@@ -1772,9 +1781,11 @@ func (c *fc) dropBorrows(n int) {
 	c.f.Emit(&ir.Call{Fn: "@borrow_drop", Args: []ir.Val{ir.K(int64(n))}, FT: []ir.T{ir.TInt}})
 }
 
-// shareText marks a heap string block as shared via `@str_share` when a non-fresh,
-// non-static string handle is stored into an additional location so `@free_guarded`
-// leaves shared immutable strings intact across scopes.
+// shareText adds one reference to a heap string via `@str_retain` when a non-fresh,
+// non-static string handle is stored into an additional location. The original holder
+// keeps its own reference; each holder releases exactly once through `@free_guarded`,
+// and the last release returns the block. A fresh or static-literal source already
+// transfers its single reference to the new location, so it needs no extra count.
 func (c *fc) shareText(v ir.Val, src ast.Expr, t check.Type) {
 	if v == nil || t.Kind != check.Str {
 		return
@@ -1786,7 +1797,7 @@ func (c *fc) shareText(v ir.Val, src ast.Expr, t check.Type) {
 	if src != nil && (c.fresh(src, t) || staticText(src, t)) {
 		return
 	}
-	c.f.Emit(&ir.Call{Fn: "@str_share", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+	c.f.Emit(&ir.Call{Fn: "@str_retain", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
 }
 
 type fc struct {

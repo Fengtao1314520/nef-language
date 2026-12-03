@@ -24,11 +24,13 @@
 //     Blocks already marked with DestroyingTag or FreeSentinel are skipped immediately,
 //     preventing infinite recursion on cyclic object graphs and double frees without
 //     allocating an auxiliary visited set.
-//   - Field strings are not freed during struct/class traversal: static string literals
-//     carry a zero-size header ignored by @free, and shared heap strings may be
-//     referenced from multiple struct copies or variables. Direct string variables
-//     owned by a scope frame call @free_guarded directly (see own.direct in lower.go),
-//     and container elements release strings via cellVal when the container is destroyed.
+//   - Field strings are released like any other owned child: @free_guarded drops one
+//     atomic reference, so a literal (zero-size header) is a no-op and a string still
+//     held elsewhere simply has its count reduced. Every place that copies a struct
+//     block retains its string fields (see copyValAt), so original and copy each own
+//     one reference and neither can leave the other with a dangling handle. Direct
+//     string variables owned by a scope frame call @free_guarded directly (see
+//     own.direct in lower.go), and container elements take the same route.
 //   - Non-heap scalar descriptors and unrecognized descriptor kinds are no-ops.
 package lower
 
@@ -187,8 +189,9 @@ func (b *pb) walkKeys(h, kd, vd ir.Val) {
 	b.free(data)
 }
 
-// cellVal destroys a container element or thread return value: string slots call
-// @free_guarded directly, while other heap types recurse into nef.destroy.
+// cellVal destroys a container element, a thread return value, or a struct/class
+// string field: string slots call @free_guarded directly, while other heap types
+// recurse into nef.destroy.
 func (b *pb) cellVal(val, ed ir.Val) {
 	notText, done := b.fresh(), b.fresh()
 	k := b.t()
@@ -214,7 +217,9 @@ func (b *pb) walkFields(v, desc ir.Val) {
 	e := b.idx(arr, i, pFieldSz)
 	foff := b.ld(e, pfOff)
 	fdesc := b.bin("+", desc, b.ld(e, pfType))
-	b.self(b.fieldVal(v, foff, fdesc), fdesc)
+	// A string field owns one reference just like a container slot: release it here
+	// (a no-op for a literal), while every other field kind recurses as before.
+	b.cellVal(b.fieldVal(v, foff, fdesc), fdesc)
 	b.emit(&ir.Bin{Op: "+", D: i, A: i, B: b.num(1), T: ir.TInt})
 	b.jmp(top)
 	b.at(end)

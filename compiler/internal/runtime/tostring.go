@@ -48,7 +48,7 @@ func strWrap(b *rt) {
 
 	b.get(x64.RCX, wN)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(wNew, x64.RAX)
 

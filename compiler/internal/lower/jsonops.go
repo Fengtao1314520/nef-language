@@ -161,7 +161,7 @@ func jsonBuildQuote(l *L) {
 	j.jmp(top)
 	j.at(end)
 	// Pass 2: allocate `[byteLen(8) | runeCount(8) | utf8Payload]` and emit escaped bytes.
-	blk := j.call("@alloc", j.add(out, j.num(jsonTextBody)), j.num(tagStr))
+	blk := j.call("@alloc", j.add(out, j.num(jsonTextBody)), j.num(runtime.TagStringRC))
 	j.st(blk, runtime.StrBytes, out)
 	w := j.add(blk, j.num(jsonTextBody))
 	j.stByte(w, j.num('"'))

@@ -196,7 +196,7 @@ func fileList(b *rt) {
 	b.put(xFlag, x64.RDX)
 
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@list_new")
 	b.put(xOut, x64.RAX)
 
@@ -449,7 +449,7 @@ func fileReadFrom(b *rt) {
 
 	b.get(x64.RCX, xCount)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(xObj, x64.RAX)
 	a.MovImm(x64.RAX, 0)
@@ -1095,7 +1095,7 @@ func fileWalk(b *rt) {
 	b.put(wRoot, x64.RCX)
 
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@list_new")
 	b.put(wOut, x64.RAX)
 	a.Xor(x64.RAX, x64.RAX)

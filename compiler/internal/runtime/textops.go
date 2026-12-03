@@ -179,7 +179,7 @@ func strCase(b *rt) {
 
 	b.get(x64.RCX, cN)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(cNew, x64.RAX)
 	b.get(x64.RDI, cNew)
@@ -484,7 +484,7 @@ func strReplace(b *rt) {
 
 	b.get(x64.RCX, rTotal)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(rObj, x64.RAX)
 	b.get(x64.RDI, rObj)
@@ -760,7 +760,7 @@ func listJoin(b *rt) {
 
 	b.get(x64.RCX, jTotal)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(jObj, x64.RAX)
 	b.get(x64.RDI, jObj)
@@ -812,7 +812,7 @@ func listJoin(b *rt) {
 
 	a.Mark(emptyList)
 	a.MovImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(jObj, x64.RAX)
 	b.get(x64.RDI, jObj)
@@ -1531,7 +1531,7 @@ func strJsonEscape(b *rt) {
 	// 2) Build the block: put byte count and code-point count in the first two slots, zero all cursors, then run the second pass.
 	b.get(x64.RCX, jOut)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(jNew, x64.RAX)
 	b.get(x64.RAX, jOut)

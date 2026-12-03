@@ -267,8 +267,8 @@ func Build() Blob {
 	// GetCurrentThreadId, placed where the locks and imports are already in place.
 	b.routine("@json_enter", jsonEnter)
 	b.routine("@json_leave", jsonLeave)
-	// @str_share is placed after @free only because it and the return of that block belong to the same ledger; it calls nothing itself.
-	b.routine("@str_share", strShare)
+	// @str_retain is placed after @free only because it and the return of that block belong to the same ledger; it calls nothing itself.
+	b.routine("@str_retain", strRetain)
 	// The `bytes` tier: all three need only @alloc and @throw, slice needs bytes_new first.
 	// The four text-and-file routines moved up to this tier, so they are placed before those (all of @str_to_bytes, @bytes_str,
 	// and @file_read_bytes call @bytes_new).
@@ -602,11 +602,12 @@ const (
 // when taken back from the chain, the block's size and how many bytes to zero are still known.
 // Therefore the data area must have at least 8 writable bytes - @alloc pads requests under 8 up to 8 (see that line in alloc).
 //
-// The three entries that return immediately without processing are part of the design, not an omission:
+// The entries that return immediately without processing are part of the design, not an omission:
 // a size of 0 in the header means the block is not on the heap (the 8-byte placeholder header before each literal
 // in the static text pool is all zeros, see internal/codegen/data.go), a runtime type tag of FreeSentinel means it is
-// already on the chain (a double free becomes a no-op rather than breaking the chain), and SharedTag means the
-// block is shared (once shared it is never returned, see @str_share).
+// already on the chain (a double free becomes a no-op rather than breaking the chain), and the legacy SharedTag means
+// the block was marked by the old never-reclaim scheme. A RefTag block is different: it is decremented atomically
+// and only chained when the count reaches zero (see @free/@str_retain).
 const (
 	// Bands are split into two parts: **the low band has one size per band** - total size 16-512 in steps of 8 bytes
 	// (63 bands), and only above that the 10 bands of 1024/2048/.../512 KiB. The reason for exact banding in the low band:
@@ -636,11 +637,15 @@ const (
 	// cycles and diamond references are each destroyed only once, without a separate "where have I destroyed" table.
 	// After writing, the block is never read again, so overwriting the runtime type tag costs nothing.
 	DestroyingTag = 0x64657374
-	// SharedTag marks "this block is shared". Handing one text handle to a second position
-	// writes it into that same slot. From then on the block is neither chained nor released:
-	// every holder can still read it at the end of its scope, and @free recognises the mark so
-	// both return paths pass through as no-ops (see @str_share).
+	// SharedTag is the legacy "never reclaim" mark. It is no longer written by the compiler;
+	// @free still recognises it so an old-style block stays harmless.
 	SharedTag = 0x73687264
+	// RefTag marks a heap string block whose lifetime is governed by an atomic reference
+	// count stored at [handle+16]. @alloc writes it (and RC=1) for every tagStringRC request;
+	// @str_retain increments it for an additional holder and @free decrements it, chaining
+	// the block only when the count reaches zero. Static literals keep a zero-size header
+	// and never carry this tag, so both operations treat them as no-ops.
+	RefTag = 0x72637374
 )
 
 // The per-thread runtime state: one TLS slot points at this block and register R12 holds
@@ -929,8 +934,8 @@ func dataBytes() ([]byte, map[string]int) {
 	// it only prints when the variable is set; otherwise @heap_report produces no output.
 	put("envHeap", utf16z("NEF_HEAP"))
 	put("sHeapHead", []byte("heap "))
-	// sOOM uses a different shape: @throw receives a message that is a string object ("8 bytes byte count + 8 bytes code-point count + UTF-8"),
-	// not raw bytes, so this one must carry the 16-byte header itself.
+	// sOOM uses a different shape: @throw receives a message that is a string object (byte count + code-point count
+	// + RC slot + UTF-8), not raw bytes, so this one must carry the header itself.
 	// The entries above all call @write directly with lengths hardcoded in the instructions, which is why raw bytes fit.
 	put("sOOM", strObject("cannot get memory from the operating system"))
 	// The stack-exhausted sentence (code 10093): only the comparison at each frame entry reaches here.
@@ -988,9 +993,10 @@ func dataBytes() ([]byte, map[string]int) {
 }
 
 // strObject lays out a string in the text-object shape: byte count, code point count,
-// then the UTF-8 bytes.
+// the (unused, zero) RC slot, then the UTF-8 bytes. Runtime static messages are never
+// returned to the heap, so their RC slot stays zero.
 func strObject(s string) []byte {
-	var hdr [16]byte
+	var hdr [strHead]byte
 	binary.LittleEndian.PutUint64(hdr[0:], uint64(len(s)))
 	binary.LittleEndian.PutUint64(hdr[8:], uint64(utf8.RuneCountInString(s)))
 	return append(hdr[:], s...)
@@ -1407,7 +1413,7 @@ func putStr(b *rt) {
 	a := b.a
 	b.prologue()
 	a.MovLoad(x64.RDX, x64.RCX, 0)
-	a.AddImm(x64.RCX, 16)
+	a.AddImm(x64.RCX, strHead)
 	b.call("@write")
 	b.epilogue()
 }
@@ -1951,7 +1957,7 @@ func traceFillLine(b *rt) {
 	a.Jcc(x64.E, skipPos)
 	a.Mov(x64.RSI, x64.RAX)
 	a.MovLoad(x64.RCX, x64.RSI, StrBytes)
-	a.AddImm(x64.RSI, 16)
+	a.AddImm(x64.RSI, strHead)
 	traceCopyRun(b)
 	b.leaCell(x64.RSI, "sSpace")
 	a.MovImm(x64.RCX, 1)
@@ -1959,7 +1965,7 @@ func traceFillLine(b *rt) {
 	a.Mark(skipPos)
 	b.get(x64.RSI, trName)
 	a.MovLoad(x64.RCX, x64.RSI, StrBytes)
-	a.AddImm(x64.RSI, 16)
+	a.AddImm(x64.RSI, strHead)
 	traceCopyRun(b)
 	b.leaCell(x64.RSI, "sNL")
 	a.MovImm(x64.RCX, 1)
@@ -2215,10 +2221,10 @@ func traceText(b *rt) {
 		tracePieces(b, inner)
 		traceMeasureLine(b)
 	})
-	// one text object: 16-byte header + body, with the same runtime type tag as @str_cat
+	// one text object: string header + body, with the same runtime type tag as @str_cat
 	b.get(x64.RCX, trBytes)
-	a.AddImm(x64.RCX, 16)
-	a.MovImm(x64.RDX, 6)
+	a.AddImm(x64.RCX, strHead)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(trBlock, x64.RAX)
 	b.get(x64.RSI, trBlock)
@@ -2227,7 +2233,7 @@ func traceText(b *rt) {
 	b.get(x64.RAX, trRunes)
 	a.MovStore(x64.RSI, StrCount, x64.RAX)
 	a.Mov(x64.RDI, x64.RSI)
-	a.AddImm(x64.RDI, 16)
+	a.AddImm(x64.RDI, strHead)
 	traceEachLine(b, func(inner bool) {
 		tracePieces(b, inner)
 		traceFillLine(b)
@@ -2511,8 +2517,8 @@ func strCat(b *rt) {
 	b.put(3, x64.R8)
 
 	b.get(x64.RCX, 2)
-	a.AddImm(x64.RCX, 16)
-	a.MovImm(x64.RDX, 6) // the runtime type tag of the text own itself
+	a.AddImm(x64.RCX, strHead)
+	a.MovImm(x64.RDX, tagStringRC) // the runtime type tag of the text own itself
 	b.call("@alloc")
 	b.put(4, x64.RAX) // new object
 
@@ -2521,13 +2527,13 @@ func strCat(b *rt) {
 	a.MovStore(x64.RSI, StrBytes, x64.RAX)
 	b.get(x64.RAX, 3)
 	a.MovStore(x64.RSI, StrCount, x64.RAX)
-	a.AddImm(x64.RSI, 16) // copy destination
+	a.AddImm(x64.RSI, strHead) // copy destination
 
 	// Copy two runs, byte by byte. The lengths are in the object's own slots; fetch the next one after copying each run.
 	for _, which := range []int{0, 1} {
 		b.get(x64.RDI, which)
 		a.MovLoad(x64.RCX, x64.RDI, StrBytes)
-		a.AddImm(x64.RDI, 16)
+		a.AddImm(x64.RDI, strHead)
 		one := b.label()
 		skip := b.label()
 		a.Mark(one)
@@ -2747,8 +2753,8 @@ func strEq(b *rt) {
 	a.Cmp(x64.R9, x64.R8)
 	a.Jcc(x64.NE, no)
 
-	a.LeaMem(x64.RSI, x64.RCX, 16)
-	a.LeaMem(x64.RDI, x64.RDX, 16)
+	a.LeaMem(x64.RSI, x64.RCX, strHead)
+	a.LeaMem(x64.RDI, x64.RDX, strHead)
 	a.Mark(top)
 	a.Test(x64.R9, x64.R9)
 	a.Jcc(x64.E, yes)
@@ -3001,7 +3007,10 @@ func threadExit(b *rt) {
 // behaviour. Returned memory is always clean: a new page is already all zero, and a block taken
 // off the chain has its data area zeroed before it is handed over. `new C()`'s default values
 // rely on exactly this: it came free when memory only grew, but with reuse wired up the zeroing
-// has to happen explicitly.
+// has to happen explicitly. The one exception is a tagStringRC request from a real string
+// producer: its header is stamped RefTag and [handle+16] is set to one reference, so
+// @str_retain and @free can govern the block's lifetime atomically. The plain tagString
+// value is also used as a container's "text-key" mode, so it must not trigger this path.
 func alloc(b *rt) {
 	a := b.a
 	b.prologue()
@@ -3108,8 +3117,19 @@ func alloc(b *rt) {
 	a.MovStore(x64.RDI, 0, x64.RSI)
 	a.Mark(back)
 	a.MovLoad(x64.RCX, x64.RBP, -16)
-	a.MovStore32(x64.RDX, -8, x64.RCX) // runtime type tag of the used block (when split, the size slot was already set correctly)
-	a.MovStore(x64.RBP, -48, x64.RDX)  // the release step wipes rdx: park the block in hand in the frame first
+	// A tagStringRC request becomes an RC-managed block: the header carries RefTag
+	// instead of the plain tag, and the third string-header slot starts at one reference.
+	// The data area has already been wiped above, so only the "1" needs writing.
+	a.Mov(x64.R8, x64.RCX)
+	reusedString := b.label()
+	a.CmpImm(x64.RCX, tagStringRC)
+	a.Jcc(x64.NE, reusedString)
+	a.MovImm(x64.R8, RefTag)
+	a.MovImm(x64.R9, 1)
+	a.MovStore(x64.RDX, rcOff, x64.R9)
+	a.Mark(reusedString)
+	a.MovStore32(x64.RDX, -8, x64.R8) // runtime type tag of the used block (when split, the size slot was already set correctly)
+	a.MovStore(x64.RBP, -48, x64.RDX) // the release step wipes rdx: park the block in hand in the frame first
 	b.srwGive("heapLock")
 	a.MovLoad(x64.RAX, x64.RBP, -48)
 	b.epilogue()
@@ -3173,8 +3193,17 @@ func alloc(b *rt) {
 
 	a.Mark(bump)
 	// rsi is this request's start: write the header, advance the heap pointer past "header + data", and return the address just after the header.
+	// Same string initialization as on the reuse path: tagStringRC is replaced by RefTag and RC starts at 1.
 	a.MovLoad(x64.RCX, x64.RBP, -16)
-	a.MovStore32(x64.RSI, 0, x64.RCX)
+	a.Mov(x64.R8, x64.RCX)
+	bumpedString := b.label()
+	a.CmpImm(x64.RCX, tagStringRC)
+	a.Jcc(x64.NE, bumpedString)
+	a.MovImm(x64.R8, RefTag)
+	a.MovImm(x64.R9, 1)
+	a.MovStore(x64.RSI, 8+rcOff, x64.R9)
+	a.Mark(bumpedString)
+	a.MovStore32(x64.RSI, 0, x64.R8)
 	a.MovLoad(x64.RCX, x64.RBP, -8)
 	a.MovStore32(x64.RSI, 4, x64.RCX)
 	a.MovLoad(x64.RDX, x64.RBP, -24)
@@ -3222,18 +3251,18 @@ func (b *rt) heapClass() {
 	a.Mark(done)
 }
 
-// @free (rcx = the block's address): return it to the heap, returns nothing. Four cases do
+// @free (rcx = the block's address): release one holder and return nothing. Four cases do
 // nothing, all by design rather than omission: the handle is empty; the header's size is 0,
 // meaning the block is not on the heap (the all-zero placeholder headers in front of each
-// static text-pool literal, see internal/codegen/data.go); or the header's runtime type tag already is
-// that sentinel, meaning it is already on the chain, so returning it twice is a no-op instead
-// of breaking the chain; or the runtime type tag is SharedTag, written by @str_share, meaning the
-// block is shared and from that moment is never returned, so every holder can still read it at
-// the end of its scope. A block larger than the biggest band is likewise not chained - it is
-// treated as gone. A returned block is NOT zeroed: zeroing is the acquiring side's job (@alloc
-// wipes it after unlinking). The reason is that the block being released may be large, and
-// writing zeroes into memory nobody will read is pure waste, while splitting the two duties
-// also makes the code readable.
+// static text-pool literal, see internal/codegen/data.go); the header's runtime type tag is
+// FreeSentinel, meaning it is already on the chain, so returning it twice is a no-op instead
+// of breaking the chain; or the tag is the legacy SharedTag, whose blocks are never returned.
+// A RefTag string takes a fifth path: its atomic count is decremented and only the release
+// taking it from one to zero links the block back. A block larger than the biggest band is
+// likewise not chained - it is treated as gone. A returned block is NOT zeroed: zeroing is
+// the acquiring side's job (@alloc wipes it after unlinking). The reason is that the block
+// being released may be large, and writing zeroes into memory nobody will read is pure waste,
+// while splitting the two duties also makes the code readable.
 func free(b *rt) {
 	a := b.a
 	b.prologue()
@@ -3252,6 +3281,18 @@ func free(b *rt) {
 	a.MovImm(x64.R9, SharedTag)
 	a.Cmp(x64.R8, x64.R9)
 	a.Jcc(x64.E, done)
+	// An RC-managed string drops one reference here. Only the release that moves the
+	// count from one to zero returns the block; any other holder's exit is a no-op.
+	// The count lives inside the data area, so no heap lock is needed for the decrement.
+	plainFree := b.label()
+	a.MovImm(x64.R9, RefTag)
+	a.Cmp(x64.R8, x64.R9)
+	a.Jcc(x64.NE, plainFree)
+	a.MovImm(x64.R9, -1)
+	a.LockXadd(x64.RCX, rcOff, x64.R9)
+	a.CmpImm(x64.R9, 1)
+	a.Jcc(x64.NE, done)
+	a.Mark(plainFree)
 	a.AddImm(x64.RAX, 8) // total size
 	a.MovStore(x64.RBP, -16, x64.RAX)
 	b.srwTake("heapLock")
@@ -3275,15 +3316,15 @@ func free(b *rt) {
 	b.epilogue()
 }
 
-// @str_share (rcx = a text's address): mark the block as shared and return nothing. A text
-// is immutable, so a second position holding the same handle adds no second writer; the only
-// question left is who releases the block, and from this moment nobody does. @free knows the
-// mark in the header, so every holder's return path is a no-op and one handle held in two
-// places - or ten - is never dismantled twice. Three cases do nothing: the handle is empty; the
-// header's size is 0 (a text-pool literal, never on the heap); every later call just writes the
-// same number into the same slot. The routine throws nothing and takes no heap lock - it
-// returns no memory at all.
-func strShare(b *rt) {
+// @str_retain (rcx = a text's address): add one holder to a heap string and return nothing.
+// A text is immutable, so a second position holding the same handle adds no second writer;
+// the only question left is who releases the block. Each additional holder increments the
+// atomic count in [handle+16], and each holder's exit decrements it through @free, so the
+// last release is the one that actually returns the block. Three cases do nothing: the handle
+// is empty; the header's size is 0 (a text-pool literal, never on the heap); or the header is
+// not RefTag (a block whose lifetime is governed elsewhere). The routine throws nothing and
+// takes no heap lock - it returns no memory at all.
+func strRetain(b *rt) {
 	a := b.a
 	b.prologue()
 	done := b.label()
@@ -3292,8 +3333,12 @@ func strShare(b *rt) {
 	a.MovZX32(x64.RAX, x64.RCX, -4) // data size in the header: 0 means that literal
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, done)
-	a.MovImm(x64.RAX, SharedTag)
-	a.MovStore32(x64.RCX, -8, x64.RAX)
+	a.MovZX32(x64.R8, x64.RCX, -8) // runtime type tag in the header
+	a.MovImm(x64.R9, RefTag)
+	a.Cmp(x64.R8, x64.R9)
+	a.Jcc(x64.NE, done)
+	a.MovImm(x64.R9, 1)
+	a.LockXadd(x64.RCX, rcOff, x64.R9)
 	a.Mark(done)
 	b.epilogue()
 }

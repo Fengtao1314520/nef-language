@@ -84,7 +84,7 @@ func b64EncodeFrom(b *rt, lenOff, bodyOff int) {
 	a.AddImm(x64.RAX, strHead)
 	b.put(eSiz, x64.RAX)
 	b.get(x64.RCX, eSiz)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(eOut, x64.RAX)
 	b.get(x64.RDI, eOut)
@@ -212,7 +212,7 @@ func b64DecodeTo(b *rt, asString bool) {
 	)
 	dstHead, dstLenField, dstTag := bytesHead, BytesLen, tagBytes
 	if asString {
-		dstHead, dstLenField, dstTag = strHead, StrBytes, tagString
+		dstHead, dstLenField, dstTag = strHead, StrBytes, tagStringRC
 	}
 	a := b.a
 	b.prologue()

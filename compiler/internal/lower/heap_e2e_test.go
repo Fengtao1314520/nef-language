@@ -288,10 +288,10 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// Text that is first given a name and then placed in a container slot becomes shared from that
-		// statement on, so its header carries a mark. Neither the name nor the container returns it, and the
-		// block is preferable to dismantling it one more time.
-		{"共用过的文本键（名字与位置各拿一份，两块都不还）", false, `
+		// A text that is first given a name and then placed in a container slot is retained once.
+		// The name and the slot each own a reference; when both are released at the block tail
+		// the count reaches zero and the block is returned, so the heap stops growing.
+		{"共用过的文本键（名字与位置各拿一份，最后都还）", true, `
 let total:int = 0
 for (i:int from 0 until @N@) {
     let d:dict<string, int> = {}
@@ -632,10 +632,11 @@ for (i:int from 0 until @N@) {
 }
 console.print(total)
 `},
-		// Text in a `class`: destruction does not follow into the string. The rule that a read of a reference-type
-		// class field counts as handing over would have let this family be destroyed normally; the decision was
-		// number ever reaches zero, the rule has changed.
-		{"class 里的文本字段（设计上不释放）", false, `
+		// Text in a `class` field now carries one reference owned by the object. Its
+		// constructor moves the fresh block into the field (no extra retain), and
+		// nef.destroy drops that reference when the object leaves the scope, so the
+		// block is reclaimed instead of living to the end of the program.
+		{"class 里的文本字段（析构时归还）", true, `
 class Box {
     v:string
 }
@@ -862,5 +863,29 @@ console.print(total)
 		if per >= 2 {
 			t.Errorf("%s：句柄那一档该还掉的每圈漏了 %.1f 字节", one.name, per)
 		}
+	}
+}
+
+// TestStringInContainerAndFieldIsReclaimed pins the whole reference-count chain:
+// one text is held simultaneously by a name, a list slot and a class field. Each
+// additional holder increments the atomic count; when the block's scope ends all
+// three releases run and the block returns to the free chain. The slope comes from
+// heapLine via heapAt, so a leak shows up as many bytes per extra round.
+func TestStringInContainerAndFieldIsReclaimed(t *testing.T) {
+	const tmpl = `
+class Holder {
+    body:string
+}
+let total:int = 0
+for (i:int from 0 until @N@) {
+    let seed:string = "abcdefgh" + number.to_string(i)
+    let xs:list<string> = [seed]
+    let h:Holder = new Holder(body: seed)
+    total = total + length(xs[0]) + length(h.body)
+}
+console.print(total)
+`
+	if per := heapSlope(t, tmpl); per >= 2 {
+		t.Errorf("容器槽与对象字段共用的文本在最后一个持有者退出后该归还，实测每圈漏 %.1f 字节", per)
 	}
 }

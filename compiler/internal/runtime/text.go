@@ -22,8 +22,10 @@
 
 // text.go holds the runtime routines on text: take a slice, split on a separator into
 // a list, read text as a number. A text object follows the memory layout: the slot at offset 0
-// after the handle is the byte count, offset 8 is the code point count, and only then come the
-// UTF-8 bytes. Cutting and splitting work on bytes, and code points are counted once before
+// after the handle is the byte count, offset 8 is the code point count, offset 16 is the
+// atomic reference count (heap strings only; static literals keep the slot at zero and are
+// recognised by their zero-size allocation header), and only then come the UTF-8 bytes.
+// Cutting and splitting work on bytes, and code points are counted once before
 // handing the result back - one rule decides them: anything that is not a continuation byte
 // (`(b & 0xC0) != 0x80`) starts a code point.
 package runtime
@@ -38,9 +40,24 @@ const (
 	codeRange   = 10013
 	codeNullRef = 10092
 	tagString   = 6
-	strHead     = 16 // byte count 8 + code-point count 8
-	leadMask    = 0xC0
-	contByte    = 0x80
+	// tagStringRC is the tag passed to @alloc by real string producers. It is distinct
+	// from tagString because tagString doubles as the "compare by text content" mode
+	// of a list whose object header is allocated with that same tag (see @list_new);
+	// @alloc turns only tagStringRC blocks into RefTag/Counted strings.
+	tagStringRC = 0x73747263
+	// TagStringRC is the lowering side's name for the same tag.
+	TagStringRC = tagStringRC
+	// strHead is the fixed prefix of a string object: byte count 8, code-point count 8,
+	// and the 64-bit atomic reference count used by @str_retain/@free (offset 16).
+	// The UTF-8 payload starts at this offset; a heap string must allocate at least
+	// strHead bytes of data area so the RC slot is writable.
+	strHead = 24
+	rcOff   = 16 // handle-relative offset of the atomic reference count
+	// StrHead is exported so the lowering/codegen sides can lay out string objects
+	// (notably the JSON text body and the static literal headers) with the same prefix.
+	StrHead  = strHead
+	leadMask = 0xC0
+	contByte = 0x80
 )
 
 // @str_cmp (rcx = text a, rdx = text b): returns rax = -1/0/1, compared byte by byte.
@@ -136,7 +153,7 @@ func strSub(b *rt) {
 	// new object = 16-byte header + the fetched bytes, tagged as text in the header
 	b.get(x64.RCX, xLen)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(xNew, x64.RAX)
 
@@ -240,7 +257,7 @@ func strSplit(b *rt) {
 	b.put(xM, x64.RAX)
 
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@list_new")
 	b.put(xOut, x64.RAX)
 	a.MovImm(x64.RAX, 0)

@@ -1615,7 +1615,7 @@ func regexReplace(b *rt) {
 	// Allocate it all at once: the two fake-header slots (byte count, code point count) + the body
 	b.get(x64.RCX, xTotal)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(xNew, x64.RAX)
 	a.AddImm(x64.RAX, strHead)

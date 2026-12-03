@@ -168,9 +168,9 @@ type jstate struct {
 	depth ir.G // Current traversal depth.
 }
 
-// jsonTextBody is the byte offset of UTF-8 payload data past the 16-byte string header
-// (8-byte byte length + 8-byte rune count).
-const jsonTextBody = int64(runtime.StrCount) + 8
+// jsonTextBody is the byte offset of UTF-8 payload data past the string header
+// (byte length + rune count + atomic reference-count slot).
+const jsonTextBody = int64(runtime.StrHead)
 
 // ensureJSON emits all `nef.json.*` IR functions once per program.
 func ensureJSON(l *L) {

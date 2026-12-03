@@ -34,13 +34,14 @@ func put64(mem []byte, addr uintptr, v uint64) { binary.LittleEndian.PutUint64(m
 func put32(mem []byte, addr uintptr, v uint32) { binary.LittleEndian.PutUint32(mem[addr-base:], v) }
 
 // Text block: the 8 bytes before the handle are a placeholder header (static literals are all 0),
-// from the handle onward is byte count, code point count, body.
+// from the handle onward is byte count, code point count, the zero RC slot, then body.
 func writeText(mem []byte, addr uintptr, s string) {
 	put32(mem, addr-8, 0)
 	put32(mem, addr-4, uint32(len(s)))
 	put64(mem, addr+0, uint64(len(s)))
 	put64(mem, addr+8, uint64(len([]rune(s))))
-	copy(mem[addr+16-base:], s)
+	put64(mem, addr+16, 0)
+	copy(mem[addr+runtime.StrHead-base:], s)
 }
 
 func writeList(mem []byte, addr uintptr, items []uint64) {

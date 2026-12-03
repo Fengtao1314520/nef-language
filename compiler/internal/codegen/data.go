@@ -28,8 +28,8 @@ import (
 //
 // The user half of .data precedes the runtime's static data and contains, in order:
 //   1. 8-byte static global slots (top-level let/const/shared variables and `args`),
-//   2. pooled string literals (8-byte zero heap-header sentinel + 8-byte byte length +
-//      8-byte rune count + UTF-8 payload, 8-byte aligned),
+//   2. pooled string literals (8-byte zero heap-header sentinel + byte length + rune count
+//      + zero RC slot + UTF-8 payload, 8-byte aligned),
 //   3. runtime type descriptors and their field/tag tables,
 //   4. the static call-trace table (when user calls exist), and
 //   5. the optional 8-byte debug host callback slot at the end (when Debug is enabled).
@@ -86,9 +86,10 @@ func BuildData(p *ir.Prog) *DataLayout {
 		d.User = append(d.User, make([]byte, 8)...)
 	}
 	for i, s := range p.Strings {
-		var hdr [16]byte
+		var hdr [runtime.StrHead]byte
 		binary.LittleEndian.PutUint64(hdr[0:], uint64(len(s)))
 		binary.LittleEndian.PutUint64(hdr[8:], uint64(utf8.RuneCountInString(s)))
+		// hdr[16:] is the RC slot; it stays zero because a literal is not on the heap.
 		// Prepend an 8-byte zero allocation header before the string handle target
 		// so `@free` sees size == 0 at [handle - 4] and treats static string literals as no-ops.
 		d.User = append(d.User, make([]byte, 8)...)

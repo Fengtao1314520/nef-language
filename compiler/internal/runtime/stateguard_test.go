@@ -39,9 +39,11 @@ func TestStateCellsAreNotStatic(t *testing.T) {
 // deflate-compressed, written where the body read starts by querying Content-Encoding and read at
 // the end to decide whether to unpack it itself, taking 252,248 to 252,256. On 2026-11-12 the
 // borrow table added two cells - the count and 64 slots of handles handed out as borrows -
-// taking 252,256 to 252,776.
+// taking 252,256 to 252,776. Adding the 8-byte atomic reference-count slot to the
+// string header grows the three per-thread string buffers by 8 bytes each, taking
+// 252,784 to 252,808.
 func TestStateBlockBytes(t *testing.T) {
-	const want = 252784
+	const want = 252808
 	if got := StateBytes(); got != want {
 		t.Errorf("each thread's state block is now %d bytes, previously pinned at %d", got, want)
 	}

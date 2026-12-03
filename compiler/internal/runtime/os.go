@@ -83,7 +83,7 @@ func envNames(b *rt) {
 	a := b.a
 	b.prologue()
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@list_new")
 	b.put(nOut, x64.RAX)
 
@@ -696,7 +696,7 @@ func pathJoin(b *rt) {
 
 	b.get(x64.RCX, jAll)
 	a.AddImm(x64.RCX, strHead)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(jObj, x64.RAX)
 	b.get(x64.RDI, jObj)

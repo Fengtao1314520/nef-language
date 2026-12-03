@@ -298,7 +298,7 @@ func fileRead(b *rt) {
 	// object = 16-byte header + whole content, tagged as text
 	a.AddImm(x64.RAX, strHead)
 	a.Mov(x64.RCX, x64.RAX)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@alloc")
 	b.put(xObj, x64.RAX)
 
@@ -626,7 +626,7 @@ func args(b *rt) {
 	a := b.a
 	b.prologue()
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagString)
+	a.MovImm(x64.RDX, tagStringRC)
 	b.call("@list_new")
 	b.put(xOut, x64.RAX)
 	// When run directly in memory the host has already placed the arguments as wide characters in the cmdW slot:

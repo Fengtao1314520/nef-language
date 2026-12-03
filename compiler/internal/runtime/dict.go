@@ -81,7 +81,7 @@ func hashKey(b *rt) {
 	a.Test(x64.RSI, x64.RSI)
 	a.Jcc(x64.E, null)
 	a.MovLoad(x64.R9, x64.RSI, StrBytes)
-	a.LeaMem(x64.RSI, x64.RSI, 16)
+	a.LeaMem(x64.RSI, x64.RSI, strHead)
 	b.put(3, x64.RSI)
 	a.MovImm(x64.R8, fnvPrime)
 	b.put(4, x64.R8)

@@ -22,6 +22,7 @@ import (
 	"neflang.org/nf/internal/lexer"
 	"neflang.org/nf/internal/lower"
 	"neflang.org/nf/internal/parser"
+	"neflang.org/nf/internal/runtime"
 )
 
 const (
@@ -60,12 +61,12 @@ func traceFront(t *testing.T, src string) *ir.Prog {
 }
 
 // traceTextAt reads which string the position in row row of the table points to: that position
-// stores a byte offset from the table start, and pointing there is a text object (8 bytes for
-// byte count + 8 bytes for code point count + UTF-8 bytes).
+// stores a byte offset from the table start, and pointing there is a text object (byte count +
+// code point count + RC slot + UTF-8 bytes).
 func traceTextAt(d *codegen.DataLayout, row, cell int) string {
 	obj := d.TraceBase + int(int64(binary.LittleEndian.Uint64(d.User[d.TraceBase+row*traceRowSize+cell:])))
 	n := int(binary.LittleEndian.Uint64(d.User[obj:]))
-	return string(d.User[obj+16 : obj+16+n])
+	return string(d.User[obj+runtime.StrHead : obj+runtime.StrHead+n])
 }
 
 func traceCodeAt(d *codegen.DataLayout, row int) int {

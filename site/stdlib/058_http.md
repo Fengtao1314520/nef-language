@@ -1,6 +1,8 @@
 # HTTP 客户端
 
-`http` 是 HTTP 客户端。`http.request` 发送一个请求，`http.get` 与 `http.post` 是它的两个封装。三次调用都等到整个响应接收完成，再返回一个 `Response`。`http.stream` 是另一种取法：拿到响应头就交回一个流式句柄，正文由调用方自己分块读。
+`http` 是 HTTP 客户端。`http.request` 发送一个请求，`http.get` 与 `http.post` 是它的两个封装。三次调用都等到整个响应接收完成，再返回一个 `Response`。
+
+`http.stream` 是另一种取法：拿到响应头就交回一个流式句柄，正文由调用方自己分块读。
 
 这一组直接调用 Windows 自带的系统组件 winhttp，不依赖任何额外组件。
 
@@ -193,6 +195,8 @@ console.print(q.status)
 | `HttpStream.header(name)` | `string` | 10120 | 不区分大小写地取一个响应头，返回第一个匹配的值；没有这个头就返回 `null` |
 | `HttpStream.header_all(name)` | `list<string>` | 10120 | 不区分大小写地取出所有同名响应头，按响应里的顺序返回一张新表；没有这个头就返回空表 |
 | `HttpStream.close()` | `void` | 10120 | 立刻释放这次流式请求持有的三个系统句柄。同一个名字再关一次会报 10120；不自己关的话，作用域结束时会自动关 |
+
+先看头，再读正文。
 
 `HttpStream` 是独占句柄：不能复制、不能塞进容器，也不能从函数返回之后再由两处一起用。关闭之后的句柄变成空值，再读、再查头都会抛 10120，不会拿到另一个请求的正文。
 

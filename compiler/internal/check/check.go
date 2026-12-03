@@ -572,7 +572,7 @@ func RunWithFacts(p *Program, wantFacts bool) ([]Error, *Facts) {
 	}
 	c := &Checker{prog: p, types: map[string]*typeInfo{}, typeAlias: map[string]*typeAliasInfo{}, funcs: map[string]funcInfo{},
 		vars: map[string]Type{}, moved: map[string]moveInfo{}, narrow: map[string]narrowFact{},
-		writes: map[string][]bool{},
+		writes: map[string][]bool{}, writeRecv: map[string]bool{}, writeRecvFields: map[string]map[string]bool{},
 		consts: map[string]bool{}, borrowed: map[string]string{},
 		borrowRead: map[ast.Expr]bool{}, shared: map[string]bool{},
 		imported: map[string]ImportedName{}, usedImp: map[string]bool{}, usedGroup: map[string]bool{},
@@ -867,44 +867,48 @@ func (m *moveInfo) addOrigin(r RelatedInfo) {
 
 // Checker holds all mutable state for a single type-checking pass.
 type Checker struct {
-	prog         *Program
-	file         *ast.File
-	errs         []Error
-	types        map[string]*typeInfo
-	typeAlias    map[string]*typeAliasInfo
-	funcs        map[string]funcInfo
-	vars         map[string]Type
-	moved        map[string]moveInfo
-	narrow       map[string]narrowFact
-	writes       map[string][]bool
-	writeFields  map[string][]map[string]bool
-	consts       map[string]bool
-	topVals      map[string]TopValue
-	topFlow      bool
-	liveTop      map[*ast.Decl]bool
-	hoistedDecl  map[*ast.Decl]bool
-	shared       map[string]bool
-	borrowed     map[string]string
-	threadTake   map[*ast.Param]bool
-	inTypeTest   bool
-	borrowRead   map[ast.Expr]bool
-	scopes       []scope
-	loopDepth    int
-	finallyDepth int
-	curFunc      *funcInfo
-	retType      Type
-	imported     map[string]ImportedName
-	packages     map[string]pkgBinding
-	usedPkg      map[string]bool
-	usedGroup    map[string]bool
-	usedImp      map[string]bool
-	covered      map[*ast.Switch]bool
-	fieldOf      map[ast.Expr]Type
-	typeEnv      []map[string]Type
-	pending      []pendingBody
-	callables    map[string]funcInfo
-	displayPass  bool
-	facts        *Facts
+	prog        *Program
+	file        *ast.File
+	errs        []Error
+	types       map[string]*typeInfo
+	typeAlias   map[string]*typeAliasInfo
+	funcs       map[string]funcInfo
+	vars        map[string]Type
+	moved       map[string]moveInfo
+	narrow      map[string]narrowFact
+	writes      map[string][]bool
+	writeFields map[string][]map[string]bool
+	// writeRecv and writeRecvFields summarize mutations of the implicit receiver (`this`)
+	// in class methods, keyed by the same canonical method key as Writes.
+	writeRecv       map[string]bool
+	writeRecvFields map[string]map[string]bool
+	consts          map[string]bool
+	topVals         map[string]TopValue
+	topFlow         bool
+	liveTop         map[*ast.Decl]bool
+	hoistedDecl     map[*ast.Decl]bool
+	shared          map[string]bool
+	borrowed        map[string]string
+	threadTake      map[*ast.Param]bool
+	inTypeTest      bool
+	borrowRead      map[ast.Expr]bool
+	scopes          []scope
+	loopDepth       int
+	finallyDepth    int
+	curFunc         *funcInfo
+	retType         Type
+	imported        map[string]ImportedName
+	packages        map[string]pkgBinding
+	usedPkg         map[string]bool
+	usedGroup       map[string]bool
+	usedImp         map[string]bool
+	covered         map[*ast.Switch]bool
+	fieldOf         map[ast.Expr]Type
+	typeEnv         []map[string]Type
+	pending         []pendingBody
+	callables       map[string]funcInfo
+	displayPass     bool
+	facts           *Facts
 }
 
 // pendingBody represents a monomorphized generic function or method body queued for type checking.

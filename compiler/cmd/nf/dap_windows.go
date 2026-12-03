@@ -82,7 +82,7 @@ func cmdDebuggee(args []string) int {
 	for i := 1; i < len(args); i++ {
 		if args[i] == "--debuggee" {
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "--debuggee 后面要跟一个端口号")
+				fmt.Fprintln(os.Stderr, "--debuggee requires a port number")
 				return 2
 			}
 			port = args[i+1]
@@ -98,7 +98,7 @@ func cmdDebuggee(args []string) int {
 		progArgs = append(progArgs, args[i])
 	}
 	if port == "" {
-		fmt.Fprintln(os.Stderr, "被调试的这一头要知道往哪儿连：--debuggee 端口号")
+		fmt.Fprintln(os.Stderr, "--debuggee port number is required")
 		return 2
 	}
 	// Make the path absolute and fold the drive letter to lower case: breakpoints reported by the editor are absolute paths
@@ -121,7 +121,7 @@ func cmdDebuggee(args []string) int {
 		for _, e := range errs {
 			fmt.Fprintln(os.Stderr, e.Error())
 		}
-		fmt.Fprintf(os.Stderr, "共 %d 处不对\n", len(errs))
+		fmt.Fprintf(os.Stderr, "found %d error(s)\n", len(errs))
 		return 1
 	}
 	p, err := lower.Run(prog, facts)
@@ -133,26 +133,26 @@ func cmdDebuggee(args []string) int {
 	d := codegen.BuildData(p)
 	ent, err := codegen.Emit(p, l, d)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "后端发射阶段：", err)
+		fmt.Fprintln(os.Stderr, "code generation failed:", err)
 		return 1
 	}
 	if d.DbgHost < 0 {
-		fmt.Fprintln(os.Stderr, "这一份没开调试信息，停不下来")
+		fmt.Fprintln(os.Stderr, "debug information is disabled; cannot debug")
 		return 1
 	}
 	ji, err := l.Jit(d.User, ent, hostSpare)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "摆不出内存里的映像：", err)
+		fmt.Fprintln(os.Stderr, "cannot create in-memory image:", err)
 		return 1
 	}
 	total := len(ji.Img.Bytes) + hostSpare
 	base, _, errno := syscall.SyscallN(procVirtualAlloc.Addr(), 0, uintptr(total), memCommitReserve, pageExecuteReadWrite)
 	if base == 0 {
-		fmt.Fprintln(os.Stderr, "向操作系统要内存失败：", errno)
+		fmt.Fprintln(os.Stderr, "VirtualAlloc failed:", errno)
 		return 1
 	}
 	if !poke(base, 0, ji.Img.Bytes) {
-		fmt.Fprintln(os.Stderr, "把代码摆进内存失败")
+		fmt.Fprintln(os.Stderr, "cannot copy code into memory")
 		return 1
 	}
 	if code := fillImports(base, ji.Img.Iat); code != 0 {
@@ -161,17 +161,17 @@ func cmdDebuggee(args []string) int {
 	cmd := commandLine(entry, progArgs)
 	at := len(ji.Img.Bytes)
 	if len(cmd) > hostSpare {
-		fmt.Fprintln(os.Stderr, "参数太多，这一版放不下")
+		fmt.Fprintln(os.Stderr, "too many arguments for this build")
 		return 1
 	}
 	if !poke(base, at, cmd) || !poke64(base, ji.CmdW, uint64(base)+uint64(at)) {
-		fmt.Fprintln(os.Stderr, "把参数摆进内存失败")
+		fmt.Fprintln(os.Stderr, "cannot write arguments into memory")
 		return 1
 	}
 
 	conn, err := net.Dial("tcp", "127.0.0.1:"+port)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "连不上调试的那一头：", err)
+		fmt.Fprintln(os.Stderr, "cannot connect to debug client:", err)
 		return 1
 	}
 
@@ -234,7 +234,7 @@ func cmdDebuggee(args []string) int {
 	// That address lies in the user data section, while the offset used for the poke is relative to the whole image: the data section starts at Img.DataAt.
 	// Without adding that base the callback address would be written into the code section and the program would crash on entry (same computation as at ji.CmdW).
 	if !poke64(base, ji.Img.DataAt+d.DbgHost, uint64(cb)) {
-		fmt.Fprintln(os.Stderr, "把回调地址写进去失败")
+		fmt.Fprintln(os.Stderr, "cannot write callback address")
 		return 1
 	}
 
@@ -323,7 +323,7 @@ func cmdDebuggee(args []string) int {
 	th, _, errno := syscall.SyscallN(procCreateThread.Addr(), 0, uintptr(pe.StackReserve),
 		base+uintptr(ent), 0, createSuspended, uintptr(unsafe.Pointer(&tid)))
 	if th == 0 {
-		fmt.Fprintln(os.Stderr, "起不来线程：", errno)
+		fmt.Fprintln(os.Stderr, "CreateThread failed:", errno)
 		return 1
 	}
 	mainThreadID.Store(uintptr(tid))
@@ -331,7 +331,7 @@ func cmdDebuggee(args []string) int {
 	// A normal program termination calls ExitProcess itself and takes the whole process with it; reaching the two lines below means it returned on its own.
 	syscall.SyscallN(procWaitForSingle.Addr(), uintptr(th), waitInfinite)
 	send(debug.Message{Event: "exit", Code: 1})
-	fmt.Fprintln(os.Stderr, "程序没走 exit 就回来了，退出码按 1 算")
+	fmt.Fprintln(os.Stderr, "program returned without calling exit; using exit code 1")
 	return 1
 }
 

@@ -38,14 +38,14 @@ func cmdFmt(args []string) int {
 			write = true
 		default:
 			if path != "" {
-				fmt.Fprintln(os.Stderr, "nf fmt 只收一个 .nf 文件")
+				fmt.Fprintln(os.Stderr, "nf fmt expects one .nf file")
 				return 2
 			}
 			path = a
 		}
 	}
 	if path == "" {
-		fmt.Fprintln(os.Stderr, "要给一个 .nf 文件")
+		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
 	src, err := os.ReadFile(path)

@@ -890,6 +890,8 @@ func containerAction(name string) bool {
 		"socket.send", "socket.send_all", "socket.recv_into", "socket.peer_address",
 		"socket.close", "listener.accept", "listener.close",
 		"process.wait", "process.close",
+		"httpstream.read", "httpstream.header", "httpstream.header_all", "httpstream.close",
+		"response.header", "response.header_all",
 		"thread.wait", "thread.number":
 		return true
 	}
@@ -1204,6 +1206,63 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@bytes_b64_encode", Args: []ir.Val{recv},
 			FT: []ir.T{ir.TInt}, RT: ir.TInt})
 		return d, t, nil
+	case "response.header", "response.header_all":
+		// The two query members of the built-in Response read the headers list already stored
+		// in field 8; no second network trip. The runtime routine scans the lines, folds ASCII
+		// letter case, and allocates a fresh value (or a fresh list of values) for the caller.
+		name, _, err := c.expr(x.Args[0])
+		if err != nil {
+			return nil, t, err
+		}
+		c.guardNotNull(name)
+		hdrs := c.f.Temp()
+		c.f.Emit(&ir.Load{D: hdrs, Base: recv, Off: 8, T: ir.TInt})
+		all := ir.K(0)
+		if ref.Std == "response.header_all" {
+			all = ir.K(1)
+		}
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@http_header_get",
+			Args: []ir.Val{hdrs, name, all}, FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}, RT: ir.TInt})
+		return d, t, nil
+	case "httpstream.read":
+		// One chunk at a time: the runtime reads at most max_bytes and returns a fresh
+		// bytes block, empty when the response is finished.
+		n, _, err := c.expr(x.Args[0])
+		if err != nil {
+			return nil, t, err
+		}
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@http_stream_read", Args: []ir.Val{recv, n},
+			FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+		return d, t, nil
+	case "httpstream.header", "httpstream.header_all":
+		// The runtime asks this stream's request for the raw header block, builds the same
+		// list<string> as a completed Response, queries it with the Response helper and
+		// releases both the temporary list and the temporary block before returning.
+		name, _, err := c.expr(x.Args[0])
+		if err != nil {
+			return nil, t, err
+		}
+		c.guardNotNull(name)
+		// The scratch block is a raw 24-byte cell (tag is irrelevant: the runtime
+		// frees it with @free_guarded, never through a type descriptor).
+		tag := tagInt
+		all := ir.K(0)
+		if ref.Std == "httpstream.header_all" {
+			all = ir.K(1)
+		}
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@http_stream_header",
+			Args: []ir.Val{recv, name, all, ir.K(tag)},
+			FT:   []ir.T{ir.TInt, ir.TInt, ir.TInt, ir.TInt}, RT: ir.TInt})
+		return d, t, nil
+	case "httpstream.close":
+		// The name is deliberately kept: a second close reports 10120 instead of
+		// silently doing nothing. Scope teardown calls the quiet form, which treats
+		// the already-closed handle as a no-op.
+		c.f.Emit(&ir.Call{Fn: "@http_stream_close", Args: []ir.Val{recv}, FT: []ir.T{ir.TInt}})
+		return nil, t, nil
 	case "listener.accept":
 		d := c.f.Temp()
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@net_accept", Args: []ir.Val{recv},
@@ -2120,6 +2179,8 @@ func closerOf(t check.Type) string {
 		return "@net_close"
 	case check.Process:
 		return "@proc_close"
+	case check.HttpStream:
+		return "@http_stream_close_quiet"
 	}
 	return ""
 }
@@ -4383,6 +4444,35 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 	return d, t, nil
 }
 
+// httpStreamAction lowers `http.stream(url, headers?, timeout_ms?)`. The runtime opens the
+// request exactly as http.get does (including header validation and WinHTTP error mapping)
+// but stops before reading the body, then transfers the three system handles into a
+// generational table slot. The returned value owns that slot until close() or scope exit.
+func (c *fc) httpStreamAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
+	var url, headers, ms ir.Val = ir.K(0), ir.K(0), ir.K(0)
+	for i, ax := range x.Args {
+		v, vt, err := c.expr(ax)
+		if err != nil {
+			return nil, t, err
+		}
+		switch i {
+		case 0:
+			url = v
+			if !vt.ByValue() {
+				c.guardNotNull(url)
+			}
+		case 1:
+			headers = v
+		case 2:
+			ms = v
+		}
+	}
+	d := c.f.Temp()
+	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@http_stream_begin",
+		Args: []ir.Val{url, headers, ms}, FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}, RT: ir.TInt})
+	return d, t, nil
+}
+
 // textFunc lowers the seven conversions hanging on the group name: reading and writing with
 // a radix, the byte-table pair, the base64 pair, the JSON escaping one, and the one that reads
 // base64 into `bytes`. Parameters are all read-only borrows (the standard library keeps
@@ -4498,6 +4588,8 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	case "http.get", "http.post", "http.request":
 		// The three group functions: http.request and its two wrappers. One request is a straight-line runtime sequence returning the built-in Response.
 		return c.httpAction(x, ref, t)
+	case "http.stream":
+		return c.httpStreamAction(x, ref, t)
 	case "process.run":
 		// The synchronous form returns a built-in struct filled by one runtime call.
 		return c.processRun(x, t)

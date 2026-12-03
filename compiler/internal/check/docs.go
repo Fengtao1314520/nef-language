@@ -518,6 +518,34 @@ var stdDocs = map[string]StdDoc{
 		En: "Sends one request and returns its status, headers and body. The method is one of GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS (case-insensitive); anything else throws 10108. Each header is one \"name: value\" line; an empty name, a missing colon or an embedded CR/LF throws 10109 naming the line. A true ignore_cert_error skips all five certificate checks, for controlled test environments only. max_body_bytes caps the body: 0 means no cap, a negative value throws 10107, exceeding it throws 10106. Supplying Authorization, Cookie or Proxy-Authorization turns off automatic redirects for that one request. Compressed responses are unpacked before body is returned: gzip by the system, deflate by the library itself (both zlib-wrapped and raw); a body that will not unpack throws 10113, and max_body_bytes is measured on the unpacked size.",
 		Eg: `let r: Response = http.request("GET", "https://example.com/", null, ["Accept: application/json"])`,
 	},
+	"response.header": {
+		En: "Looks up one response header by name, ignoring letter case and trimming spaces around its name and value. Returns the first matching value, or null when there is no such header.",
+		Eg: `let r: Response = http.get("https://example.com/")` + "\n" + `console.print(r.header("Content-Type"))`,
+	},
+	"response.header_all": {
+		En: "Looks up every response header with this name, ignoring letter case and trimming spaces around the names and values. Returns a new list of values in response order, empty when there is no such header.",
+		Eg: `let r: Response = http.get("https://example.com/")` + "\n" + `console.print(r.header_all("Set-Cookie"))`,
+	},
+	"http.stream": {
+		En: "Opens a GET request and returns a single-owner HttpStream handle. The response body is not read here: call read(max_bytes) repeatedly until it returns an empty block. An omitted headers list appends no request headers; timeout_ms covers the system's resolve, connect, send and receive phases. The handle closes itself at the end of its scope unless close() was called first; an invalid or already closed handle gives 10120, a read failure gives 10121, and a full handle table gives 10122.",
+		Eg: `let s: HttpStream = http.stream("https://example.com/", [], 5000)`,
+	},
+	"httpstream.read": {
+		En: "Reads at most max_bytes of the response body and returns them as a new Bytes block; an empty block means the response is over. The value is clamped to the range 1..4096 (one WinHTTP read round). A closed or stale handle gives 10120; a system read failure gives 10121.",
+		Eg: `let s: HttpStream = http.stream("https://example.com/")` + "\n" + `let chunk: Bytes = s.read(4096)`,
+	},
+	"httpstream.header": {
+		En: "Looks up one response header case-insensitively on an open stream, returning the first trimmed value or null. A closed or stale handle gives 10120.",
+		Eg: `let s: HttpStream = http.stream("https://example.com/")` + "\n" + `console.print(s.header("Content-Type"))`,
+	},
+	"httpstream.header_all": {
+		En: "Looks up all response headers with this name case-insensitively on an open stream, returning a new list of trimmed values in response order. A closed or stale handle gives 10120.",
+		Eg: `let s: HttpStream = http.stream("https://example.com/")` + "\n" + `console.print(s.header_all("Set-Cookie"))`,
+	},
+	"httpstream.close": {
+		En: "Closes the session, connection and request held by this stream and makes the name a null handle right away. A second close on the same name gives 10120.",
+		Eg: `let s: HttpStream = http.stream("https://example.com/")` + "\n" + `s.close()`,
+	},
 
 	// ---- process: processes
 	"process.start": {
@@ -892,6 +920,11 @@ func StdExample(dotName string) string {
 // dotted-name forms: on a type (list.add, string.slice), on a module name (console.print), and
 // a bare name (length). User types and package contents are not in this table and return "".
 func StdDocFor(recvName string, recv Type, name string) string {
+	if recv.Kind == Struct && recv.Name == "Response" {
+		if d, ok := stdDocs["response."+name]; ok {
+			return d.raw()
+		}
+	}
 	if g := containerGroup(recv.Kind); g != "" {
 		if d, ok := stdDocs[g+"."+name]; ok {
 			return d.raw()

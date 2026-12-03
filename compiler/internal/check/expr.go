@@ -52,6 +52,9 @@ var (
 	// the function of the first argument, computed on the spot by threadStart (the one with
 	// angle-bracket parameters), and this entry carries no Args.
 	typeThread = Type{Kind: Thread, Name: "Thread"}
+	// typeHttpStream is the single-owner handle returned by http.stream: its runtime
+	// value is a generational index into a table of WinHTTP session/connection/request triples.
+	typeHttpStream = Type{Kind: HttpStream, Name: "HttpStream"}
 )
 
 func (c *Checker) expr(e ast.Expr) Type { return c.infer(e, typeAuto) }
@@ -829,6 +832,14 @@ func (c *Checker) resolveMember(m *ast.Member) (member, bool) {
 		return member{}, false
 	}
 	if base.Kind == Class || base.Kind == Struct {
+		// The built-in Response struct carries two compiler-defined query members in addition
+		// to its three fields. They live on the stdMember table like container members so
+		// completion, hover and lowering all see the same signature.
+		if base.Kind == Struct && base.Name == "Response" {
+			if std := stdMember(base, m.NameText); std.typ.Kind == FuncT {
+				return std, true
+			}
+		}
 		info := c.layout(base.Name)
 		for _, f := range info.fields {
 			if f.Name == m.NameText {
@@ -883,6 +894,8 @@ func containerGroup(k Kind) string {
 		return "process"
 	case Thread:
 		return "thread"
+	case HttpStream:
+		return "httpstream"
 	}
 	return ""
 }
@@ -903,6 +916,15 @@ func stdMember(base Type, name string) member {
 	}
 	// A member call also needs a resolvable destination name; otherwise the Std recorded in Facts is empty and the backend does not know which call to emit.
 	group := containerGroup(base.Kind) + "." + name
+	if base.Kind == Struct && base.Name == "Response" {
+		group = "response." + name
+		switch name {
+		case "header":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeStr}}, Ret: typeStr}}
+		case "header_all":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeStr}}, Ret: typeStrList}}
+		}
+	}
 	switch base.Kind {
 	case List, Set, Dict:
 		switch name {
@@ -1124,6 +1146,20 @@ func stdMember(base Type, name string) member {
 		case "close":
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}}
 		}
+	case HttpStream:
+		// A streaming handle owns one open WinHTTP request. `read` takes the largest number of
+		// bytes to return in this round (an empty block means the response is over), `header`
+		// and `header_all` query the response headers, and `close` releases all three handles.
+		switch name {
+		case "read":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeInt}}, Ret: typeBytes}}
+		case "header":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeStr}}, Ret: typeStr}}
+		case "header_all":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeStr}}, Ret: typeStrList}}
+		case "close":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}}
+		}
 	case Thread:
 		// A thread handle has only two members: `wait()` waits for completion and returns whatever the function returned (its type follows
 		// the angle-bracket argument on the handle), and `id()` hands over the table entry. There is no `close()`: when the name reaches the end of its scope
@@ -1220,7 +1256,7 @@ func (c *Checker) canFromJson(t Type, seen map[string]bool) (string, bool) {
 		return "a JSON string can hold more than one code point; read it as string first", false
 	case Obj:
 		return "object has no declared shape", false
-	case Socket, Listener, Process, Thread:
+	case Socket, Listener, Process, Thread, HttpStream:
 		return "that is an operating-system handle, not a JSON value", false
 	case FuncVal:
 		return "it is a code entry point, not a JSON value", false
@@ -1278,7 +1314,7 @@ func (c *Checker) canBeJson(t Type, seen map[string]bool, allowJson bool) (strin
 		return "", true
 	case Bytes:
 		return "bytes is contiguous memory and has no JSON representation; encode it with b.to_base64() before serializing", false
-	case Socket, Listener, Process, Thread:
+	case Socket, Listener, Process, Thread, HttpStream:
 		return "that is an operating-system handle, not a value that can be written into the body", false
 	case FuncVal:
 		return "it is a code entry point, not a displayable value", false
@@ -2583,6 +2619,14 @@ var stdFuncs = map[string]stdSig{
 		{Typ: typeBool, Default: &ast.Lit{Kind: "false"}},
 		{Typ: typeInt, Default: &ast.Lit{Kind: "int", Text: "0"}},
 	}, ret: typeResponse},
+	// The streaming form opens the request and stops at the response headers: the body is
+	// left on the wire for successive read(max_bytes) calls. It is a single-owner handle,
+	// auto-closed at the end of its scope unless the program called close() first.
+	"http.stream": {params: []Param{
+		{Typ: typeStr},
+		{Typ: Type{Kind: List, Name: "list", Args: []Type{typeStr}}, Default: &ast.ListLit{}},
+		{Typ: typeInt, Default: &ast.Lit{Kind: "int", Text: "30000"}},
+	}, ret: typeHttpStream},
 	// The process group. Only one member hangs off the group name: the command line is passed unchanged to
 	// the system's `CreateProcessW`; the language neither splits arguments nor adds quotes (paths with spaces must be written `\"…\"` yourself).
 	// All failure reasons (file missing, not an executable, access denied) share one error number, with the system code carried in the message.

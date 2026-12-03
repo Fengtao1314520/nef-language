@@ -33,7 +33,7 @@ func TestEveryBuiltinParamHasADisplayName(t *testing.T) {
 	}
 
 	// Members on containers, text, byte blocks, sockets, listener handles, and process handles.
-	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread} {
+	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream} {
 		group := containerGroup(k)
 		shape := Type{Kind: k, Name: group}
 		switch k {
@@ -59,6 +59,19 @@ func TestEveryBuiltinParamHasADisplayName(t *testing.T) {
 		}
 	}
 
+	// The built-in Response struct has no Kind of its own; its two query members take the same
+	// parameter-name and documentation checks as the container members.
+	for _, name := range stdMemberNames {
+		mm := stdMember(Type{Kind: Struct, Name: "Response"}, name)
+		if mm.typ.Kind != FuncT {
+			continue
+		}
+		names, ok := stdParamNames["response."+name]
+		if !ok || len(names) != len(mm.sig.Params) {
+			t.Errorf("response.%s has no matching parameter names in params.go", name)
+		}
+	}
+
 	// Reverse direction: the table must not keep entries that no longer exist in the real tables.
 	for key := range stdParamNames {
 		if _, ok := stdFuncs[key]; ok {
@@ -73,7 +86,10 @@ func TestEveryBuiltinParamHasADisplayName(t *testing.T) {
 
 // memberExists determines whether the "shape.name" entry can be recognized by stdMember.
 func memberExists(group, name string) bool {
-	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread} {
+	if group == "response" {
+		return stdMember(Type{Kind: Struct, Name: "Response"}, name).typ.Kind == FuncT
+	}
+	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream} {
 		if containerGroup(k) != group {
 			continue
 		}

@@ -545,17 +545,18 @@ const (
 	KindList
 	KindDict
 	KindSet
-	KindStruct   // inline value block with field names, offsets, and field descriptors
-	KindClass    // heap object handle using the same field descriptor layout as KindStruct
-	KindBox      // boxed `object` dispatched via the 8-byte header type tag
-	KindNull     // nullable null value
-	KindTagTable // type-tag lookup table referenced by KindBox
-	KindByte     // 1-byte unsigned integer field or value
-	KindJson     // Json tree handle (printed via nef.json.render, freed via nef.json.free)
-	KindBytes    // contiguous byte buffer handle
-	KindHandle   // OS socket/listener handle closed via closesocket
-	KindProc     // child Process handle closed via @proc_close
-	KindThread   // Thread<T> handle joined and released via @thread_join at scope exit
+	KindStruct     // inline value block with field names, offsets, and field descriptors
+	KindClass      // heap object handle using the same field descriptor layout as KindStruct
+	KindBox        // boxed `object` dispatched via the 8-byte header type tag
+	KindNull       // nullable null value
+	KindTagTable   // type-tag lookup table referenced by KindBox
+	KindByte       // 1-byte unsigned integer field or value
+	KindJson       // Json tree handle (printed via nef.json.render, freed via nef.json.free)
+	KindBytes      // contiguous byte buffer handle
+	KindHandle     // OS socket/listener handle closed via closesocket
+	KindProc       // child Process handle closed via @proc_close
+	KindThread     // Thread<T> handle joined and released via @thread_join at scope exit
+	KindHttpStream // single-owner WinHTTP session/connection/request triple, closed via @http_stream_close
 )
 
 // Field describes one struct or class field within a runtime type descriptor.

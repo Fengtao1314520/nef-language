@@ -335,6 +335,9 @@ func buildPrint(l *L) {
 		{ir.KindProc, func() ir.Val {
 			return b.orNull(v, func() ir.Val { return b.strOf(desc, pdName) })
 		}},
+		{ir.KindHttpStream, func() ir.Val {
+			return b.orNull(v, func() ir.Val { return b.strOf(desc, pdName) })
+		}},
 		{ir.KindThread, func() ir.Val {
 			return b.orNull(v, func() ir.Val { return b.strOf(desc, pdName) })
 		}},

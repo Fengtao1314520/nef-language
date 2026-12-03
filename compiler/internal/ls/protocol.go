@@ -31,12 +31,20 @@ type Range struct {
 	End   Position `json:"end"`
 }
 
+// DiagnosticRelatedInformation is the LSP secondary position shown as an extra clue next to a
+// diagnostic. Ownership errors use it for the handover site.
+type DiagnosticRelatedInformation struct {
+	Location Location `json:"location"`
+	Message  string   `json:"message"`
+}
+
 // Diagnostic is one squiggle. Severity uses the protocol's own numbers: 1 is an error.
 type Diagnostic struct {
-	Range    Range  `json:"range"`
-	Severity int    `json:"severity,omitempty"`
-	Message  string `json:"message"`
-	Source   string `json:"source,omitempty"`
+	Range              Range                          `json:"range"`
+	Severity           int                            `json:"severity,omitempty"`
+	Message            string                         `json:"message"`
+	Source             string                         `json:"source,omitempty"`
+	RelatedInformation []DiagnosticRelatedInformation `json:"relatedInformation,omitempty"`
 }
 
 const SeverityError = 1

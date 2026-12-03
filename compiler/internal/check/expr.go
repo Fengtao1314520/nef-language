@@ -353,8 +353,8 @@ func (c *Checker) refuseForwardLet(n *ast.Name) bool {
 // block rather than hands over the name, and the name is never marked as given away (see the text
 // branches in takeFrom and arg).
 func (c *Checker) usable(n *ast.Name, typ Type) bool {
-	if c.moved[n.Text] {
-		c.fail(n.Where(), "%s has already been handed out, this name cannot be written again", n.Text)
+	if info := c.moved[n.Text]; info.moved {
+		c.failRelated(n.Where(), info.origins, "%s has already been handed out, this name cannot be written again", n.Text)
 		return false
 	}
 	return true
@@ -381,7 +381,10 @@ func (c *Checker) markMoved(n *ast.Name) {
 		c.fail(n.Where(), "%s is a const and cannot be handed out", n.Text)
 		return
 	}
-	c.moved[n.Text] = true
+	info := c.moved[n.Text]
+	info.moved = true
+	info.addOrigin(handoverAt(c.file.Path, n.Where(), n.Text))
+	c.moved[n.Text] = info
 	c.noteMoved(n)
 }
 
@@ -1932,7 +1935,7 @@ func (c *Checker) takeOut(base Type, ix *ast.Index) Type {
 		c.borrowRead[ix] = true
 	}
 	if m, ok := ix.What.(*ast.Member); ok {
-		if b, ok := c.lookupOf(m); ok && c.moved[b] {
+		if b, ok := c.lookupOf(m); ok && c.moved[b].moved {
 			return errType
 		}
 	}
@@ -1941,7 +1944,8 @@ func (c *Checker) takeOut(base Type, ix *ast.Index) Type {
 
 func (c *Checker) lookupOf(m *ast.Member) (string, bool) {
 	if n, ok := m.What.(*ast.Name); ok {
-		return n.Text, c.moved[n.Text]
+		info := c.moved[n.Text]
+		return n.Text, info.moved
 	}
 	return "", false
 }

@@ -28,12 +28,41 @@ func TestBorrowTableGrows(t *testing.T) {
 	d.call("@put_int")
 	d.nl()
 	d.a.MovLoad(x64.RAX, x64.R12, runtime.StateAt("borrowTable"))
-	d.a.MovLoad(x64.RCX, x64.RAX, 199*8)
+	d.a.MovLoad(x64.RCX, x64.RAX, 199*16) // slots are now handle + caller position
 	d.call("@put_int")
 	d.nl()
 	got, code := run(t, d.finish(t, 0))
 	if got != "200\n1000\n1199\n" || code != 0 {
 		t.Fatalf("借用表跨过 64 槽之后得到 %q 码 %d", got, code)
+	}
+}
+
+// TestBorrowedBlockThrowNamesBorrowSite checks the second half of the 16-byte slot: a
+// 10097 must name the call that borrowed the block, even after the current position has
+// moved on to the release point.
+func TestBorrowedBlockThrowNamesBorrowSite(t *testing.T) {
+	d := newDrv(t)
+	// The caller's SetPos text, in the same string-object shape @put_str reads.
+	pos := d.addString("t.nf:5:8")
+	d.lea(pos, x64.RCX)
+	d.a.MovStore(x64.R12, runtime.StThrowAt, x64.RCX)
+
+	// A real heap block: static literals carry a zero header and are skipped by the guard.
+	d.alloc(16, 0)
+	d.save(0)
+	d.a.MovLoad(x64.RCX, x64.RBP, -8)
+	d.call("@borrow_add")
+
+	// Forget the caller's position. The throw can only learn it from the borrow slot.
+	d.a.Xor(x64.RAX, x64.RAX)
+	d.a.MovStore(x64.R12, runtime.StThrowAt, x64.RAX)
+	d.a.MovLoad(x64.RCX, x64.RBP, -8)
+	d.call("@free_guarded")
+
+	got, code := run(t, d.finish(t, 0))
+	want := "error (10097): the block to reclaim is currently borrowed (at t.nf:5:8)\n"
+	if got != want || code != 1 {
+		t.Fatalf("10097 没带上借用来源：\n got %q code %d\nwant %q", got, code, want)
 	}
 }
 

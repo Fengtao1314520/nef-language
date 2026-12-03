@@ -29,14 +29,28 @@ import (
 	"neflang.org/nf/internal/lexer"
 )
 
-// Error represents a single compile-time semantic diagnostic.
-type Error struct {
+// RelatedInfo is one secondary position attached to a diagnostic. Ownership errors use it to
+// point at the place a value was first handed out while the primary position names the illegal
+// reuse. File is the defining file's path, Line and Col are 1-based byte coordinates, and Msg is
+// the short sentence an editor shows next to the secondary squiggle.
+type RelatedInfo struct {
 	File string
 	Line int
 	Col  int
 	Msg  string
 }
 
+// Error represents a single compile-time semantic diagnostic.
+type Error struct {
+	File    string
+	Line    int
+	Col     int
+	Msg     string
+	Related []RelatedInfo
+}
+
+// Error keeps the primary sentence unchanged: the many callers that print or compare the
+// message must not see the secondary positions. Editors read Related through the LSP bridge.
 func (e *Error) Error() string {
 	return fmt.Sprintf("%s:%d:%d: error: %s", e.File, e.Line, e.Col, e.Msg)
 }
@@ -552,7 +566,7 @@ func RunWithFacts(p *Program, wantFacts bool) ([]Error, *Facts) {
 		facts = newFacts()
 	}
 	c := &Checker{prog: p, types: map[string]*typeInfo{}, typeAlias: map[string]*typeAliasInfo{}, funcs: map[string]funcInfo{},
-		vars: map[string]Type{}, moved: map[string]bool{}, narrow: map[string]narrowFact{},
+		vars: map[string]Type{}, moved: map[string]moveInfo{}, narrow: map[string]narrowFact{},
 		writes: map[string][]bool{},
 		consts: map[string]bool{}, borrowed: map[string]string{},
 		borrowRead: map[ast.Expr]bool{}, shared: map[string]bool{},
@@ -819,6 +833,33 @@ const (
 	borrowParam    = "param"
 )
 
+// moveInfo is the ownership ledger entry for one name. origins holds every place a branch may
+// have handed the name over; a name merged from two arms carries both, so a later reuse can point
+// at whichever handover is relevant instead of losing the earlier one.
+type moveInfo struct {
+	moved   bool
+	origins []RelatedInfo
+}
+
+// handoverAt builds the secondary diagnostic for one handover site. The message keeps the name
+// so an editor can tell which value was given away when several values are moved on one line.
+func handoverAt(file string, at ast.Pos, name string) RelatedInfo {
+	// Positional fields: the secondary sentence is shown next to a squiggle, not emitted as a
+	// primary diagnostic, so it is not part of the primary error-message inventory.
+	msg := fmt.Sprintf("'%s' was handed out here", name)
+	return RelatedInfo{file, at.Line, at.Col, msg}
+}
+
+// addOrigin appends a handover site without duplicating one already recorded.
+func (m *moveInfo) addOrigin(r RelatedInfo) {
+	for _, old := range m.origins {
+		if old.File == r.File && old.Line == r.Line && old.Col == r.Col && old.Msg == r.Msg {
+			return
+		}
+	}
+	m.origins = append(m.origins, r)
+}
+
 // Checker holds all mutable state for a single type-checking pass.
 type Checker struct {
 	prog         *Program
@@ -828,7 +869,7 @@ type Checker struct {
 	typeAlias    map[string]*typeAliasInfo
 	funcs        map[string]funcInfo
 	vars         map[string]Type
-	moved        map[string]bool
+	moved        map[string]moveInfo
 	narrow       map[string]narrowFact
 	writes       map[string][]bool
 	writeFields  map[string][]map[string]bool
@@ -935,6 +976,12 @@ func sortErrors(es []Error) {
 
 func (c *Checker) fail(at ast.Pos, format string, args ...any) {
 	c.errs = append(c.errs, Error{File: c.file.Path, Line: at.Line, Col: at.Col, Msg: fmt.Sprintf(format, args...)})
+}
+
+// failRelated is fail with one or more secondary positions. The related slice is copied so a
+// caller reusing a branch-merged slice cannot change an already reported diagnostic.
+func (c *Checker) failRelated(at ast.Pos, related []RelatedInfo, format string, args ...any) {
+	c.errs = append(c.errs, Error{File: c.file.Path, Line: at.Line, Col: at.Col, Msg: fmt.Sprintf(format, args...), Related: append([]RelatedInfo(nil), related...)})
 }
 
 // ---- Identifier validation ----
@@ -1903,7 +1950,7 @@ func (c *Checker) declareKind(name string, t Type, at ast.Pos, node any, by Bind
 	}
 	// Reset `moved[name]` on every fresh declaration since `moved` is indexed by bare name across scopes.
 	top.names[name] = scopeVar{typ: t, pos: at, node: node, by: by}
-	c.moved[name] = false
+	c.moved[name] = moveInfo{}
 }
 
 var _ = math.Abs
@@ -1911,11 +1958,16 @@ var _ = strconv.FormatInt
 var _ = strings.HasPrefix
 
 // dedup removes duplicate diagnostics produced when loop bodies are checked across two passes.
+// Related positions are part of the key: two errors with the same primary sentence but different
+// handover points are two distinct facts and dropping one would lose an origin.
 func dedup(es []Error) []Error {
 	seen := map[string]bool{}
 	var out []Error
 	for _, e := range es {
 		k := e.Error()
+		for _, r := range e.Related {
+			k += fmt.Sprintf("\x00%s:%d:%d:%s", r.File, r.Line, r.Col, r.Msg)
+		}
 		if seen[k] {
 			continue
 		}

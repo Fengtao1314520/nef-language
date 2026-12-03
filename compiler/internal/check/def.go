@@ -88,7 +88,7 @@ func (c *Checker) hoistTopDecls(f *ast.File) {
 			Typ: t, Export: dc.Export, Shared: dc.Shared, At: dc.Where(), File: c.file.Path, Decl: dc,
 		}
 		c.hoistedDecl[dc] = true
-		c.moved[dc.NameText] = false
+		c.moved[dc.NameText] = moveInfo{}
 	}
 }
 

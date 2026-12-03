@@ -93,6 +93,21 @@ func diag(line, from, to int, msg string) Diagnostic {
 	}
 }
 
+// relatedInfo turns one checker secondary position into LSP relatedInformation. The named
+// file's own lines and token widths drive the UTF-16 conversion, so a handover recorded in an
+// imported file gets the same accurate squiggle a primary error there would get.
+func relatedInfo(fe *front, r check.RelatedInfo) (DiagnosticRelatedInformation, bool) {
+	u, ok := fe.units[r.File]
+	if !ok {
+		return DiagnosticRelatedInformation{}, false
+	}
+	d := u.at(r.Line, r.Col, r.Msg)
+	return DiagnosticRelatedInformation{
+		Location: Location{URI: uriFromPath(r.File), Range: d.Range},
+		Message:  r.Msg,
+	}, true
+}
+
 // Diagnostics runs lexer, parser and static check over the text held in memory and returns
 // diagnostics grouped by file. The current file is not read from disk; only the files `import`
 // points at are, and one that cannot be read is noted on that import line. Every file that took
@@ -112,7 +127,13 @@ func Diagnostics(path, text string) map[string][]Diagnostic {
 		if !ok {
 			file, u = path, fe.entry
 		}
-		out[file] = append(out[file], u.at(e.Line, e.Col, e.Msg))
+		d := u.at(e.Line, e.Col, e.Msg)
+		for _, r := range e.Related {
+			if info, ok := relatedInfo(fe, r); ok {
+				d.RelatedInformation = append(d.RelatedInformation, info)
+			}
+		}
+		out[file] = append(out[file], d)
 	}
 	// A check may pass and still be rejected by lowering (for example, mismatched standard-library lists). Those rejections now carry line and column,
 	// so the editor can point at the place; when checking has already reported an error, lower's cascading errors are not added.

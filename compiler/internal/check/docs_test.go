@@ -98,12 +98,15 @@ func TestDocKeysResolveToRealActions(t *testing.T) {
 // resolvesAsMember recognizes the "shape.name" kind like "list.add", "string.slice": checks each
 // entry in that table one by one.
 func resolvesAsMember(dotName string) bool {
+	if name, ok := strings.CutPrefix(dotName, "response."); ok {
+		return stdMember(Type{Kind: Struct, Name: "Response"}, name).typ.Kind == FuncT
+	}
 	for i := 0; i < len(dotName); i++ {
 		if dotName[i] != '.' {
 			continue
 		}
 		head, name := dotName[:i], dotName[i+1:]
-		for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread} {
+		for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream} {
 			shape := Type{Kind: k, Name: head}
 			switch k {
 			case List, Set, Thread:

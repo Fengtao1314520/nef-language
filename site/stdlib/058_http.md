@@ -1,6 +1,6 @@
 # HTTP 客户端
 
-`http` 是 HTTP 客户端。`http.request` 发送一个请求，`http.get` 与 `http.post` 是它的两个封装。三次调用都等到整个响应接收完成，再返回一个 `Response`。
+`http` 是 HTTP 客户端。`http.request` 发送一个请求，`http.get` 与 `http.post` 是它的两个封装。三次调用都等到整个响应接收完成，再返回一个 `Response`。`http.stream` 是另一种取法：拿到响应头就交回一个流式句柄，正文由调用方自己分块读。
 
 这一组直接调用 Windows 自带的系统组件 winhttp，不依赖任何额外组件。
 
@@ -15,6 +15,7 @@
 | `http.request(method, url, body = null, headers = [], timeout_ms = 30000, ignore_cert_error = false, max_body_bytes = 0)` | `Response` | 10100～10109、10113 | 发送一个请求，等待整个响应接收完成，返回状态码、头与正文；`body` 那一档与 `http.post` 同一条规则 |
 | `http.get(url, headers = [], timeout_ms = 30000)` | `Response` | 10100～10105、10109、10113 | 发送一个 GET 请求，等待整个响应接收完成；`headers` 省掉就是不追加任何头 |
 | `http.post(url, body, headers = [], timeout_ms = 30000)` | `Response` | 10100～10105、10109、10113 | 发送一个 POST 请求，传入的字节块就是发送出去的正文；`body` 也可以是一棵 `Json`，发出去的是渲染好的那一段文本；`headers` 省掉就是不追加任何头 |
+| `http.stream(url, headers = [], timeout_ms = 30000)` | `HttpStream` | 10100～10105、10109、10120～10122 | 发送一个 GET 请求，收到响应头就返回流式句柄；正文留给后续的 `HttpStream.read(max_bytes)` 分块读取，句柄在作用域结束时自动关闭 |
 
 `http.get` 与 `http.post` 等于把方法写成 `GET` 或 `POST`、把 `body`（GET 没有这个位置）与后两个开关留默认的 `http.request`，写出来的程序与展开之后的产物没有区别。
 要发认证头，把那一串 `"名字: 值"` 写进 `headers` 就行。
@@ -182,15 +183,57 @@ let q:Response = http.get("http://example.com/search?word=甲")
 console.print(q.status)
 ```
 
+## 流式接收
+
+`http.stream` 只发送 GET 请求并接收响应头，不等待正文收完。返回的是 `HttpStream`：它独占这次请求的会话、连接与请求三个系统句柄，正文留在网络上，由调用方决定什么时候读、读多少。
+
+| 写法 | 返回 | 抛出的错误码 | 说明 |
+| --- | --- | --- | --- |
+| `HttpStream.read(max_bytes)` | `bytes` | 10120、10121 | 最多读 `max_bytes` 个字节，返回一段新的字节块；返回空块表示正文已经读完。`max_bytes` 被限制在 1～4096 之间 |
+| `HttpStream.header(name)` | `string` | 10120 | 不区分大小写地取一个响应头，返回第一个匹配的值；没有这个头就返回 `null` |
+| `HttpStream.header_all(name)` | `list<string>` | 10120 | 不区分大小写地取出所有同名响应头，按响应里的顺序返回一张新表；没有这个头就返回空表 |
+| `HttpStream.close()` | `void` | 10120 | 立刻释放这次流式请求持有的三个系统句柄。同一个名字再关一次会报 10120；不自己关的话，作用域结束时会自动关 |
+
+`HttpStream` 是独占句柄：不能复制、不能塞进容器，也不能从函数返回之后再由两处一起用。关闭之后的句柄变成空值，再读、再查头都会抛 10120，不会拿到另一个请求的正文。
+
+一次 `HttpStream.read(max_bytes)` 只对应系统的一轮读取：网络上有多少就先拿多少，最多不超过传入的上限。想要“一直读到空块”就写个循环，每轮自己决定怎么处理这段字节。
+
+```nf
+let s:HttpStream = http.stream("http://example.com/big")
+console.print(s.header("Content-Type"))
+let total:int = 0
+while (true) {
+    let chunk:Bytes = s.read(4096)
+    if (length(chunk) == 0) {
+        break
+    }
+    total = total + length(chunk)
+}
+console.print(total)
+```
+
 ## Response
 
-`Response` 是一个 `struct`，包含三个字段：
+`Response` 是一个 `struct`，包含三个字段，另外带两个查头的成员：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `status` | `int` | 200、404 这样的数值。四百多与五百多的状态码都不算出错，要自己判断 |
 | `headers` | `list<string>` | 每一行形如 `"名字: 值"`。要取出值，需要自己按冒号拆分 |
 | `body` | `bytes` | 完整的正文，一段字节数据。是不是文本、是什么编码，由接收的一方决定 |
+
+| 写法 | 返回 | 说明 |
+| --- | --- | --- |
+| `Response.header(name)` | `string` | 不区分大小写地取一个响应头，去掉名字与值两端的空白；返回第一个匹配的值，没有就返回 `null` |
+| `Response.header_all(name)` | `list<string>` | 不区分大小写地取出所有同名响应头，按响应里的顺序返回一张新表；没有就返回空表 |
+
+两个成员只读 `Response.headers` 里已有的那一行行文本，不会再发一次请求，也不会改动 `headers` 字段。返回的值是新分配的，销毁 `Response` 之后仍然可以读。
+
+```nf
+let r:Response = http.get("http://example.com/")
+console.print(r.header("Content-Type"))
+console.print(length(r.header_all("Set-Cookie")))
+```
 
 `body` 字段的类型是 `bytes`，它的成员与错误码写在[字节块](/stdlib/047_bytes)一页。
 
@@ -220,8 +263,11 @@ console.print(q.status)
 | 10108 | `method` 不在那七个词里，消息里带上写进去的那一个 |
 | 10109 | `headers` 里有一行不是 `名字: 值`，消息里带上是第几行 |
 | 10113 | 应答的压缩正文解不开：`Content-Encoding` 说是 `deflate`，正文却不是合法的 deflate 流 |
+| 10120 | 流式句柄已经关闭、是空值或者已经失效：读、查头、关时都可能报 |
+| 10121 | 读取流式应答的正文失败，消息里带系统给出的原始错误码 |
+| 10122 | 打开的流式句柄太多，句柄表无法再增长 |
 
-后五个号是这一组自己给的，不来自系统。
+后五个号是这一组自己给的，不来自系统；流式句柄的三个号只由 `http.stream` 及其成员抛出。
 
 十一个错误码都能用 `catch` 捕获（[错误处理](/learn/031_errors)）：
 
@@ -236,7 +282,7 @@ try {
 
 ## 未提供的能力
 
-不支持分块接收：完整的响应体在 `Response.body` 里，`max_body_bytes` 只挡大小，不能先看头再决定收不收正文。要这一档，先用 `HEAD` 问一次。
+`http.request`、`http.get`、`http.post` 仍然不支持分块接收：完整的响应体在 `Response.body` 里，`max_body_bytes` 只挡大小。先拿到头再决定收不收正文，用 `http.stream`；只想问大小、不打算收正文，用 `HEAD` 请求。
 
 不读对方指定的根证书。要信任一台自签证书的设备，要么把那张证书装进系统的受信任根证书存储（`certutil -addstore`，需要管理员权限，一次装好之后这一组不用改就认），要么在下一次请求里写 `ignore_cert_error`。
 

@@ -95,6 +95,10 @@ func buildDestroy(l *L) {
 		{ir.KindProc, func() {
 			b.emit(&ir.Call{Fn: "@proc_close", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
 		}},
+		// Unclosed HTTP streams release their three WinHTTP handles at scope exit.
+		{ir.KindHttpStream, func() {
+			b.emit(&ir.Call{Fn: "@http_stream_close_quiet", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+		}},
 		// Thread handles join once via @thread_join and release any unconsumed return value
 		// using the element descriptor stored in KindThread.
 		{ir.KindThread, func() {

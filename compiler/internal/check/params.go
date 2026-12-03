@@ -149,6 +149,13 @@ var stdParamNames = map[string][]string{
 	"http.post":   {"url", "body", "headers", "timeout_ms"},
 	"http.request": {"method", "url", "body", "headers", "timeout_ms",
 		"ignore_cert_error", "max_body_bytes"},
+	"http.stream":           {"url", "headers", "timeout_ms"},
+	"httpstream.read":       {"max_bytes"},
+	"httpstream.header":     {"name"},
+	"httpstream.header_all": {"name"},
+	"httpstream.close":      {},
+	"response.header":       {"name"},
+	"response.header_all":   {"name"},
 
 	// Child processes
 	"process.start": {"command_line"},

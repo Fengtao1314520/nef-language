@@ -506,6 +506,15 @@ func Build() Blob {
 	b.routine("@http_inflate", httpInflate)
 	b.routine("@http_body", httpBody)
 	b.routine("@http_close", httpClose)
+	// Response query members: registered after the list and text routines they call.
+	b.routine("@http_header_get", httpHeaderGet)
+	b.routine("@http_header_list_free", httpHeaderListFree)
+	// Streaming handles reuse @http_begin and @http_headers, so they sit after both.
+	b.routine("@http_stream_begin", httpStreamBegin)
+	b.routine("@http_stream_close", httpStreamClose)
+	b.routine("@http_stream_close_quiet", httpStreamCloseQuiet)
+	b.routine("@http_stream_read", httpStreamRead)
+	b.routine("@http_stream_header", httpStreamHeader)
 	// The compression tier. Both decoders call @http_inflate and @bytes_slice;
 	// the encoders call @alloc/@free/@bytes_new and the shared RFC tables.
 	// Registration order is dependency order, so all of those are already above.
@@ -1048,6 +1057,7 @@ func dataBytes() ([]byte, map[string]int) {
 	winsockData(put)
 	netData(put)
 	httpData(put)
+	httpStreamData(put)
 	inflateData(put)
 	deflateData(put)
 	procData(put)

@@ -91,6 +91,9 @@ const (
 	Process
 	// Thread is `Thread<T>`, a runtime thread-table handle joined automatically on scope exit (`@thread_join`).
 	Thread
+	// HttpStream is a runtime table handle owning one WinHTTP session/connection/request
+	// triple; it is closed on scope exit when the name was not explicitly closed.
+	HttpStream
 	// FuncVal is a first-class function value type `fn(T1, T2): Ret`. Args[0] holds Ret
 	// (NoRet for void), followed by parameter types Args[1:].
 	FuncVal
@@ -132,6 +135,8 @@ func (k Kind) String() string {
 		return "Process"
 	case Thread:
 		return "Thread"
+	case HttpStream:
+		return "HttpStream"
 	case NoRet:
 		return "void"
 	case FuncVal:
@@ -236,7 +241,7 @@ func (t Type) Key() string {
 // or stored in containers.
 func IsSystemHandle(k Kind) bool {
 	switch k {
-	case Socket, Listener, Process, Thread:
+	case Socket, Listener, Process, Thread, HttpStream:
 		return true
 	}
 	return false
@@ -302,7 +307,7 @@ func (t Type) HasFuncInside() bool {
 // Nullable reports whether t is a reference or handle type that may hold `null`.
 func (t Type) Nullable() bool {
 	switch t.Kind {
-	case Str, Obj, Class, Iface, List, Dict, Set, Json, Bytes, Socket, Listener, Process, Thread:
+	case Str, Obj, Class, Iface, List, Dict, Set, Json, Bytes, Socket, Listener, Process, Thread, HttpStream:
 		return true
 	}
 	return false
@@ -1859,6 +1864,7 @@ func baseType(name string) (Type, bool) {
 		{Kind: Socket, Name: "Socket"},
 		{Kind: Listener, Name: "Listener"},
 		{Kind: Process, Name: "Process"},
+		{Kind: HttpStream, Name: "HttpStream"},
 	} {
 		if t.Name == name {
 			return t, true

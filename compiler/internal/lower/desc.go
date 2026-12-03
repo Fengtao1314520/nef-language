@@ -142,6 +142,10 @@ func (l *L) descOf(t check.Type) (ir.D, error) {
 		// kind so nef.destroy dispatches to @proc_close (terminating unawaited processes).
 		d().Kind = ir.KindProc
 		d().Name = l.msg("Process")
+	case check.HttpStream:
+		// Streaming HTTP handles are single-owner table entries, closed like process handles.
+		d().Kind = ir.KindHttpStream
+		d().Name = l.msg("HttpStream")
 	case check.Thread:
 		// Thread handles format as `Thread<T>` and record the result descriptor in Elem
 		// so nef.destroy can join the thread and release an unconsumed return value.

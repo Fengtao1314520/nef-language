@@ -43,12 +43,12 @@ type Member struct {
 }
 
 // stdMemberNames lists all candidate member names across built-in container, string,
-// Bytes, Json, Socket, Listener, Process, and Thread types. stdMember determines which
-// members actually exist on a given receiver type.
+// Bytes, Json, Socket, Listener, Process, Thread, and built-in Response types. stdMember
+// determines which members actually exist on a given receiver type.
 var stdMemberNames = []string{
 	"accept", "add", "add_all", "clear", "close", "contains", "difference", "ends_with",
-	"first", "get", "index_of", "insert_at", "intersect", "kind", "keys", "last", "last_index_of",
-	"pad_end", "pad_start", "peer_address", "recv_into", "remove", "remove_at", "repeat", "replace", "reverse",
+	"first", "get", "header", "header_all", "index_of", "insert_at", "intersect", "kind", "keys", "last", "last_index_of",
+	"pad_end", "pad_start", "peer_address", "read", "recv_into", "remove", "remove_at", "repeat", "replace", "reverse",
 	"send", "send_all", "set", "slice", "sort", "sort_by", "split", "starts_with", "take", "take_at", "to_base64", "to_boolean",
 	"to_bytes", "to_int", "to_json", "to_list", "to_float", "to_set", "to_text", "to_upper",
 	"to_lower", "trim", "trim_end", "trim_start", "union", "values", "number", "wait",
@@ -73,7 +73,7 @@ func MembersOn(receiver string, t Type, f *Facts) []Member {
 		return groupFunctions(receiver)
 	}
 	switch t.Kind {
-	case List, Dict, Set, Str, Bytes, Socket, Listener, Process, Thread:
+	case List, Dict, Set, Str, Bytes, Socket, Listener, Process, Thread, HttpStream:
 		out := make([]Member, 0, len(stdMemberNames))
 		for _, name := range stdMemberNames {
 			mm := stdMember(t, name)
@@ -84,6 +84,17 @@ func MembersOn(receiver string, t Type, f *Facts) []Member {
 		}
 		return sorted(out)
 	case Struct, Class, Iface, Enum:
+		if t.Kind == Struct && t.Name == "Response" {
+			out := make([]Member, 0, 2)
+			for _, name := range stdMemberNames {
+				mm := stdMember(t, name)
+				if mm.typ.Kind != FuncT {
+					continue
+				}
+				out = append(out, Member{Name: name, Detail: SigText(name, "response."+name, mm.sig.Params, mm.sig.Ret, false)})
+			}
+			return sorted(out)
+		}
 		if f == nil {
 			return nil
 		}
@@ -282,7 +293,7 @@ func StdParameters(dotName string) []string {
 
 // kindOfGroup maps a built-in receiver group name (such as "list" or "string") to its Kind.
 func kindOfGroup(group string) (Kind, bool) {
-	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread} {
+	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream} {
 		if containerGroup(k) == group {
 			return k, true
 		}

@@ -2576,6 +2576,13 @@ var stdFuncs = map[string]stdSig{
 	// the system's `CreateProcessW`; the language neither splits arguments nor adds quotes (paths with spaces must be written `\"…\"` yourself).
 	// All failure reasons (file missing, not an executable, access denied) share one error number, with the system code carried in the message.
 	"process.start": {params: []Param{{Typ: typeStr}}, ret: typeProcess},
+	// `run` is the synchronous form: it starts the child, drains both output pipes on helper
+	// threads, waits for the exit code, and returns the three answers in one built-in struct.
+	// The empty default working directory means "inherit the caller's current directory".
+	"process.run": {params: []Param{
+		{Typ: typeStr},
+		{Typ: typeStr, Default: &ast.Lit{Kind: "string", Text: ""}},
+	}, ret: typeProcessResult},
 	// The thread group has only this member on the group name. Its result type follows the first argument, so it does not go through all of
 	// stdCall (it branches off at the top of stdCall; see threadStart in thread.go):
 	// the table entry exists only so completion and documentation can list the name; both parameter positions are marked "follow the argument".

@@ -5,12 +5,34 @@ package check
 import "testing"
 
 // process_test.go covers the checker-stage rules for the `process` tier:
-// the two names are reserved, the `process` group has only `start`, the type has only `wait` and
+// the two names are reserved, the `process` group has `start` and `run`, the type has only `wait` and
 // `close`, and that handle kind cannot enter containers or boxes, only staying in names,
 // arguments, and return values.
 //
 // The runtime side (actual exit codes, the three numbers, reaping the process) is in
 // `internal/lower/proc_e2e_test.go`.
+
+// TestProcessRunCallShapes covers the synchronous form: two optional string positions, a
+// built-in ProcessResult with three fields, and the usual arity/type checks.
+func TestProcessRunCallShapes(t *testing.T) {
+	expectOK(t, `let r:ProcessResult = process.run("cmd.exe /c exit 0")
+console.print(r.exit_code, length(r.stdout), length(r.stderr))
+`)
+	expectOK(t, `let r:ProcessResult = process.run("cmd.exe /c exit 0", "")
+let code:int = r.exit_code
+let out:bytes = r.stdout
+let err:bytes = r.stderr
+`)
+	expectErr(t, `let r:ProcessResult = process.run(4)
+`, "expected string, got int; types do not convert automatically")
+	expectErr(t, `let r:ProcessResult = process.run("x", 4)
+`, "expected string, got int; types do not convert automatically")
+	expectErr(t, `let r:ProcessResult = process.run("x", "", "")
+`, "run takes 2 argument(s), got 3")
+	expectErr(t, `let r:ProcessResult = process.run("x")
+let n:int = r.missing
+`, "type ProcessResult has no field or method missing")
+}
 
 // TestProcessNamesAreReserved covers that `process` and `Process` are both in the built-in name
 // table.

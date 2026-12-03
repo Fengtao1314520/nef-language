@@ -1012,8 +1012,8 @@ func TestImportTableIsGroupedByModule(t *testing.T) {
 		// plus the two for starting a thread (CreateThread and the VirtualFree used to return that state block) and the two for enumerating the environment;
 		// plus the 19 for winsock: startup and cleanup, plus the seventeen entries of the net group (including InetPtonW and getpeername);
 		// plus the 11 for winhttp (the http group: nine for one-shot requests, plus one for appending a request header and one for setting a switch).
-		namesBefore   = 75
-		kernel32Names = 45
+		namesBefore   = 77
+		kernel32Names = 47
 		winsockNames  = 19
 		winhttpNames  = 11
 	)

@@ -370,7 +370,7 @@ func (l *L) buildTags() {
 		}
 		l.objKind[n] = inst.Kind
 	}
-	// Register built-in struct types (`Calendar`, `Response`) for boxing, printing, and destruction.
+	// Register built-in struct types (`Calendar`, `Response`, `ProcessResult`) for boxing, printing, and destruction.
 	if !seen["Calendar"] {
 		seen["Calendar"] = true
 		names = append(names, "Calendar")
@@ -380,6 +380,11 @@ func (l *L) buildTags() {
 		seen["Response"] = true
 		names = append(names, "Response")
 		l.objKind["Response"] = check.Struct
+	}
+	if !seen["ProcessResult"] {
+		seen["ProcessResult"] = true
+		names = append(names, "ProcessResult")
+		l.objKind["ProcessResult"] = check.Struct
 	}
 	sort.Strings(names)
 	l.tags = map[string]int64{}
@@ -4052,6 +4057,45 @@ func (c *fc) netAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	return d, t, nil
 }
 
+// processRun lowers process.run(command_line, working_dir = "") to one call into the runtime.
+// The runtime writes the exit code and the two captured byte blocks into a freshly allocated
+// ProcessResult block; like httpAction, this function owns only the block and returns it to the
+// caller, whose lexical scope becomes its owner.
+func (c *fc) processRun(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
+	var args []ir.Val
+	for _, e := range x.Args {
+		v, vt, err := c.expr(e)
+		if err != nil {
+			return nil, t, err
+		}
+		if v == nil {
+			return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(e))
+		}
+		// An empty working directory is allowed and is handled by the runtime; only a null
+		// handle is refused here, the same as every other text position.
+		if !vt.ByValue() {
+			c.guardNotNull(v)
+		}
+		args = append(args, v)
+	}
+	// An omitted trailing position means "inherit the caller's current directory"; the runtime
+	// reads a null pointer there instead of converting an empty text.
+	if len(args) == 1 {
+		args = append(args, ir.K(0))
+	}
+	tag, ok := c.l.tagOf(t)
+	if !ok {
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+	}
+	d := c.f.Temp()
+	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@alloc",
+		Args: []ir.Val{ir.K(c.l.f.BlockSize(t)), ir.K(tag)},
+		FT:   []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+	c.f.Emit(&ir.Call{Fn: "@proc_run", Args: append(args, d),
+		FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}})
+	return d, t, nil
+}
+
 // threadAction lowers thread.start(function, argument). It differs from the three above in two
 // places. The first position wants the entry address of that function: the checker records a
 // written function name in FuncRefs, so c.expr yields ir.Fn(canonical name), which the emit step
@@ -4449,6 +4493,9 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	case "http.get", "http.post", "http.request":
 		// The three group functions: http.request and its two wrappers. One request is a straight-line runtime sequence returning the built-in Response.
 		return c.httpAction(x, ref, t)
+	case "process.run":
+		// The synchronous form returns a built-in struct filled by one runtime call.
+		return c.processRun(x, t)
 	case "bytes.allocate":
 		// The bytes.allocate(capacity) case builds a contiguous byte block whose length is fixed after creation.
 		// A negative size throws code 10030 from @bytes_new (the container default error-code check) because the value

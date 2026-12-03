@@ -44,9 +44,10 @@ func TestStateCellsAreNotStatic(t *testing.T) {
 // 252,784 to 252,808. The fixed-capacity fix replaces the five large file buffers and the
 // inline 64-slot borrow table with pointer cells backed by VirtualAlloc blocks that grow on
 // demand, taking the block down to 79,696 bytes. One more pointer cell reserves a fixed
-// emergency stack for @die_stack, taking it to 79,704 bytes.
+// emergency stack for @die_stack, taking it to 79,704 bytes. The synchronous process.run tier adds
+// one wide-directory pointer cell and two 96-byte reader blocks, taking it to 79,904 bytes.
 func TestStateBlockBytes(t *testing.T) {
-	const want = 79704
+	const want = 79904
 	if got := StateBytes(); got != want {
 		t.Errorf("each thread's state block is now %d bytes, previously pinned at %d", got, want)
 	}

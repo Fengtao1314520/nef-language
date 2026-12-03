@@ -148,6 +148,7 @@ var stdParamNames = map[string][]string{
 
 	// Child processes
 	"process.start": {"command_line"},
+	"process.run":   {"command_line", "working_dir"},
 
 	// Threads
 	"thread.start": {"worker", "argument"},

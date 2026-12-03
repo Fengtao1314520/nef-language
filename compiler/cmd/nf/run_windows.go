@@ -78,17 +78,17 @@ func cmdRun(args []string) int {
 	}
 	ji, err := l.Jit(d.User, ent, hostSpare)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "摆不出内存里的映像：", err)
+		fmt.Fprintln(os.Stderr, "cannot create in-memory image:", err)
 		return 1
 	}
 	total := len(ji.Img.Bytes) + hostSpare
 	base, _, errno := syscall.SyscallN(procVirtualAlloc.Addr(), 0, uintptr(total), memCommitReserve, pageExecuteReadWrite)
 	if base == 0 {
-		fmt.Fprintln(os.Stderr, "向操作系统要内存失败：", errno)
+		fmt.Fprintln(os.Stderr, "VirtualAlloc failed:", errno)
 		return 1
 	}
 	if !poke(base, 0, ji.Img.Bytes) {
-		fmt.Fprintln(os.Stderr, "把代码摆进内存失败")
+		fmt.Fprintln(os.Stderr, "cannot copy code into memory")
 		return 1
 	}
 	if code := fillImports(base, ji.Img.Iat); code != 0 {
@@ -97,12 +97,12 @@ func cmdRun(args []string) int {
 	// Put the argument string in the spare area after the image and write its starting address into cmdW: @args then reads only this program's arguments.
 	cmd := commandLine(entry, args[1:])
 	if len(cmd) > hostSpare {
-		fmt.Fprintln(os.Stderr, "参数太多，这一版放不下")
+		fmt.Fprintln(os.Stderr, "too many arguments for this build")
 		return 1
 	}
 	at := len(ji.Img.Bytes)
 	if !poke(base, at, cmd) || !poke64(base, ji.CmdW, uint64(base)+uint64(at)) {
-		fmt.Fprintln(os.Stderr, "把参数摆进内存失败")
+		fmt.Fprintln(os.Stderr, "cannot write arguments into memory")
 		return 1
 	}
 
@@ -111,12 +111,12 @@ func cmdRun(args []string) int {
 	// which is also what the binary header records; both paths request that much stack so the "stack exhausted" check lands on the same boundary.
 	th, _, errno := syscall.SyscallN(procCreateThread.Addr(), 0, uintptr(pe.StackReserve), base+uintptr(ent), 0, 0, 0)
 	if th == 0 {
-		fmt.Fprintln(os.Stderr, "起不来线程：", errno)
+		fmt.Fprintln(os.Stderr, "CreateThread failed:", errno)
 		return 1
 	}
 	// A normal program termination calls ExitProcess itself, so the two lines below are unreachable; reaching them means the program returned without ExitProcess.
 	syscall.SyscallN(procWaitForSingle.Addr(), uintptr(th), waitInfinite)
-	fmt.Fprintln(os.Stderr, "程序没走 exit 就回来了，退出码按 1 算")
+	fmt.Fprintln(os.Stderr, "program returned without calling exit; using exit code 1")
 	return 1
 }
 
@@ -159,17 +159,17 @@ func fillImports(base uintptr, iat []pe.IatSlot) int {
 			handles[slot.DLL] = h
 		}
 		if h == 0 {
-			fmt.Fprintf(os.Stderr, "本机找不到 %s\n", slot.DLL)
+			fmt.Fprintf(os.Stderr, "system library %s not found\n", slot.DLL)
 			return 1
 		}
 		name := append([]byte(slot.Name), 0)
 		addr, _, _ := syscall.SyscallN(procGetProcAddress.Addr(), h, uintptr(unsafe.Pointer(&name[0])))
 		if addr == 0 {
-			fmt.Fprintf(os.Stderr, "本机 %s 里没有 %s 这个函数\n", slot.DLL, slot.Name)
+			fmt.Fprintf(os.Stderr, "system library %s does not export %s\n", slot.DLL, slot.Name)
 			return 1
 		}
 		if !poke64(base, slot.At, uint64(addr)) {
-			fmt.Fprintf(os.Stderr, "填 %s 的地址没填进去\n", slot.Name)
+			fmt.Fprintf(os.Stderr, "cannot patch address of %s\n", slot.Name)
 			return 1
 		}
 	}

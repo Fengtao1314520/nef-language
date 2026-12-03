@@ -274,7 +274,7 @@ console.print(p.n, viaOtherSpell())
 	if got != "包的顶层跑了一次\n7 7\n" {
 		t.Fatalf("两种写法该读同一份包的同一个值，实际输出：%q", got)
 	}
-	if out, code := nfRun(t, exe, "check", filepath.Join(root, "main.nf")); code != 0 || !strings.Contains(out, "3 个文件") {
+	if out, code := nfRun(t, exe, "check", filepath.Join(root, "main.nf")); code != 0 || !strings.Contains(out, "checked 3 file(s)") {
 		t.Fatalf("装载该只算 3 份文件（main、helper、greet），实际（%d）：%s", code, out)
 	}
 }

@@ -317,7 +317,7 @@ func TestTokensSubcommandPrintsStream(t *testing.T) {
 	} else if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
 		t.Fatalf("词法不过时 `nf tokens` 该是码 1，得到 %v", err)
 	}
-	if s := errOut.String(); !strings.Contains(s, "第 1 行第 10 列") {
+	if s := errOut.String(); !strings.Contains(s, ":1:10: error:") {
 		t.Fatalf("词法错误该说清行列，标准错误得到 %q", s)
 	}
 }

@@ -61,7 +61,7 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "用法：nf check 文件.nf　｜　nf build 文件.nf [-o 产物名]　｜　nf pack 门面.nf [-o 容器名]　｜　nf 文件.nf　｜　nf tokens 文件.nf　｜　nf ir 文件.nf　｜　nf fmt 文件.nf [-w]　｜　nf lsp　｜　nf dap　｜　nf version")
+		fmt.Fprintln(os.Stderr, "usage: nf check file.nf | nf build file.nf [-o output] | nf pack facade.nf [-o package] | nf file.nf | nf tokens file.nf | nf ir file.nf | nf fmt file.nf [-w] | nf lsp | nf dap | nf version")
 		return 2
 	}
 	switch args[0] {
@@ -87,7 +87,7 @@ func run(args []string) int {
 		if strings.HasSuffix(args[0], ".nf") {
 			return cmdRun(args)
 		}
-		fmt.Fprintf(os.Stderr, "认不出的命令 %q\n", args[0])
+		fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
 		return 2
 	}
 }
@@ -95,7 +95,7 @@ func run(args []string) int {
 func cmdCheck(args []string) int {
 	args = dropFlag(args, "-o")
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "要给一个 .nf 文件")
+		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
 	entry := filepath.ToSlash(args[0])
@@ -111,10 +111,10 @@ func cmdCheck(args []string) int {
 		fmt.Fprintln(os.Stderr, e.Error())
 	}
 	if len(errs) > 0 {
-		fmt.Fprintf(os.Stderr, "共 %d 处不对\n", len(errs))
+		fmt.Fprintf(os.Stderr, "found %d error(s)\n", len(errs))
 		return 1
 	}
-	fmt.Printf("检查通过：%d 个文件\n", len(prog.Files))
+	fmt.Printf("checked %d file(s)\n", len(prog.Files))
 	return 0
 }
 
@@ -128,14 +128,14 @@ func compileIR(prog *check.Program) (*ir.Prog, bool) {
 		fmt.Fprintln(os.Stderr, e.Error())
 	}
 	if len(errs) > 0 {
-		fmt.Fprintf(os.Stderr, "共 %d 处不对\n", len(errs))
+		fmt.Fprintf(os.Stderr, "found %d error(s)\n", len(errs))
 		return nil, false
 	}
 	p, err := lower.Run(prog, facts)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		if les, ok := err.(lower.Errors); ok && len(les) > 1 {
-			fmt.Fprintf(os.Stderr, "共 %d 处不对\n", len(les))
+			fmt.Fprintf(os.Stderr, "found %d error(s)\n", len(les))
 		}
 		return nil, false
 	}
@@ -155,7 +155,7 @@ func compileChain(prog *check.Program) (*codegen.Linker, *codegen.DataLayout, in
 	d := codegen.BuildData(p)
 	entry, err := codegen.Emit(p, l, d)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "后端发射阶段：", err)
+		fmt.Fprintln(os.Stderr, "code generation failed:", err)
 		return nil, nil, 0, false
 	}
 	return l, d, entry, true
@@ -170,7 +170,7 @@ func compileAll(prog *check.Program) ([]byte, bool) {
 	}
 	exe, err := l.Build(d.User, entry)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "装配阶段：", err)
+		fmt.Fprintln(os.Stderr, "image assembly failed:", err)
 		return nil, false
 	}
 	return exe, true
@@ -188,7 +188,7 @@ func cmdBuild(args []string) int {
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-o" {
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "-o 后面要跟一个产物名字")
+				fmt.Fprintln(os.Stderr, "-o requires an output name")
 				return 2
 			}
 			out = args[i+1]
@@ -198,7 +198,7 @@ func cmdBuild(args []string) int {
 		rest = append(rest, args[i])
 	}
 	if len(rest) == 0 {
-		fmt.Fprintln(os.Stderr, "要给一个 .nf 文件")
+		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
 	entry := filepath.ToSlash(rest[0])
@@ -218,7 +218,7 @@ func cmdBuild(args []string) int {
 		out += exeSuffix()
 	}
 	if err := os.WriteFile(out, exe, 0o755); err != nil {
-		fmt.Fprintf(os.Stderr, "%s：写不出来：%v\n", out, err)
+		fmt.Fprintf(os.Stderr, "%s: cannot write output: %v\n", out, err)
 		return 1
 	}
 	fmt.Println(out)
@@ -271,14 +271,14 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 	if !ok {
 		// Do not print the system error object verbatim: it carries an English message and the full absolute path;
 		// what needs saying is "which import could not find its file".
-		fmt.Fprintf(os.Stderr, "%s：读不到这个文件\n", path)
+		fmt.Fprintf(os.Stderr, "%s: cannot read file\n", path)
 		return false
 	}
 	toks, lerr := lexer.Lex(src)
 	if lerr != nil {
 		var le *lexer.Error
 		if errors.As(lerr, &le) {
-			fmt.Fprintf(os.Stderr, "%s 第 %d 行第 %d 列：%s\n", path, le.Line, le.Col, le.Msg)
+			fmt.Fprintf(os.Stderr, "%s:%d:%d: error: %s\n", path, le.Line, le.Col, le.Msg)
 		} else {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", path, lerr)
 		}
@@ -288,7 +288,7 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 	if perr != nil {
 		var pe *parser.Error
 		if errors.As(perr, &pe) {
-			fmt.Fprintf(os.Stderr, "%s 第 %d 行第 %d 列：%s\n", path, pe.Line, pe.Col, pe.Msg)
+			fmt.Fprintf(os.Stderr, "%s:%d:%d: error: %s\n", path, pe.Line, pe.Col, pe.Msg)
 		} else {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", path, perr)
 		}
@@ -346,7 +346,7 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 // identical, character for character, to what ir.Dump prints in the unit tests.
 func cmdIR(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "要给一个 .nf 文件")
+		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
 	entry := filepath.ToSlash(args[0])
@@ -375,7 +375,7 @@ func cmdIR(args []string) int {
 func cmdLSP() int {
 	ls.SetVersion(version)
 	if err := ls.Serve(os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "语言服务器：", err)
+		fmt.Fprintln(os.Stderr, "language server:", err)
 		return 1
 	}
 	return 0
@@ -394,7 +394,7 @@ func cmdVersion() int {
 // recognise the same set of tokens.
 func cmdTokens(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "要给一个 .nf 文件")
+		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
 	src, err := os.ReadFile(args[0])
@@ -406,7 +406,7 @@ func cmdTokens(args []string) int {
 	if lerr != nil {
 		var le *lexer.Error
 		if errors.As(lerr, &le) {
-			fmt.Fprintf(os.Stderr, "第 %d 行第 %d 列：%s\n", le.Line, le.Col, le.Msg)
+			fmt.Fprintf(os.Stderr, "%s:%d:%d: error: %s\n", args[0], le.Line, le.Col, le.Msg)
 		} else {
 			fmt.Fprintf(os.Stderr, "%v\n", lerr)
 		}

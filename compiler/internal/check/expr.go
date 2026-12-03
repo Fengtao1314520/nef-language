@@ -1167,6 +1167,64 @@ func (c *Checker) jsonArg(a ast.Expr) {
 	c.refuseNoValue(a, t)
 }
 
+// canFromJson validates the explicit target of `json.to_value<T>` and returns the second half
+// of the diagnostic for shapes that cannot be read back. It mirrors canBeJson but is stricter
+// about dictionary keys: a JSON object key is text, so only string keys have an unambiguous
+// reverse mapping. Named references are remembered so a self-referential class does not recurse
+// forever during checking.
+func (c *Checker) canFromJson(t Type, seen map[string]bool) (string, bool) {
+	switch t.Kind {
+	case Int, Byte, Float, Bool, Str, Enum:
+		return "", true
+	case List:
+		if len(t.Args) == 0 {
+			return "the element type is not known", false
+		}
+		return c.canFromJson(t.Args[0], seen)
+	case Dict:
+		if len(t.Args) < 2 {
+			return "the key and value types are not known", false
+		}
+		if t.Args[0].Kind != Str {
+			return "a JSON object key is text, so the dict key type must be string", false
+		}
+		return c.canFromJson(t.Args[1], seen)
+	case Struct, Class:
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[t.Name] {
+			return "", true
+		}
+		seen[t.Name] = true
+		lay := c.layout(t.Name)
+		if lay == nil {
+			return "no field table is available", false
+		}
+		for _, f := range lay.fields {
+			if why, ok := c.canFromJson(f.Typ, seen); !ok {
+				return fmt.Sprintf("%s field %s cannot be read back: %s", bareName(t.Name), f.Name, why), false
+			}
+		}
+		return "", true
+	case Json:
+		return "a Json value is already a tree; use json.parse instead", false
+	case Set:
+		return "a JSON array cannot be read back into a hashset: hashsets have no defined order", false
+	case Bytes:
+		return "bytes has no JSON form; decode a base64 string first", false
+	case Unicode:
+		return "a JSON string can hold more than one code point; read it as string first", false
+	case Obj:
+		return "object has no declared shape", false
+	case Socket, Listener, Process, Thread:
+		return "that is an operating-system handle, not a JSON value", false
+	case FuncVal:
+		return "it is a code entry point, not a JSON value", false
+	}
+	return "this type has no JSON form", false
+}
+
 // canBeJson says whether values of this type go into a Json tree and returns the second half
 // of the sentence for the types that do not. Containers are asked one layer in (so
 // list<hashset<int>> says where the problem sits); class and struct ask their field tables,
@@ -1531,6 +1589,24 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 		}
 		return mm.sig.Ret
 	case memberStd:
+		if mm.typ.Name == "json.to_value" {
+			if len(call.TypeArgs) != 1 {
+				c.fail(call.Where(), "json.to_value requires exactly one explicit type argument, got %d", len(call.TypeArgs))
+				return errType
+			}
+			target := c.resolveType(call.TypeArgs[0], call.Where())
+			if why, ok := c.canFromJson(target, nil); !ok {
+				c.fail(call.Where(), "cannot read %s from JSON: %s", target, why)
+				return errType
+			}
+			if len(call.Args) != 1 {
+				c.fail(call.Where(), "json.to_value takes 1 argument(s), got %d", len(call.Args))
+				return errType
+			}
+			c.argBorrow(call.Args[0], typeJson)
+			c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, Type: target})
+			return target
+		}
 		c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name})
 		if mm.typ.Name == "dict.take" && mm.sig.Ret.ByValue() {
 			// What is handed over here is the holding at that position. The copying form does not ask: a read puts it straight into your own hands,
@@ -2320,6 +2396,10 @@ type stdSig struct {
 	params []Param
 	ret    Type
 	vararg bool
+	// typeArg marks a standard function whose call must spell one explicit type argument,
+	// for example `json.to_value<Point>(tree)`. Its result type follows that argument rather
+	// than the fixed `ret` slot; the checker stores it on CallRef.Type for the backend.
+	typeArg bool
 	// Non-zero `poly` means "the return type follows the first argument": `math.absolute_value` and `math.smaller` are like this.
 	// These used to have ret set to ErrT, and ErrT is 0, so stdCall's "use ret only when ret.Kind != 0"
 	// turned straight into "no return value" - `let x:float = math.absolute_value(-7.5)` reported "got no return value".
@@ -2446,6 +2526,9 @@ var stdFuncs = map[string]stdSig{
 	"json.empty_object": {ret: typeJson},
 	"json.empty_array":  {ret: typeJson},
 	"json.from_value":   {params: []Param{{Typ: errType}}, ret: typeJson},
+	// The reverse direction: exactly one explicit type argument names the result shape.
+	// The target is validated by canFromJson and carried to the backend on CallRef.Type.
+	"json.to_value": {params: []Param{{Typ: typeJson}}, typeArg: true},
 	// The bytes group. Creating it, reading back base64, and joining blocks hang off the group name,
 	// while getting, putting, `length`, `slice` and `to_base64` hang off the value.
 	"bytes.allocate":    {params: []Param{{Typ: typeInt}}, ret: typeBytes},

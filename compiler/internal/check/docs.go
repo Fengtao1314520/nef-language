@@ -426,6 +426,11 @@ var stdDocs = map[string]StdDoc{
 		En: "Converts a program value into a JSON tree: scalar values become nodes, a list becomes an array, and a dict, struct or class becomes an object, recursively. The source value is only read and keeps its ownership; the result is a new tree. Bytes, handles and hashsets have no JSON representation and are rejected during checking.",
 		Eg: `let scores: list<int> = [90, 92]` + "\n" + `let tree: Json = json.from_value(scores)`,
 	},
+	"json.to_value": {
+		En:     "Reads a JSON tree into a value of the explicitly named type T, written json.to_value<T>(doc). Int, byte, float, boolean, string, enum, list, string-keyed dict, struct and class are supported; types are checked strictly with no implicit conversions. A struct or class reads object fields by name and a list reads array elements in order. The source tree is only read and keeps its ownership. On a missing field or a shape mismatch, code 10115 is thrown with the full path, such as $.items[2].name, and everything built so far is released.",
+		Throws: "10115 if the tree does not match T, including a missing field or a wrong value kind",
+		Eg:     `struct Point { x: int }` + "\n" + `let tree: Json = json.parse("{\"x\":1}")` + "\n" + `let p: Point = json.to_value<Point>(tree)`,
+	},
 	"json.set": {
 		En: "Inserts a key-value pair into an object. An existing key is replaced; a new key is appended. Keys and values are copied or moved into the tree, so the caller keeps ownership except when a Json tree is moved.",
 		Eg: `let body: Json = json.empty_object()` + "\n" + `body.set("name", "nef")`,

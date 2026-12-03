@@ -131,6 +131,7 @@ var stdParamNames = map[string][]string{
 	"json.empty_object": {},
 	"json.empty_array":  {},
 	"json.from_value":   {"value"},
+	"json.to_value":     {"doc"},
 
 	// Bytes module functions
 	"bytes.from_base64": {"encoded"},

@@ -25,6 +25,7 @@ package lower
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,6 +123,10 @@ type L struct {
 	checkingBack map[string]bool
 	// json holds static slots shared by synthesized `nef.json.*` routines.
 	json *jstate
+	// tvFns maps a canonical target type key to the synthesized `nef.json.to_value.N` routine
+	// that reads a JSON tree into that type. Reserved before emitting the body so recursive
+	// class/struct shapes can call back without regenerating themselves forever.
+	tvFns map[string]string
 	// debug enables statement-level `ir.Dbg` checkpoints with monotonic program-wide IDs.
 	debug bool
 	dbgID int
@@ -134,7 +139,7 @@ func Run(prog *check.Program, f *check.Facts) (*ir.Prog, error) {
 		pkgRoots:   prog.PkgRoots,
 		glob:       map[*ast.Decl]ir.G{}, msgID: map[string]ir.S{},
 		funcFile: map[string]string{}, funcGlobals: map[string]map[string]ir.G{},
-		objKind: map[string]check.Kind{}, tagTab: -1,
+		objKind: map[string]check.Kind{}, tagTab: -1, tvFns: map[string]string{},
 		freshBack: map[string]bool{}, checkingBack: map[string]bool{}, debug: prog.Debug}
 	l.buildTags()
 	order, err := l.execOrder()
@@ -4748,6 +4753,47 @@ func (c *fc) stmt(s ast.Stmt) error {
 	return c.atError(s.Where(), "unsupported statement %T", s)
 }
 
+// astUsesName reports whether any name node inside the given AST list spells name.
+// It guards the caught message: when the catch body keeps referring to it, the handle
+// must outlive this scope's normal cleanup (a rethrow reads it after that cleanup).
+func astUsesName(nodes []ast.Stmt, name string) bool {
+	for _, s := range nodes {
+		if astValueUsesName(reflect.ValueOf(s), name) {
+			return true
+		}
+	}
+	return false
+}
+
+func astValueUsesName(v reflect.Value, name string) bool {
+	if !v.IsValid() {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Interface, reflect.Ptr:
+		if v.IsNil() {
+			return false
+		}
+		if n, ok := v.Interface().(*ast.Name); ok && n.Text == name {
+			return true
+		}
+		return astValueUsesName(v.Elem(), name)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if astValueUsesName(v.Field(i), name) {
+				return true
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			if astValueUsesName(v.Index(i), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // tryStmt lowers `try { body } catch (code, msg, at, trace) { handler }`. It first
 // installs one handler layer, giving the runtime the start of the catch block as the parameter;
 // when the body completes normally that layer is removed, and a throw anywhere inside - a
@@ -4808,6 +4854,20 @@ func (c *fc) tryStmt(x *ast.Try) error {
 	// Code, message, and position must first land in three locals: the stub below is a call and rax/rdx/r9
 	// are clobbered by it.
 	c.f.Emit(&ir.Catch{D: code, E: msg, A: at})
+	// The caught message is handed over to this block: @throw kept it while unwinding and
+	// nobody else owns it. Register it here so a dynamically assembled message is released
+	// at the end of the catch. A try/finally without a catch rethrows the same handle and
+	// must not register it; its @rethrow happens after the scope would have been closed.
+	// If the catch body still reads the message to rethrow it, print it, or pass it on,
+	// ownership must stay with the original throw: this scope's cleanup may run before the
+	// new throw is observed by an outer catch.
+	if x.HasCatch && !astUsesName(x.Catch, x.MsgName) {
+		if d, err := c.l.descOf(check.Type{Kind: check.Str, Name: "string"}); err == nil {
+			o := own{slot: msg, desc: d, direct: true}
+			c.owns = append(c.owns, o)
+			c.held = append(c.held, o)
+		}
+	}
 	// The catch entry releases this frame registrations from the try body. A same-frame throw path was already released by
 	// leaveToHandler, and zeroed slots make the second release a no-op, so this repetition is free and safe.
 	c.destroyAll(inBody)

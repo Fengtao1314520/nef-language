@@ -34,6 +34,16 @@ method twice(n:int):int {
 const limit:int = 3
 `
 
+func TestOutlineWithLeadingBOM(t *testing.T) {
+	syms := Outline("p.nf", "\ufefflet rows:list<int> = [1]\n")
+	if len(syms) != 1 || syms[0].Name != "rows" {
+		t.Fatalf("BOM should not hide the top-level declaration: %v", syms)
+	}
+	if got := syms[0].SelectionRange.Start.Character; got != 5 {
+		t.Errorf("name after BOM should start at UTF-16 column 5, got %d", got)
+	}
+}
+
 func TestOutlineListsDeclarationsAndMembers(t *testing.T) {
 	syms := Outline("p.nf", outlineSample)
 	if len(syms) != 5 {

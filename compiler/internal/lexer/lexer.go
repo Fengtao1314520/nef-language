@@ -147,6 +147,15 @@ func Lex(src string) ([]Tok, error) { return LexFile("", src) }
 // LexFile tokenizes src and records path in every diagnostic.
 func LexFile(path, src string) ([]Tok, error) {
 	l := &Lexer{file: path, src: []byte(src), line: 1, col: 1}
+	// A UTF-8 BOM at the very start is an encoding marker, not a source character.
+	// Advance over its three bytes without emitting a token: the column stays byte-counted
+	// from the line start, so source slices, formatter offsets and LSP conversions all
+	// point at the first real character instead of the middle of the marker.
+	if len(l.src) >= 3 && l.src[0] == 0xEF && l.src[1] == 0xBB && l.src[2] == 0xBF {
+		l.advance()
+		l.advance()
+		l.advance()
+	}
 	var out []Tok
 	for {
 		t, err := l.next()

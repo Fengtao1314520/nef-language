@@ -197,6 +197,42 @@ func TestLexAllocatesPerTokenNotPerFileLength(t *testing.T) {
 	}
 }
 
+func TestLeadingBOMKeepsByteColumns(t *testing.T) {
+	plain, err := LexFile("plain.nf", "let n:int = 3\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bom, err := LexFile("bom.nf", "\ufefflet n:int = 3\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain) != len(bom) {
+		t.Fatalf("BOM changed the token count: %d vs %d", len(plain), len(bom))
+	}
+	for i := range plain {
+		if plain[i].Kind != bom[i].Kind || plain[i].Text != bom[i].Text || plain[i].Line != bom[i].Line {
+			t.Fatalf("token %d changed: %+v vs %+v", i, plain[i], bom[i])
+		}
+		wantCol := plain[i].Col
+		if bom[i].Line == 1 {
+			wantCol += 3 // the three BOM bytes stay in the byte column count
+		}
+		if bom[i].Col != wantCol {
+			t.Fatalf("token %d column: got %d, want %d", i, bom[i].Col, wantCol)
+		}
+	}
+	if bom[0].Col != 4 {
+		t.Fatalf("first token after BOM must start at byte column 4, got %d", bom[0].Col)
+	}
+	only, err := LexFile("only.nf", "\ufeff")
+	if err != nil || len(only) != 1 || only[0].Kind != EOF || only[0].Col != 4 {
+		t.Fatalf("BOM-only source: tokens %+v, error %v", only, err)
+	}
+	if _, err := LexFile("middle.nf", "\ufefflet n=1\n\ufeff"); err == nil {
+		t.Fatal("a BOM after the first line must still be rejected")
+	}
+}
+
 func BenchmarkLexLarge(b *testing.B) {
 	src := strings.Repeat("method m17():int { return 7 }\n", 3000)
 	for i := 0; i < b.N; i++ {

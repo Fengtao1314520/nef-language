@@ -20,13 +20,15 @@ import (
 // at the block tail each round, one keeps every round's objects. The former should stay near the
 // first block, the latter will expand into multiple new blocks.
 
-// heapLine takes the "heap <cumulative bytes requested> <bytes currently on the chain>" line from
-// the end of the output, and removes that line from the output.
-// It takes the first number (cumulative) - the per-round growth table answers "how many more bytes
-// per extra round"; the second number is used for the "is it worth it" trade-off judgment.
+// heapLine takes the "heap <cumulative bytes requested> <bytes currently on the chain>
+// <live blocks> <live payload>" line from the end of the output, and removes that line from the
+// output. It takes the first number (cumulative) - the per-round growth table answers "how many
+// more bytes per extra round"; the second number is used for the "is it worth it" trade-off
+// judgment. The two Gate-1 columns are read by heapGates below; the `(?: \d+)*` tail keeps this
+// helper compatible with any future extra columns.
 func heapLine(t *testing.T, out string) (string, int64) {
 	t.Helper()
-	re := regexp.MustCompile(`(?m)^heap (\d+)(?: \d+)?\r?\n$`)
+	re := regexp.MustCompile(`(?m)^heap (\d+)(?: \d+)*\r?\n$`)
 	m := re.FindStringSubmatchIndex(out)
 	if m == nil {
 		t.Fatalf("did not see the heap usage line: %q", out)
@@ -36,6 +38,27 @@ func heapLine(t *testing.T, out string) (string, int64) {
 		t.Fatalf("heap usage line cannot be read as a number: %q", out[m[0]:])
 	}
 	return strings.TrimSuffix(strings.Replace(out, out[m[0]:m[1]], "", 1), "\n"), n
+}
+
+// heapGates reads all four columns of one heap line: the two legacy numbers followed by
+// Gate-1's exact live-block and live-payload counters. It removes the line like heapLine does.
+func heapGates(t *testing.T, out string) (string, int64, int64, int64, int64) {
+	t.Helper()
+	re := regexp.MustCompile(`(?m)^heap (\d+) (\d+) (\d+) (\d+)\r?\n$`)
+	m := re.FindStringSubmatchIndex(out)
+	if m == nil {
+		t.Fatalf("did not see the four-column heap line: %q", out)
+	}
+	var nums [4]int64
+	for i := range nums {
+		n, err := strconv.ParseInt(out[m[2+2*i]:m[3+2*i]], 10, 64)
+		if err != nil {
+			t.Fatalf("heap usage line cannot be read as numbers: %q", out[m[0]:])
+		}
+		nums[i] = n
+	}
+	body := strings.TrimSuffix(strings.Replace(out, out[m[0]:m[1]], "", 1), "\n")
+	return body, nums[0], nums[1], nums[2], nums[3]
 }
 
 // runHeap sets NEF_HEAP and runs a source snippet, returning the program's own output and the
@@ -93,6 +116,33 @@ func TestHeapFreedIsReused(t *testing.T) {
 	}
 	if used > 1<<20 {
 		t.Fatalf("每圈造完就还，堆用量不该超过最初那一块：%d 字节", used)
+	}
+}
+
+// TestGate1LiveCountersReturnToZero is the exact zero-leak gate: the two legacy columns only
+// describe the arena and the free chain, while the Gate-1 columns count blocks still held by
+// the program. Each round owns two containers and both are returned at the block tail; after
+// top-level teardown and @heap_report, neither counter may be left behind.
+func TestGate1LiveCountersReturnToZero(t *testing.T) {
+	t.Setenv("NEF_HEAP", "1")
+	out, code := run(t, `
+let total:int = 0
+for (i:int from 0 until 3) {
+    let acc:list<int> = [i]
+    let d:dict<string, int> = {"a": i}
+    total = total + acc[0] + d["a"]
+}
+console.print(total)
+`)
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, out)
+	}
+	body, _, _, blocks, payload := heapGates(t, out)
+	if strings.TrimSpace(body) != "6" {
+		t.Fatalf("数不对：%q", body)
+	}
+	if blocks != 0 || payload != 0 {
+		t.Fatalf("all blocks were returned, but Gate-1 still reports %d live blocks / %d live payload bytes:\n%s", blocks, payload, out)
 	}
 }
 

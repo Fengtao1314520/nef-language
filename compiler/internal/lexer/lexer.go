@@ -296,7 +296,9 @@ func (l *Lexer) number(line, col int) (Tok, error) {
 	if l.at(0) == '0' && (l.at(1) == 'x' || l.at(1) == 'X') {
 		l.advance()
 		l.advance()
-		if !isHexDigit(l.src[l.pos]) {
+		// The prefix may be the last two bytes of the file: there is no digit to look at then,
+		// and reading l.src[l.pos] would walk one past the end.
+		if l.pos >= len(l.src) || !isHexDigit(l.src[l.pos]) {
 			return Tok{}, l.err("expected hexadecimal digits after '0x'")
 		}
 		for l.pos < len(l.src) && (isHexDigit(l.src[l.pos]) || l.src[l.pos] == '_') {

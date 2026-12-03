@@ -27,6 +27,7 @@
 | `j.to_float(fallback)` | `float` | 10092 | 两种形态的数都能取到值，`3` 也算作 `3.0`，其他情况返回默认值 |
 | `j.to_boolean(fallback)` | `boolean` | 10092 | 只有 `true` 与 `false` 能取到值，其他情况返回默认值 |
 | `j.to_json()` | `string` | 10092 | 把这棵树连同下面的整一支渲染成一段 JSON 文本，与 `console.print` 打印一个 `Json` 给出的那一字不差。被读走的位置写成 `null` |
+| `json.to_value<T>(doc)` | `T` | 10115 | 按尖括号里写出的类型 `T` 把 `doc` 这棵树读成程序里的值。`T` 可以是 int、byte、float、boolean、string、enum、list、以 string 为键的 dict、struct 或 class；类型严格核对，不做隐式转换。读 object 按字段名取，读 list 按下标顺序取；源树只读，归属不变。缺字段或形状对不上时抛 10115，消息里带完整路径（如 `$.items[2].name`），已经建好的那一部分当场释放 |
 | `json.empty_object()` | `Json` | 不抛 | 造一棵空的树，形状是对象：还没有成员，`set(key, value)` 与 `tree[key] = value` 往里放 |
 | `json.empty_array()` | `Json` | 不抛 | 造一棵空的树，形状是数组：`add(value)` 往尾巴上放，`insert_at(index, value)` 往中间放 |
 | `json.from_value(value)` | `Json` | 不抛 | 把程序里的一个值变成一棵树：int、float、boolean、string、byte、unicode、enum 各成一个节点，list 成数组，dict 与 struct、class 成对象，一层套一层照形状表走。这一条只读那个值，不动它的归属，返回的是一棵新树。字节块、句柄与 hashset 写不成 JSON，在检查阶段就说出是哪一层写不成 |

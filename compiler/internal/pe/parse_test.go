@@ -27,10 +27,13 @@ func TestParseWithDebugPe(t *testing.T) {
 	if oh.Magic != 0x20b {
 		t.Fatalf("magic is %x, want 0x20b", oh.Magic)
 	}
-	if len(f.Sections) != 2 {
-		t.Fatalf("there should be only two sections, .text and .data, actually %d", len(f.Sections))
+	if len(f.Sections) != 3 {
+		t.Fatalf("there should be three sections, .text, .data and .rsrc, actually %d", len(f.Sections))
 	}
 	if d := oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT]; d.VirtualAddress == 0 || d.Size != 40 {
 		t.Fatalf("the import table directory is not pointed correctly: %x:%x", d.VirtualAddress, d.Size)
+	}
+	if d := oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_RESOURCE]; d.VirtualAddress == 0 || d.Size == 0 {
+		t.Fatalf("the resource directory is not pointed correctly: %x:%x", d.VirtualAddress, d.Size)
 	}
 }

@@ -19,7 +19,8 @@
 // stops at the intermediate code and prints the three-address code produced by lowering to
 // standard output, writing no file. fmt lays out one source file with the editor's own rules,
 // printing it or writing it back with -w (fmt.go). pack puts a package's source files into one
-// .nfpack container and produces no executable. `nf file.nf arg1
+// .nfpack container and produces no executable; inspect audits such a container's manifest,
+// dependency tree, and checksums without extracting or modifying it (inspect.go). `nf file.nf arg1
 // arg2` compiles entirely in memory and executes straight away, leaving no intermediate file
 // (run_windows.go). lsp starts the language server: it takes the editor's messages on standard
 // input and answers with squiggles on standard output (internal/ls). dap starts the debugger:
@@ -42,6 +43,7 @@ import (
 	"neflang.org/nf/internal/lower"
 	"neflang.org/nf/internal/ls"
 	"neflang.org/nf/internal/parser"
+	"neflang.org/nf/internal/pe"
 	"neflang.org/nf/internal/pkgload"
 )
 
@@ -61,7 +63,7 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: nf check file.nf | nf build file.nf [-o output] | nf pack facade.nf [-o package] | nf file.nf | nf tokens file.nf | nf ir file.nf | nf fmt file.nf [-w] | nf lsp | nf dap | nf version")
+		fmt.Fprintln(os.Stderr, "usage: nf check file.nf | nf build file.nf [-o output] | nf pack facade.nf [-o package] | nf inspect package.nfpack | nf file.nf | nf tokens file.nf | nf ir file.nf | nf fmt file.nf [-w] | nf lsp | nf dap | nf version")
 		return 2
 	}
 	switch args[0] {
@@ -73,6 +75,8 @@ func run(args []string) int {
 		return cmdFmt(args[1:])
 	case "pack":
 		return cmdPack(args[1:])
+	case "inspect":
+		return cmdInspect(args[1:])
 	case "lsp":
 		return cmdLSP()
 	case "dap":
@@ -163,12 +167,15 @@ func compileChain(prog *check.Program) (*codegen.Linker, *codegen.DataLayout, in
 
 // compileAll runs front end all the way to the product: check, intermediate code, machine
 // code, PE bytes.
-func compileAll(prog *check.Program) ([]byte, bool) {
+func compileAll(prog *check.Program, version, originalFilename string) ([]byte, bool) {
 	l, d, entry, ok := compileChain(prog)
 	if !ok {
 		return nil, false
 	}
-	exe, err := l.Build(d.User, entry)
+	exe, err := l.BuildWithVersion(d.User, entry, pe.VersionInfo{
+		Version:          version,
+		OriginalFilename: originalFilename,
+	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "image assembly failed:", err)
 		return nil, false
@@ -202,20 +209,20 @@ func cmdBuild(args []string) int {
 		return 2
 	}
 	entry := filepath.ToSlash(rest[0])
+	if out == "" {
+		out = strings.TrimSuffix(entry, ".nf") + exeSuffix()
+	} else if !strings.HasSuffix(strings.ToLower(out), exeSuffix()) {
+		out += exeSuffix()
+	}
 	prog := &check.Program{Entry: entry}
 	seen := map[string]bool{}
 	pk := pkgload.New()
 	if !load(prog, entry, seen, pk, "") {
 		return 1
 	}
-	exe, ok := compileAll(prog)
+	exe, ok := compileAll(prog, version, filepath.Base(out))
 	if !ok {
 		return 1
-	}
-	if out == "" {
-		out = strings.TrimSuffix(entry, ".nf") + exeSuffix()
-	} else if !strings.HasSuffix(strings.ToLower(out), exeSuffix()) {
-		out += exeSuffix()
 	}
 	if err := os.WriteFile(out, exe, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: cannot write output: %v\n", out, err)

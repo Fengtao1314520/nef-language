@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"neflang.org/nf/internal/check"
 	"neflang.org/nf/internal/pkgfmt"
@@ -129,9 +130,11 @@ func (l *Loader) exists(path string) bool {
 	return err == nil
 }
 
-// probeCaseInsensitiveFS detects case-insensitive filesystems at startup by
+// probeCaseInsensitiveFS detects case-insensitive filesystems on first use by
 // writing two files differing only in ASCII case inside a temporary directory.
 // Any I/O failure falls back to an OS default without aborting compilation.
+// Read-only commands such as `nf inspect` never call RealCase, so this probe
+// does not write to disk for them.
 func probeCaseInsensitiveFS() bool {
 	fallback := runtime.GOOS == "windows"
 	dir, err := os.MkdirTemp("", "nf-case-")
@@ -153,7 +156,18 @@ func probeCaseInsensitiveFS() bool {
 }
 
 // caseInsensitiveFS caches whether the host filesystem is case-insensitive.
-var caseInsensitiveFS = probeCaseInsensitiveFS()
+// The probe is lazy so importing this package has no filesystem side effect.
+var (
+	caseOnce          sync.Once
+	caseInsensitiveFS bool
+)
+
+// isCaseInsensitiveFS runs the probe once, on the first path normalization that
+// actually needs it. Package initialization stays read-only.
+func isCaseInsensitiveFS() bool {
+	caseOnce.Do(func() { caseInsensitiveFS = probeCaseInsensitiveFS() })
+	return caseInsensitiveFS
+}
 
 // RealCase normalizes each path segment to its actual on-disk casing on
 // case-insensitive filesystems.
@@ -164,7 +178,7 @@ var caseInsensitiveFS = probeCaseInsensitiveFS()
 // type identities and duplicate top-level initialization. Relative/absolute path
 // structure and drive prefixes are preserved, and missing segments remain unchanged.
 func RealCase(p string) string {
-	if !caseInsensitiveFS {
+	if !isCaseInsensitiveFS() {
 		return p
 	}
 	given := filepath.ToSlash(p)

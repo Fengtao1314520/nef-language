@@ -166,73 +166,30 @@ func put(zw *zip.Writer, name, text string, seen map[string]bool) error {
 }
 
 // Open reads and verifies an .nfpack archive, returning its parsed manifest and source files.
+// Verification now reports every integrity problem it finds instead of hiding
+// later problems behind the first one. Inspect exposes the same checks as a
+// structured, read-only audit report.
 func Open(container string) (Meta, []File, error) {
-	zr, err := zip.OpenReader(container)
-	if err != nil {
-		return Meta{}, nil, fmt.Errorf("%s: cannot open package archive", container)
+	data, issues := readArchive(container)
+	if data == nil {
+		return Meta{}, nil, fmt.Errorf("cannot read package archive: %s", strings.Join(issues, "; "))
 	}
-	defer zr.Close()
-	var m Meta
+	_, more := verifyEntries(data)
+	issues = append(issues, more...)
+	if data.meta.Name == "" {
+		issues = append(issues, fmt.Sprintf("%s: missing %s in archive", container, Manifest))
+	}
+	if len(issues) > 0 {
+		return Meta{}, nil, fmt.Errorf("package archive failed verification: %s", strings.Join(issues, "; "))
+	}
 	var out []File
-	for _, zf := range zr.File {
-		rc, err := zf.Open()
-		if err != nil {
-			return Meta{}, nil, fmt.Errorf("%s: cannot open archive entry %s: %v", container, path.Clean(zf.Name), err)
-		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			// ZIP CRC verification fails before manifest SHA-256 checks; include the entry name in the diagnostic.
-			return Meta{}, nil, fmt.Errorf("%s: corrupted archive entry %s: %v", container, path.Clean(zf.Name), err)
-		}
-		name := path.Clean(zf.Name)
+	for _, name := range data.order {
 		if name == Manifest {
-			if err := json.Unmarshal(data, &m); err != nil {
-				return Meta{}, nil, fmt.Errorf("%s: invalid JSON in %s", container, Manifest)
-			}
 			continue
 		}
-		out = append(out, File{Rel: name, Text: string(data)})
+		out = append(out, File{Rel: name, Text: data.entries[name].text})
 	}
-	if m.Name == "" {
-		return Meta{}, nil, fmt.Errorf("%s: missing %s in archive", container, Manifest)
-	}
-	if err := verify(container, m, out); err != nil {
-		return Meta{}, nil, err
-	}
-	return m, out, nil
-}
-
-// verify cross-checks archived source files against the manifest's Files list,
-// reporting unlisted entries, missing entries, size mismatches, and SHA-256 mismatches.
-func verify(container string, m Meta, files []File) error {
-	if len(m.Files) == 0 {
-		return fmt.Errorf("%s: manifest %s is missing 'files' checksums (repack with 'nf pack')", container, Manifest)
-	}
-	want := make(map[string]Entry, len(m.Files))
-	for _, e := range m.Files {
-		want[e.Name] = e
-	}
-	seen := make(map[string]bool, len(files))
-	for _, f := range files {
-		seen[f.Rel] = true
-		e, ok := want[f.Rel]
-		if !ok {
-			return fmt.Errorf("%s: entry %s is missing from manifest 'files'", container, f.Rel)
-		}
-		if e.Bytes != len(f.Text) {
-			return fmt.Errorf("%s: size mismatch for %s: expected %d bytes, got %d", container, f.Rel, e.Bytes, len(f.Text))
-		}
-		if got := noteOf(f.Rel, f.Text).SHA256; got != e.SHA256 {
-			return fmt.Errorf("%s: checksum mismatch for %s: expected %s, got %s", container, f.Rel, e.SHA256, got)
-		}
-	}
-	for _, e := range m.Files {
-		if !seen[e.Name] {
-			return fmt.Errorf("%s: manifest entry %s not found in archive", container, e.Name)
-		}
-	}
-	return nil
+	return data.meta, out, nil
 }
 
 // Facade returns the conventional package entry filename `<name>.nf`.

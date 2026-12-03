@@ -145,7 +145,7 @@ func (l *Linker) StackGuard() {
 
 // assemble appends the runtime code and data blobs, collects all RIP-relative
 // patches, and produces a `pe.Layout` shared by both PE executable and JIT image builders.
-func (l *Linker) assemble(userData []byte, entry int) (pe.Layout, error) {
+func (l *Linker) assemble(userData []byte, entry int, info pe.VersionInfo) (pe.Layout, error) {
 	base := l.a.PC()
 	for i, p := range l.rt.Parts {
 		l.a.Mark(l.rtLabel[p.Name])
@@ -195,17 +195,24 @@ func (l *Linker) assemble(userData []byte, entry int) (pe.Layout, error) {
 		imports = append(imports, pe.Import{DLL: imp.DLL, Name: imp.Name})
 	}
 	return pe.Layout{
-		Code:    code,
-		Data:    data,
-		Entry:   entry,
-		Imports: imports,
-		Patches: l.patches,
+		Code:        code,
+		Data:        data,
+		Entry:       entry,
+		Imports:     imports,
+		Patches:     l.patches,
+		VersionInfo: info,
 	}, nil
 }
 
 // Build links userData and emitted code into a standalone Windows x64 PE executable.
 func (l *Linker) Build(userData []byte, entry int) ([]byte, error) {
-	lay, err := l.assemble(userData, entry)
+	return l.BuildWithVersion(userData, entry, pe.VersionInfo{})
+}
+
+// BuildWithVersion is Build with the version data passed in by the caller, so
+// the embedded resource reflects the compiler that produced the executable.
+func (l *Linker) BuildWithVersion(userData []byte, entry int, info pe.VersionInfo) ([]byte, error) {
+	lay, err := l.assemble(userData, entry, info)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +230,7 @@ type JitImage struct {
 
 // Jit links userData and emitted code into an in-memory executable image.
 func (l *Linker) Jit(userData []byte, entry, spare int) (JitImage, error) {
-	lay, err := l.assemble(userData, entry)
+	lay, err := l.assemble(userData, entry, pe.VersionInfo{})
 	if err != nil {
 		return JitImage{}, err
 	}

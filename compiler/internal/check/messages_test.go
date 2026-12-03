@@ -51,7 +51,7 @@ type messageRule struct {
 
 var messageRules = []messageRule{
 	{name: "fail", at: 1},                                  // c.fail(position, "…")
-	{name: "failRelated", at: 2},                            // c.failRelated(position, related, "…")
+	{name: "failRelated", at: 2},                           // c.failRelated(position, related, "…")
 	{name: "err", at: 0, onlyIn: "internal/parser"},        // p.err("……")
 	{name: "strObject", at: 0, onlyIn: "internal/runtime"}, // the runtime message
 	{name: "Errorf", at: 0, through: "fmt"},                // fmt.Errorf("……")

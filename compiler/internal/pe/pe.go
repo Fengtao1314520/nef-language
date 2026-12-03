@@ -52,11 +52,12 @@ type Import struct {
 
 // Layout is the input of one link.
 type Layout struct {
-	Code    []byte
-	Data    []byte
-	Entry   int      // entry point offset within Code
-	Imports []Import // each entry is "which function in which module", ordered by code reference
-	Patches []Patch
+	Code        []byte
+	Data        []byte
+	Entry       int      // entry point offset within Code
+	Imports     []Import // each entry is "which function in which module", ordered by code reference
+	Patches     []Patch
+	VersionInfo VersionInfo // version data for the RT_VERSION resource emitted in .rsrc
 }
 
 const (
@@ -93,7 +94,9 @@ func Build(l Layout) ([]byte, error) {
 
 	codeRVA := uint32(textRVA)
 	dataRVA := uint32(align(uint64(textRVA)+uint64(len(l.Code)), memAlign))
-	sizeOfImage := uint32(align(uint64(dataRVA)+uint64(len(data)), memAlign))
+	rsrc := buildVersionResource(l.VersionInfo)
+	rsrcRVA := uint32(align(uint64(dataRVA)+uint64(len(data)), memAlign))
+	sizeOfImage := uint32(align(uint64(rsrcRVA)+uint64(len(rsrc)), memAlign))
 	iatRVA := dataRVA + uint32(len(l.Data))
 
 	patchImports(tail, l.Imports, plan, iatRVA)
@@ -120,7 +123,12 @@ func Build(l Layout) ([]byte, error) {
 		binary.LittleEndian.PutUint32(l.Code[p.At:], uint32(int32(rel)))
 	}
 
-	hdrSize := uint32(align(64+4+20+240+2*40, fileAlign))
+	hdrSize := uint32(align(64+4+20+240+3*40, fileAlign))
+	textRaw := uint32(align(uint64(len(l.Code)), fileAlign))
+	dataRaw := uint32(align(uint64(len(data)), fileAlign))
+	rsrcRaw := uint32(align(uint64(len(rsrc)), fileAlign))
+	dataOff := hdrSize + textRaw
+	rsrcOff := dataOff + dataRaw
 	out := make([]byte, hdrSize)
 
 	copy(out, "MZ")
@@ -130,7 +138,7 @@ func Build(l Layout) ([]byte, error) {
 	copy(out[o:], "PE\x00\x00")
 	o += 4
 	binary.LittleEndian.PutUint16(out[o:], 0x8664)    // AMD64
-	binary.LittleEndian.PutUint16(out[o+2:], 2)       // two sections
+	binary.LittleEndian.PutUint16(out[o+2:], 3)       // .text, .data and .rsrc
 	binary.LittleEndian.PutUint16(out[o+16:], 240)    // optional header size
 	binary.LittleEndian.PutUint16(out[o+18:], 0x0022) // executable image | 32-bit machine
 	o += 20
@@ -139,7 +147,7 @@ func Build(l Layout) ([]byte, error) {
 	binary.LittleEndian.PutUint16(out[oh:], 0x020B) // PE32+; 0x10b is the 32-bit magic, which the loader rejects
 	binary.LittleEndian.PutUint16(out[oh+2:], 14)
 	binary.LittleEndian.PutUint32(out[oh+4:], uint32(align(uint64(len(l.Code)), fileAlign)))
-	binary.LittleEndian.PutUint32(out[oh+8:], uint32(align(uint64(len(data)), fileAlign)))
+	binary.LittleEndian.PutUint32(out[oh+8:], dataRaw+rsrcRaw)
 	binary.LittleEndian.PutUint32(out[oh+16:], codeRVA+uint32(l.Entry))
 	binary.LittleEndian.PutUint32(out[oh+20:], codeRVA)
 	binary.LittleEndian.PutUint64(out[oh+24:], imageBase)
@@ -159,18 +167,20 @@ func Build(l Layout) ([]byte, error) {
 	// Data directory 1 = import table, pointing at the descriptor array: one per DLL, with an all-zero terminator
 	binary.LittleEndian.PutUint32(out[oh+0x70+8:], iatRVA+uint32(plan.descBase))
 	binary.LittleEndian.PutUint32(out[oh+0x70+12:], uint32((len(plan.runs)+1)*descSize))
+	// Data directory 2 = resource table, pointing at the RT_VERSION tree in .rsrc
+	binary.LittleEndian.PutUint32(out[oh+0x70+16:], rsrcRVA)
+	binary.LittleEndian.PutUint32(out[oh+0x70+20:], uint32(len(rsrc)))
 
-	putSection(out, oh+240, ".text", uint32(len(l.Code)), codeRVA,
-		uint32(align(uint64(len(l.Code)), fileAlign)), hdrSize, 0x60000020)
-	putSection(out, oh+280, ".data", uint32(len(data)), dataRVA,
-		uint32(align(uint64(len(data)), fileAlign)),
-		hdrSize+uint32(align(uint64(len(l.Code)), fileAlign)), 0xC0000040)
+	putSection(out, oh+240, ".text", uint32(len(l.Code)), codeRVA, textRaw, hdrSize, 0x60000020)
+	putSection(out, oh+280, ".data", uint32(len(data)), dataRVA, dataRaw, dataOff, 0xC0000040)
+	putSection(out, oh+320, ".rsrc", uint32(len(rsrc)), rsrcRVA, rsrcRaw, rsrcOff, 0x40000040)
 
 	out = append(out, l.Code...)
-	out = pad(out, int(hdrSize)+int(align(uint64(len(l.Code)), fileAlign)))
+	out = pad(out, int(dataOff))
 	out = append(out, data...)
-	return pad(out, int(hdrSize)+int(align(uint64(len(l.Code)), fileAlign))+
-		int(align(uint64(len(data)), fileAlign))), nil
+	out = pad(out, int(rsrcOff))
+	out = append(out, rsrc...)
+	return pad(out, int(rsrcOff+rsrcRaw)), nil
 }
 
 // IatSlot is one place in the import table of an image that runs directly in memory: At is

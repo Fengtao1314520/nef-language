@@ -120,7 +120,7 @@ func (c *Checker) branch(body []ast.Stmt) {
 	c.moved = out
 }
 
-func (c *Checker) runBranch(enter map[string]bool, body []ast.Stmt, out map[string]bool) {
+func (c *Checker) runBranch(enter map[string]moveInfo, body []ast.Stmt, out map[string]moveInfo) {
 	c.moved = c.snapshotOf(enter)
 	c.openScope()
 	for _, s := range body {
@@ -128,34 +128,51 @@ func (c *Checker) runBranch(enter map[string]bool, body []ast.Stmt, out map[stri
 	}
 	c.closeScope()
 	for k, v := range c.moved {
-		if v && !enter[k] {
-			out[k] = true
+		if !v.moved || enter[k].moved {
+			continue
 		}
+		// Newly moved in this arm. Every arm hands its own origin to `out`, so a name moved
+		// in two arms reports both handover points instead of only the last one seen.
+		merged := out[k]
+		merged.moved = true
+		for _, r := range v.origins {
+			merged.addOrigin(r)
+		}
+		out[k] = merged
 	}
 }
 
-func (c *Checker) snapshotOf(src map[string]bool) map[string]bool {
-	out := map[string]bool{}
+// cloneMove copies the ledger entry so one arm appending an origin cannot write into a
+// snapshot another arm still reads.
+func cloneMove(v moveInfo) moveInfo {
+	v.origins = append([]RelatedInfo(nil), v.origins...)
+	return v
+}
+
+func (c *Checker) snapshotOf(src map[string]moveInfo) map[string]moveInfo {
+	out := map[string]moveInfo{}
 	for k, v := range src {
-		out[k] = v
+		out[k] = cloneMove(v)
 	}
 	return out
 }
 
-func (c *Checker) snapshotMoved() map[string]bool {
-	out := map[string]bool{}
-	for k, v := range c.moved {
-		out[k] = v
-	}
-	return out
+func (c *Checker) snapshotMoved() map[string]moveInfo {
+	return c.snapshotOf(c.moved)
 }
 
 // mergeMoved folds variables newly moved inside a branch into before.
-func (c *Checker) mergeMoved(before map[string]bool) {
+func (c *Checker) mergeMoved(before map[string]moveInfo) {
 	for k, v := range c.moved {
-		if v && !before[k] {
-			before[k] = true
+		if !v.moved || before[k].moved {
+			continue
 		}
+		merged := before[k]
+		merged.moved = true
+		for _, r := range v.origins {
+			merged.addOrigin(r)
+		}
+		before[k] = merged
 	}
 	c.moved = before
 }
@@ -183,11 +200,11 @@ func (c *Checker) declStmt(d *ast.Decl) {
 	if c.hoistedDecl[d] {
 		// Top-level declarations are already registered by hoistTopDecls; mark initialized here.
 		c.liveTop[d] = true
-		c.moved[d.NameText] = false
+		c.moved[d.NameText] = moveInfo{}
 		return
 	}
 	c.declareNode(d.NameText, t, d.Where(), d)
-	c.moved[d.NameText] = false
+	c.moved[d.NameText] = moveInfo{}
 }
 
 func (c *Checker) assignStmt(a *ast.Assign) {
@@ -262,7 +279,7 @@ func (c *Checker) assignStmt(a *ast.Assign) {
 		}
 		c.exprExpected(a.Value, v.typ)
 		c.takeFrom(a.Value, v.typ)
-		c.moved[target.Text] = false
+		c.moved[target.Text] = moveInfo{}
 		return
 	}
 	c.fail(a.Where(), "invalid assignment target; expected identifier, field, or index expression")

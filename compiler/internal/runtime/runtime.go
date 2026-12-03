@@ -56,7 +56,8 @@ const (
 	// The two borrow-table codes: a block that has been lent out cannot be reclaimed on the spot.
 	codeBorrowed       = 10097 // the block being reclaimed is currently borrowed
 	codeBorrowFull     = 10098 // retained for message compatibility; the table now grows instead of filling
-	borrowInitialSlots = 64    // first heap allocation, in 8-byte slots
+	borrowSlotBytes    = 16    // one borrowed handle (8) plus the caller's position text (8)
+	borrowInitialSlots = 64    // first heap allocation, in slots
 
 	// Writing to a Json tree: an array operation applied to an object, or an object operation applied to an array.
 	codeJsonShape = 10114 // this Json tree is not the expected shape
@@ -818,9 +819,12 @@ var stateCells = []struct {
 	{"outLen", 8},
 	{"outDir", 8},
 
-	// The borrow table: handles lent out in this frame. The count is pushed at frame entry and reduced at frame exit by the number of slots pushed,
-	// so cross-frame cleanup records settle automatically and handles from other frames are never left in the table. The table itself is a heap
-	// block that grows through @buf_ensure; the three cells here are the only things that stay in every thread's state block.
+	// The borrow table: handles lent out in this frame, each with the source position of the
+	// caller that borrowed it. The count is pushed at frame entry and reduced at frame exit by
+	// the number of slots pushed, so cross-frame cleanup records settle automatically and handles
+	// from other frames are never left in the table. The table itself is a heap block that grows
+	// through @buf_ensure; the three cells here are the only things that stay in every thread's
+	// state block.
 	{"borrowTop", 8},
 	{"borrowCap", 8},
 	{"borrowTable", 8},
@@ -3459,13 +3463,20 @@ func borrowDrop(b *rt) {
 // @borrow_add (rcx = the handle handed out) records it in this thread's borrow table. The
 // three places that create a borrow call it: an argument, a method receiver, a loop element. A
 // null handle is skipped - releasing it is a no-op, so there is nothing to protect. A full table
-// throws rather than silently skipping, because a skipped entry is a missed check. The frame tail
-// subtracts the count this frame pushed, so unwinding cleans the table by itself.
+// grows instead of skipping, because a skipped entry is a missed check. The frame tail subtracts
+// the count this frame pushed, so unwinding cleans the table by itself.
+//
+// Each slot is 16 bytes: the handle, then the position text of the caller that borrowed it. The
+// caller's `SetPos` already wrote that text into StThrowAt before the call, and nothing inside
+// this frame has had a chance to overwrite it yet, so reading the cell here captures the borrow
+// site rather than the later release. @free_guarded hands it to @rethrow on a hit, which makes
+// code 10097 say where the loan came from.
 func borrowAdd(b *rt) {
 	const (
 		xHandle = 0
-		xTop    = 1
-		xCell   = 2
+		xFrom   = 1
+		xTop    = 2
+		xCell   = 3
 	)
 	a := b.a
 	b.prologue()
@@ -3475,19 +3486,21 @@ func borrowAdd(b *rt) {
 	a.Test(x64.RCX, x64.RCX)
 	a.Jcc(x64.E, done)
 	b.put(xHandle, x64.RCX)
+	b.loadState(x64.RAX, StThrowAt)
+	b.put(xFrom, x64.RAX)
 	b.loadCell(x64.RAX, "borrowTop")
 	b.put(xTop, x64.RAX)
-	// Required bytes: one more 8-byte slot, with the first allocation using the old 64-slot
-	// shape. @buf_ensure copies every live borrow forward when it has to move the table.
+	// Required bytes: one more 16-byte slot. @buf_ensure copies every live borrow forward when
+	// it has to move the table, and keeps the old records next to their positions.
 	a.Mov(x64.RDX, x64.RAX)
 	a.AddImm(x64.RDX, 1)
-	a.ShlImm(x64.RDX, 3)
+	a.ShlImm(x64.RDX, 4)
 	b.loadCell(x64.R8, "borrowCap")
 	a.Test(x64.R8, x64.R8)
 	a.Jcc(x64.NE, haveCap)
 	a.MovImm(x64.R8, borrowInitialSlots)
 	a.Mark(haveCap)
-	a.ShlImm(x64.R8, 3) // current capacity in bytes
+	a.ShlImm(x64.R8, 4) // current capacity in bytes
 	a.Cmp(x64.RDX, x64.R8)
 	a.Jcc(x64.B, sized)
 	a.Mov(x64.RDX, x64.R8)
@@ -3499,13 +3512,15 @@ func borrowAdd(b *rt) {
 	// @buf_ensure's header is the authority for the actual capacity.
 	b.get(x64.RCX, xCell)
 	a.MovLoad(x64.R8, x64.RAX, -8)
-	a.ShrImm(x64.R8, 3)
+	a.ShrImm(x64.R8, 4)
 	b.storeCell(x64.R8, "borrowCap")
 	b.get(x64.RCX, xTop)
-	a.ShlImm(x64.RCX, 3)
+	a.ShlImm(x64.RCX, 4) // borrowSlotBytes == 16 == 1 << 4
 	a.Add(x64.RAX, x64.RCX)
 	b.get(x64.RDX, xHandle)
 	a.MovStore(x64.RAX, 0, x64.RDX)
+	b.get(x64.RDX, xFrom)
+	a.MovStore(x64.RAX, 8, x64.RDX)
 	b.get(x64.RAX, xTop)
 	a.AddImm(x64.RAX, 1)
 	b.storeCell(x64.RAX, "borrowTop")
@@ -3518,6 +3533,8 @@ func borrowAdd(b *rt) {
 // cleanup release the handler record they just popped, and that release calls @free - throwing
 // from inside @free would re-enter the walk and the two would call each other forever. So the
 // lowering side retargets the release points to this routine and @free itself stays as it is.
+// On a hit the throw goes through @rethrow with the borrow site recorded in the slot, so the
+// source position names the call that lent the block out.
 // The size in the header is read before the scan: zero means the block is not on the heap at all
 // - text baked into the program carries the all-zero placeholder header of the static data
 // section. Such an address is never returned by @free, so it does not deserve a "still borrowed"
@@ -3538,20 +3555,25 @@ func freeGuarded(b *rt) {
 	a.Jcc(x64.E, give)
 	b.leaCell(x64.RDI, "borrowTable")
 	a.Mov(x64.RSI, x64.RDI)
-	a.ShlImm(x64.RAX, 3)
-	a.Add(x64.RSI, x64.RAX) // end of table: 8 bytes per slot
+	a.ShlImm(x64.RAX, 4)
+	a.Add(x64.RSI, x64.RAX) // end of table: 16 bytes per slot
 	scan := b.label()
 	a.Mark(scan)
 	a.MovLoad(x64.RDX, x64.RDI, 0)
 	a.Cmp(x64.RDX, x64.RCX)
 	keep := b.label()
 	a.Jcc(x64.E, keep)
-	a.AddImm(x64.RDI, 8)
+	a.AddImm(x64.RDI, borrowSlotBytes)
 	a.Cmp(x64.RDI, x64.RSI)
 	a.Jcc(x64.B, scan)
 	a.Jmp(give)
 	a.Mark(keep)
-	b.throwWith(codeBorrowed, "sBorrowed")
+	// RDI is on the matching slot. Hand the recorded call site to @rethrow as the throw's
+	// position, so code 10097 names who borrowed the block rather than where it was released.
+	a.MovLoad(x64.R8, x64.RDI, 8)
+	b.leaCell(x64.RDX, "sBorrowed")
+	a.MovImm(x64.RCX, codeBorrowed)
+	b.call("@rethrow")
 	a.Mark(give)
 	b.get(x64.RCX, 0)
 	b.call("@free")

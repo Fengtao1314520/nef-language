@@ -223,6 +223,9 @@ func groupFunctions(group string) []Member {
 func StdSignature(dotName string) string {
 	sg, ok := stdFuncs[dotName]
 	if ok {
+		if sg.typeArg {
+			return SigText(dotName+"<T>", dotName, sg.params, Type{Kind: ErrT}, sg.vararg) + ": T"
+		}
 		return SigText(dotName, dotName, sg.params, sg.ret, sg.vararg)
 	}
 	i := strings.IndexByte(dotName, '.')

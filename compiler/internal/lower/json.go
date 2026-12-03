@@ -636,6 +636,24 @@ func (c *fc) jsonCall(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 		}
 		return node, check.Type{Kind: check.Json, Name: "Json"}, nil
 	}
+	if ref.Std == "json.to_value" {
+		if ref.Type.Kind == 0 || ref.Type.Kind == check.ErrT {
+			return nil, t, fmt.Errorf("internal compiler error: json.to_value has no target type in the call facts")
+		}
+		doc, _, err := c.expr(x.Args[0])
+		if err != nil {
+			return nil, t, err
+		}
+		c.guardNotNull(doc)
+		fn, err := c.l.toValueFn(ref.Type)
+		if err != nil {
+			return nil, t, err
+		}
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: fn, Args: []ir.Val{doc, c.l.msg("$")},
+			FT: []ir.T{ir.TInt, ir.TInt}, RT: c.rt(ref.Type)})
+		return d, ref.Type, nil
+	}
 	fn := jsonMemberFn[ref.Std]
 	if fn == "" {
 		return nil, t, fmt.Errorf("unsupported standard library call %s in backend", ref.Std)

@@ -461,6 +461,9 @@ type CallRef struct {
 	Std  string // Dotted built-in key (e.g. "console.print") for CallStd.
 	Recv Type   // Receiver type for method calls.
 	Sig  Type   // Function value type (`FuncVal`) for CallValue.
+	// Type is the explicit target type carried by a type-parameterized standard call such as
+	// `json.to_value<T>`. It is zero for every other call.
+	Type Type
 }
 
 // Signature stores the resolved parameter list and return type of a callable for editor queries.

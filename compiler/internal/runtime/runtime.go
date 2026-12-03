@@ -915,6 +915,17 @@ func dataBytes() ([]byte, map[string]int) {
 	// in a bump-only heap it is "total ever requested"; with reuse it becomes "peak requested" (returned blocks
 	// go back on the list, not to the OS). Both are enough for tests - that quantity is exactly what is compared.
 	put("heapFrom", make([]byte, 8))
+	// Gate-1's exact live counters. They are program-wide (not per-thread state cells):
+	// a block can be allocated on one thread and released on another, and @heap_report
+	// reads them at exit from whichever thread gets there last. Both are touched only
+	// while heapLock is held, so ordinary loads/stores are enough - no atomics needed.
+	// liveBlocks = blocks handed out by @alloc that have not been linked back by @free.
+	// liveBytes = the payload sizes recorded in those blocks' headers (the 8-byte header
+	// itself is NOT included, matching the second heap column, which sums data sizes).
+	// Splitting a reused block does not change either number: the used half is the one
+	// allocation, the remainder goes straight back on the chain as a free block.
+	put("liveBlocks", make([]byte, 8))
+	put("liveBytes", make([]byte, 8))
 	// The 73 bin heads of the free list (freeClasses). Two ranges: total size (including the 8-byte header) <= 512
 	// is binned by 8 bytes, 63 bins, **only one size per bin**; above that, 1024...512 KiB in ten power-of-two bins,
 	// bin k holds blocks falling in (8<<k, 8<<(k+1)]. The low range is binned exactly because in power-of-two bins a pair of sizes differing by only
@@ -1578,8 +1589,12 @@ func putNL(b *rt) {
 
 // @exit (rcx = exit code) hands it straight to ExitProcess: values already built have been
 // released by the caller at the semantic level before arriving here. @heap_report():
-// only when the NEF_HEAP environment variable is set does it print one line "heap <Bytes>\n";
-// otherwise it does nothing. What is reported is heapCur - heapFrom: the total ever asked from
+// only when the NEF_HEAP environment variable is set does it print one line
+// "heap <bump> <on-chain payload> <live blocks> <live payload>\n"; otherwise it does nothing.
+// The first two columns are kept in their original order and meaning, so existing readers
+// that only look at the first number still work. The last two come from Gate-1's exact
+// counters and are the zero-leak gate: after every block has been returned they are 0/0.
+// What is reported in the first column is heapCur - heapFrom: the total ever asked from
 // the heap. Returning a block to the free list does not return it to the operating system, so
 // after reuse is wired up this figure reads "what the peak needed", which is exactly what the
 // tests compare: over the same ten thousand rounds, the loop that returns each block
@@ -1645,6 +1660,14 @@ func heapReport(b *rt) {
 	a.Jmp(aX)
 	a.Mark(iDone)
 	a.MovLoad(x64.RCX, x64.RBP, -16)
+	b.call("@put_int")
+	// The two exact Gate-1 columns. Both counters are global and were updated under heapLock;
+	// @heap_report reads them after all user code has finished, so no lock is needed here.
+	b.call("@put_space")
+	b.loadCell(x64.RCX, "liveBlocks")
+	b.call("@put_int")
+	b.call("@put_space")
+	b.loadCell(x64.RCX, "liveBytes")
 	b.call("@put_int")
 	b.call("@put_nl")
 	a.Mark(off)
@@ -3155,6 +3178,10 @@ func alloc(b *rt) {
 	a.MovStore(x64.RDI, 0, x64.RDX)
 	a.Jmp(room)
 	a.Mark(fit)
+	// Gate-1: remember the data size actually written in this block's header. When the block is
+	// too large to split, the whole block is handed out and that size is bigger than the request;
+	// @free charges the whole block back, so @alloc must count the whole block too.
+	a.MovStore(x64.RBP, -56, x64.RCX)
 	// Split large blocks in two: when the block taken off the list is larger than the request, the old way was to hand over the whole block
 	// with the header size unchanged - so when a bin was asked alternately for large and small blocks, the small request took the large block, and the next
 	// large request found only a small one on the list, linked it back and bumped, **one extra whole block per round** (measured 32 bytes/round,
@@ -3225,6 +3252,16 @@ func alloc(b *rt) {
 	a.Mark(reusedString)
 	a.MovStore32(x64.RDX, -8, x64.R8) // runtime type tag of the used block (when split, the size slot was already set correctly)
 	a.MovStore(x64.RBP, -48, x64.RDX) // the release step wipes rdx: park the block in hand in the frame first
+	// Gate-1: one more live block, counted under the same lock that protects the list.
+	// Both paths (reuse above, fresh bump below) count here, because taking a block off the
+	// chain is an allocation just as carving one from the arena is.
+	b.loadCell(x64.RAX, "liveBlocks")
+	a.AddImm(x64.RAX, 1)
+	b.storeCell(x64.RAX, "liveBlocks")
+	b.loadCell(x64.RAX, "liveBytes")
+	a.MovLoad(x64.RCX, x64.RBP, -56)
+	a.Add(x64.RAX, x64.RCX)
+	b.storeCell(x64.RAX, "liveBytes")
 	b.srwGive("heapLock")
 	a.MovLoad(x64.RAX, x64.RBP, -48)
 	b.epilogue()
@@ -3304,6 +3341,15 @@ func alloc(b *rt) {
 	a.MovLoad(x64.RDX, x64.RBP, -24)
 	a.Add(x64.RDX, x64.RSI)
 	b.storeCell(x64.RDX, "heapCur")
+	// Gate-1: the bump path's block carries exactly the requested data size in its header,
+	// so that is the figure charged to liveBytes (and later subtracted by @free).
+	b.loadCell(x64.RAX, "liveBlocks")
+	a.AddImm(x64.RAX, 1)
+	b.storeCell(x64.RAX, "liveBlocks")
+	b.loadCell(x64.RAX, "liveBytes")
+	a.MovLoad(x64.RCX, x64.RBP, -8)
+	a.Add(x64.RAX, x64.RCX)
+	b.storeCell(x64.RAX, "liveBytes")
 	b.srwGive("heapLock") // rsi is callee-saved, so computing the return address after the release works just as well
 	a.LeaMem(x64.RAX, x64.RSI, 8)
 	b.epilogue()
@@ -3388,6 +3434,8 @@ func free(b *rt) {
 	a.CmpImm(x64.R9, 1)
 	a.Jcc(x64.NE, done)
 	a.Mark(plainFree)
+	// Gate-1: the payload size is what @alloc charged; keep it here for the decrement below.
+	a.MovStore(x64.RBP, -24, x64.RAX)
 	a.AddImm(x64.RAX, 8) // total size
 	a.MovStore(x64.RBP, -16, x64.RAX)
 	b.srwTake("heapLock")
@@ -3405,6 +3453,21 @@ func free(b *rt) {
 	a.MovStore(x64.RDI, 0, x64.RCX)
 	a.MovImm(x64.R8, FreeSentinel)
 	a.MovStore32(x64.RCX, -8, x64.R8)
+	// Gate-1: only the release that really links the block cancels the allocation.
+	// The early exits all leave the counters alone on purpose:
+	//   null / size 0 (literal) / FreeSentinel (already chained, so the first free already
+	//   cancelled it) / SharedTag (never owned by this allocator) / RC count > 0 (other
+	//   holders remain) / too-large (jumps to `give`: the block is intentionally lost rather
+	//   than chained, so by the "not returned" definition it is still live).
+	// rdx/r10/r11 are the caller's values carried across this routine (see
+	// TestAllocFreeKeepLockRegisters), so only rax/rcx - both dead here - are used.
+	b.loadCell(x64.RAX, "liveBlocks")
+	a.AddImm(x64.RAX, -1)
+	b.storeCell(x64.RAX, "liveBlocks")
+	b.loadCell(x64.RAX, "liveBytes")
+	a.MovLoad(x64.RCX, x64.RBP, -24)
+	a.Sub(x64.RAX, x64.RCX)
+	b.storeCell(x64.RAX, "liveBytes")
 	a.Mark(give)
 	b.srwGive("heapLock")
 	a.Mark(done)

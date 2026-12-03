@@ -72,6 +72,16 @@ func TestLeadingZeroNumberRejected(t *testing.T) {
 	}
 }
 
+// A 0x prefix at the very end of the source has no digit after it. Fuzzing found that the
+// digit check used to read one byte past the end and panic instead of reporting an error.
+func TestHexPrefixAtEndOfSource(t *testing.T) {
+	for _, src := range []string{"0x", "0X", "let n:int = 0x"} {
+		if _, err := Lex(src); err == nil || !strings.Contains(err.Error(), "expected hexadecimal digits after '0x'") {
+			t.Fatalf("%q should report a missing hex digit, got %v", src, err)
+		}
+	}
+}
+
 func TestFloatFlag(t *testing.T) {
 	toks := mustLex(t, "3 3.5")
 	if toks[0].IsFloat || !toks[1].IsFloat {

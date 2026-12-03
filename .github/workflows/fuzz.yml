@@ -1,0 +1,57 @@
+name: Gate-1 持续 Fuzzing
+
+# 编译产物是 Windows PE，运行时测试会把生成的 exe 真正跑起来，所以必须用 Windows runner。
+# PR/推送做短时冒烟，定时跑同一组目标；真正长时间 fuzzing 仍在本地用 -fuzztime 自行安排。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate1-fuzz
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    runs-on: windows-latest
+    steps:
+      - name: 取源码
+        uses: actions/checkout@v4
+
+      - name: 装 Go（版本由 compiler/go.mod 指定）
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: compiler/go.mod
+          cache-dependency-path: compiler/go.mod
+
+      - name: 编译全部包
+        working-directory: compiler
+        run: go build ./...
+
+      - name: Fuzz Lexer
+        working-directory: compiler
+        run: go test ./internal/lexer -run='^$' -fuzz=FuzzLexer -fuzztime=10s
+
+      - name: Fuzz Parser
+        working-directory: compiler
+        run: go test ./internal/parser -run='^$' -fuzz=FuzzParser -fuzztime=10s
+
+      - name: Fuzz Checker
+        working-directory: compiler
+        run: go test ./internal/check -run='^$' -fuzz=FuzzChecker -fuzztime=10s
+
+      - name: Fuzz JSON
+        working-directory: compiler
+        run: go test ./internal/rtjson -run='^$' -fuzz=FuzzJSON -fuzztime=10s
+
+      - name: Fuzz @http_inflate
+        working-directory: compiler
+        run: go test ./internal/runtime -run='^$' -fuzz=FuzzInflate -fuzztime=10s

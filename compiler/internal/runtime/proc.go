@@ -38,15 +38,40 @@ import "neflang.org/nf/internal/x64"
 
 // Built-in error codes for `process` (appending "(OS error N)" when a Win32 error is present).
 const (
-	codeProcAsk   = 10110 // wait or exit-code query failed
-	codeProcStart = 10111 // CreateProcessW or command-line conversion failed
-	codeProcFull  = 10112 // procTable could not grow to hold another child
+	codeProcAsk    = 10110 // wait or exit-code query failed
+	codeProcStart  = 10111 // CreateProcessW or command-line conversion failed
+	codeProcFull   = 10112 // procTable could not grow to hold another child
+	codeProcPipe   = 10116 // CreatePipe/SetHandleInformation failed
+	codeProcThread = 10117 // CreateThread failed for an output reader
+	codeProcMem    = 10118 // an output reader could not grow its capture buffer
 )
 
 const (
 	procChunkSlots      = 128 // entries per stable VirtualAlloc chunk
 	procEntryBytes      = 8
 	procStartupInfoSize = 104 // sizeof(STARTUPINFOW) on Win64
+
+	// STARTUPINFOW offsets used by process.run (the rest of the structure stays zero).
+	siFlags     = 60
+	siStdInput  = 80
+	siStdOutput = 88
+	siStdError  = 96
+	// STARTF_USESTDHANDLES: hStdInput/hStdOutput/hStdError are the three handles below.
+	startFUseStdHandles = 0x00000100
+	handleFlagInherit   = 0x00000001
+
+	// One reader control block lives in the caller's thread state block: the helper thread
+	// owns the read handle and the VirtualAlloc buffer, and the caller joins it before reading.
+	ctlHandle  = 0
+	ctlBase    = 8 // data pointer; its capacity is the eight bytes in front of it
+	ctlLen     = 16
+	ctlErr     = 24 // 0 = fine, 1 = buffer out of memory, 2 = ReadFile failed
+	ctlScratch = 32 // discard buffer after a capture failure, so the child still cannot block
+	ctlSize    = 96
+
+	procReadChunk   = 4096 // bytes requested from ReadFile per round
+	procDiscard     = 64   // read size once capture has failed
+	errorBrokenPipe = 109  // ERROR_BROKEN_PIPE: the child closed its write end
 )
 
 // procData reserves `procTable` (the directory pointer) and built-in error message string objects.
@@ -58,6 +83,70 @@ func procData(put func(name string, bs []byte)) {
 	put("sProcWait", strObject("failed to wait for process"))
 	put("sProcExit", strObject("failed to read process exit code"))
 	put("sProcFull", strObject("too many running child processes"))
+}
+
+// procFailPlain throws without an operating-system number suffix. Reused by the argument and
+// capture-buffer checks, which have no Win32 error to report.
+func procFailPlain(b *rt, msgName string, code int64) {
+	b.a.MovImm(x64.RCX, 0)
+	b.leaCell(x64.RDX, msgName)
+	b.a.MovImm(x64.R8, code)
+	b.call("@proc_fail")
+}
+
+// procFailStored throws with the Win32 number previously parked in slot. Cleanup may call
+// further Win32 routines, so the number must be saved before those calls.
+func procFailStored(b *rt, slot int, msgName string, code int64) {
+	b.get(x64.RAX, slot)
+	procFailLastError(b, slot, msgName, code)
+}
+
+// procCloseSlot closes a handle kept in a frame slot when it is non-zero, then zeroes the slot.
+func procCloseSlot(b *rt, slot int) {
+	a := b.a
+	done := b.label()
+	b.get(x64.RCX, slot)
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.E, done)
+	b.impCall("CloseHandle")
+	a.Xor(x64.RCX, x64.RCX)
+	b.put(slot, x64.RCX)
+	a.Mark(done)
+}
+
+// procWaitCloseSlot is procCloseSlot for a handle another thread must finish using first.
+func procWaitCloseSlot(b *rt, slot int) {
+	a := b.a
+	done := b.label()
+	b.get(x64.RCX, slot)
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.E, done)
+	a.MovImm(x64.RDX, infinite)
+	b.impCall("WaitForSingleObject")
+	b.get(x64.RCX, slot)
+	b.impCall("CloseHandle")
+	a.Xor(x64.RCX, x64.RCX)
+	b.put(slot, x64.RCX)
+	a.Mark(done)
+}
+
+// procFreeCtl returns the reader's VirtualAlloc buffer (if any) to the system. The caller has
+// already joined that reader, so no other thread is touching the block.
+func procFreeCtl(b *rt, cell string) {
+	a := b.a
+	b.leaCell(x64.R10, cell)
+	done := b.label()
+	a.MovLoad(x64.RCX, x64.R10, ctlBase)
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.E, done)
+	a.AddImm(x64.RCX, -8) // VirtualAlloc returned base; the capacity sits in front of the data
+	a.Xor(x64.RDX, x64.RDX)
+	a.MovImm(x64.R8, memRelease)
+	b.impCall("VirtualFree")
+	b.leaCell(x64.R10, cell)
+	a.Xor(x64.RCX, x64.RCX)
+	a.MovStore(x64.R10, ctlBase, x64.RCX)
+	a.Mark(done)
 }
 
 // @proc_fail(RCX = osErr, RDX = baseMsg, R8 = errCode) -> noreturn.
@@ -404,4 +493,455 @@ func procClose(b *rt) {
 	a.Mark(bad)
 	b.throwWith(codeNullRef, "sNullRef")
 	b.epilogue()
+}
+
+// @proc_drain (RCX = address of a reader control block) is started as a raw Win32 thread by
+// @proc_run. It uses no language runtime state: only Win32 calls, its own frame and the block
+// handed to it. Bytes are accumulated in a VirtualAlloc buffer with its capacity immediately in
+// front of the data, exactly like @buf_ensure, so an arbitrarily long stream can be captured
+// without a fixed ceiling and without taking the language heap lock. If growth fails the reader
+// keeps draining into a small discard buffer and marks the block, so the child still sees a live
+// pipe and cannot deadlock; @proc_run reports code 10118 afterwards.
+func procDrain(b *rt) {
+	const (
+		dCtl    = 0
+		dH      = 1
+		dBase   = 2
+		dLen    = 3
+		dCap    = 4
+		dReq    = 5
+		dNewCap = 6
+		dNew    = 7
+		dGot    = 8
+		dTarget = 9
+		dN      = 10
+	)
+	a := b.a
+	b.prologue()
+	b.put(dCtl, x64.RCX)
+	b.get(x64.R10, dCtl)
+	a.MovLoad(x64.RCX, x64.R10, ctlHandle)
+	b.put(dH, x64.RCX)
+
+	top, grow, haveRoom, doAlloc, read, discard, closeIt := b.label(), b.label(), b.label(),
+		b.label(), b.label(), b.label(), b.label()
+	a.Mark(top)
+	// An error flag means the capture buffer is no longer usable; keep reading to give the
+	// child EOF, but throw the bytes away instead of growing again.
+	b.get(x64.R10, dCtl)
+	a.MovLoad(x64.R11, x64.R10, ctlErr)
+	a.Test(x64.R11, x64.R11)
+	a.Jcc(x64.NE, discard)
+
+	a.MovLoad(x64.R9, x64.R10, ctlBase)
+	a.MovLoad(x64.R8, x64.R10, ctlLen)
+	b.put(dBase, x64.R9)
+	b.put(dLen, x64.R8)
+	a.Xor(x64.RDX, x64.RDX)
+	a.Test(x64.R9, x64.R9)
+	a.Jcc(x64.E, grow)
+	a.MovLoad(x64.RDX, x64.R9, -8)
+	a.Jmp(grow)
+
+	a.Mark(haveRoom)
+	b.get(x64.R10, dCtl)
+	a.MovLoad(x64.R9, x64.R10, ctlBase)
+	a.MovLoad(x64.R8, x64.R10, ctlLen)
+	a.Add(x64.R9, x64.R8)
+	b.put(dTarget, x64.R9)
+	a.MovImm(x64.R9, procReadChunk)
+	b.put(dN, x64.R9)
+	a.Jmp(read)
+
+	a.Mark(grow)
+	// Required size = bytes already captured plus one full read. An existing buffer is doubled
+	// when that is bigger; both numbers are unsigned and never wrap in practice.
+	b.get(x64.RCX, dLen)
+	a.AddImm(x64.RCX, procReadChunk)
+	b.put(dReq, x64.RCX)
+	b.get(x64.RDX, dCap)
+	a.Cmp(x64.RDX, x64.RCX)
+	a.Jcc(x64.AE, haveRoom)
+	b.get(x64.RCX, dCap)
+	a.ShlImm(x64.RCX, 1)
+	b.put(dNewCap, x64.RCX)
+	b.get(x64.RDX, dNewCap)
+	b.get(x64.R9, dReq)
+	a.Cmp(x64.RDX, x64.R9)
+	a.Jcc(x64.AE, doAlloc)
+	b.put(dNewCap, x64.R9)
+
+	a.Mark(doAlloc)
+	a.Xor(x64.RCX, x64.RCX)
+	b.get(x64.RDX, dNewCap)
+	a.AddImm(x64.RDX, 8)
+	a.MovImm(x64.R8, allocCommitReserve)
+	a.MovImm(x64.R9, pageReadWrite)
+	b.impCall("VirtualAlloc")
+	a.Test(x64.RAX, x64.RAX)
+	noMem := b.label()
+	a.Jcc(x64.E, noMem)
+	b.put(dNew, x64.RAX)
+	b.get(x64.RDX, dNewCap)
+	a.MovStore(x64.RAX, 0, x64.RDX) // store the new capacity in front of the data
+	b.get(x64.RDI, dNew)
+	a.AddImm(x64.RDI, 8)
+	b.get(x64.RSI, dBase)
+	b.get(x64.RDX, dLen)
+	copyBytes(b)
+	b.get(x64.RCX, dBase)
+	a.Test(x64.RCX, x64.RCX)
+	oldFreed := b.label()
+	a.Jcc(x64.E, oldFreed)
+	a.AddImm(x64.RCX, -8)
+	a.Xor(x64.RDX, x64.RDX)
+	a.MovImm(x64.R8, memRelease)
+	b.impCall("VirtualFree")
+	a.Mark(oldFreed)
+	b.get(x64.RAX, dNew)
+	a.AddImm(x64.RAX, 8)
+	b.get(x64.R10, dCtl)
+	a.MovStore(x64.R10, ctlBase, x64.RAX)
+	a.Jmp(haveRoom)
+
+	a.Mark(noMem)
+	b.get(x64.R10, dCtl)
+	a.MovImm(x64.R11, 1)
+	a.MovStore(x64.R10, ctlErr, x64.R11)
+	a.Jmp(discard)
+
+	a.Mark(discard)
+	b.get(x64.R10, dCtl)
+	a.LeaMem(x64.RAX, x64.R10, ctlScratch)
+	b.put(dTarget, x64.RAX)
+	a.MovImm(x64.RAX, procDiscard)
+	b.put(dN, x64.RAX)
+
+	a.Mark(read)
+	b.get(x64.RCX, dH)
+	b.get(x64.RDX, dTarget)
+	b.get(x64.R8, dN)
+	a.LeaMem(x64.R9, x64.RBP, int32(-8*(dGot+1)))
+	a.Xor(x64.RAX, x64.RAX)
+	a.MovStore(x64.RBP, arg5, x64.RAX)
+	b.impCall("ReadFile")
+	a.Test(x64.RAX, x64.RAX)
+	readFail := b.label()
+	a.Jcc(x64.E, readFail)
+	a.MovZX32(x64.RAX, x64.RBP, int32(-8*(dGot+1)))
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, closeIt)
+	// Only the normal path adds to the captured length.
+	b.get(x64.R10, dCtl)
+	a.MovLoad(x64.R11, x64.R10, ctlErr)
+	a.Test(x64.R11, x64.R11)
+	a.Jcc(x64.NE, top)
+	a.MovLoad(x64.RCX, x64.R10, ctlLen)
+	a.MovZX32(x64.RDX, x64.RBP, int32(-8*(dGot+1)))
+	a.Add(x64.RCX, x64.RDX)
+	a.MovStore(x64.R10, ctlLen, x64.RCX)
+	a.Jmp(top)
+
+	a.Mark(readFail)
+	// An anonymous pipe reports EOF as a failed ReadFile with ERROR_BROKEN_PIPE (109),
+	// not as a successful read of zero bytes. Other failures are real capture errors.
+	b.impCall("GetLastError")
+	a.MovStore(x64.RBP, int32(-8*(dGot+1)), x64.RAX)
+	a.MovZX32(x64.R11, x64.RBP, int32(-8*(dGot+1)))
+	a.CmpImm(x64.R11, errorBrokenPipe)
+	eof := b.label()
+	a.Jcc(x64.E, eof)
+	b.get(x64.R10, dCtl)
+	a.MovImm(x64.R11, 2)
+	a.MovStore(x64.R10, ctlErr, x64.R11)
+	a.Mark(eof)
+
+	a.Mark(closeIt)
+	b.get(x64.RCX, dH)
+	b.impCall("CloseHandle")
+	a.Xor(x64.RAX, x64.RAX)
+	b.epilogue()
+}
+
+// procRunCleanup is the single error exit for @proc_run: stop the child if it is still alive,
+// join the reader threads that were started, close every handle still owned here and return the
+// readers' VirtualAlloc buffers. Every slot starts as zero, so this is safe at any failure point.
+func procRunCleanup(b *rt, hp int, joins, handles []int) {
+	a := b.a
+	skip := b.label()
+	b.get(x64.RCX, hp)
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.E, skip)
+	a.Xor(x64.RDX, x64.RDX) // terminate with exit code 0; the caller is throwing anyway
+	b.impCall("TerminateProcess")
+	a.Mark(skip)
+	procWaitCloseSlot(b, hp)
+	for _, s := range joins {
+		procWaitCloseSlot(b, s)
+	}
+	for _, s := range handles {
+		procCloseSlot(b, s)
+	}
+	procFreeCtl(b, "procOutCtl")
+	procFreeCtl(b, "procErrCtl")
+}
+
+// @proc_run (RCX = command line, RDX = working directory, R8 = destination ProcessResult block)
+// runs a child to completion and fills the three fields of the built-in struct. Three anonymous
+// pipes give the child an EOF-only stdin and two output streams; only the child's three ends are
+// marked inheritable. Two helper threads drain stdout and stderr concurrently, which is what keeps
+// a child that fills one pipe while writing nothing to the other from deadlocking. The caller
+// waits for the child, joins both readers, copies their buffers into `bytes` objects and releases
+// every Win32 handle. Error paths use 10111 (bad command), 10116 (pipe), 10117 (reader thread),
+// 10118 (capture memory) and the existing 10110 family (wait/exit code).
+func procRun(b *rt) {
+	const (
+		zCmd  = 0
+		zDir  = 1
+		zDst  = 2
+		zWCmd = 3
+		zWDir = 4
+		zOutR = 5
+		zOutW = 6
+		zErrR = 7
+		zErrW = 8
+		zInR  = 9
+		zInW  = 10
+		zHP   = 11
+		zHT   = 12
+		zR1   = 13
+		zR2   = 14
+		zExit = 15
+		zErr  = 16
+		zLen  = 17
+		zObj  = 18
+	)
+	a := b.a
+	b.prologue()
+	b.put(zCmd, x64.RCX)
+	b.put(zDir, x64.RDX)
+	b.put(zDst, x64.R8)
+	a.Xor(x64.RAX, x64.RAX)
+	for s := zOutR; s <= zR2; s++ {
+		b.put(s, x64.RAX)
+	}
+
+	badArg := b.label()
+	b.get(x64.RAX, zCmd)
+	a.MovLoad(x64.RAX, x64.RAX, 0)
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.LE, badArg)
+	b.storageCell(x64.RDX, "wPath")
+	b.get(x64.RCX, zCmd)
+	b.call("@to_wide")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, badArg)
+	// @to_wide returns the character count; the routines that call Win32 pass the address of
+	// the grown buffer, not that count.
+	b.leaCell(x64.RAX, "wPath")
+	b.put(zWCmd, x64.RAX)
+
+	noDir := b.label()
+	dirDone := b.label()
+	b.get(x64.RCX, zDir)
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.E, noDir)
+	a.MovLoad(x64.RAX, x64.RCX, 0)
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.LE, noDir)
+	b.storageCell(x64.RDX, "procDir")
+	b.call("@to_wide")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, badArg)
+	b.leaCell(x64.RAX, "procDir")
+	b.put(zWDir, x64.RAX)
+	a.Jmp(dirDone)
+	a.Mark(noDir)
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(zWDir, x64.RAX)
+	a.Mark(dirDone)
+
+	pipeFail := b.label()
+	makePipe := func(r, w int) {
+		a.LeaMem(x64.RCX, x64.RBP, int32(-8*(r+1)))
+		a.LeaMem(x64.RDX, x64.RBP, int32(-8*(w+1)))
+		a.Xor(x64.R8, x64.R8)
+		a.Xor(x64.R9, x64.R9)
+		b.impCall("CreatePipe")
+		a.Test(x64.RAX, x64.RAX)
+		a.Jcc(x64.E, pipeFail)
+	}
+	setInherit := func(slot int, flags int64) {
+		b.get(x64.RCX, slot)
+		a.MovImm(x64.RDX, handleFlagInherit)
+		a.MovImm(x64.R8, flags)
+		b.impCall("SetHandleInformation")
+		a.Test(x64.RAX, x64.RAX)
+		a.Jcc(x64.E, pipeFail)
+	}
+	makePipe(zOutR, zOutW)
+	makePipe(zErrR, zErrW)
+	makePipe(zInR, zInW)
+	// The parent must not leak its ends into the child: otherwise the readers never see EOF.
+	setInherit(zOutR, 0)
+	setInherit(zErrR, 0)
+	setInherit(zInW, 0)
+	setInherit(zOutW, handleFlagInherit)
+	setInherit(zErrW, handleFlagInherit)
+	setInherit(zInR, handleFlagInherit)
+
+	b.leaCell(x64.RAX, "procSI")
+	a.MovImmMem(x64.RAX, 0, procStartupInfoSize)
+	a.MovImmMem(x64.RAX, siFlags, startFUseStdHandles)
+	b.get(x64.RDX, zInR)
+	a.MovStore(x64.RAX, siStdInput, x64.RDX)
+	b.get(x64.RDX, zOutW)
+	a.MovStore(x64.RAX, siStdOutput, x64.RDX)
+	b.get(x64.RDX, zErrW)
+	a.MovStore(x64.RAX, siStdError, x64.RDX)
+
+	startFail := b.label()
+	b.leaCell(x64.RAX, "procSI")
+	a.MovStore(x64.RBP, arg9, x64.RAX)
+	b.leaCell(x64.RAX, "procPI")
+	a.MovStore(x64.RBP, arg10, x64.RAX)
+	a.MovImm(x64.RAX, 1)
+	a.MovStore(x64.RBP, arg5, x64.RAX) // bInheritHandles = TRUE
+	a.Xor(x64.RAX, x64.RAX)
+	a.MovStore(x64.RBP, arg6, x64.RAX) // dwCreationFlags = 0
+	a.MovStore(x64.RBP, arg7, x64.RAX) // lpEnvironment = NULL
+	b.get(x64.RAX, zWDir)
+	a.MovStore(x64.RBP, arg8, x64.RAX) // NULL means inherit the caller's directory
+	a.Xor(x64.RCX, x64.RCX)
+	b.get(x64.RDX, zWCmd)
+	a.Xor(x64.R8, x64.R8)
+	a.Xor(x64.R9, x64.R9)
+	b.impCall("CreateProcessW")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, startFail)
+	b.leaCell(x64.RAX, "procPI")
+	a.MovLoad(x64.RCX, x64.RAX, 0)
+	b.put(zHP, x64.RCX)
+	a.MovLoad(x64.RCX, x64.RAX, 8)
+	b.put(zHT, x64.RCX)
+	procCloseSlot(b, zHT)
+	procCloseSlot(b, zOutW)
+	procCloseSlot(b, zErrW)
+	procCloseSlot(b, zInR)
+
+	initCtl := func(cell string, hslot int) {
+		b.leaCell(x64.R10, cell)
+		b.get(x64.RAX, hslot)
+		a.MovStore(x64.R10, ctlHandle, x64.RAX)
+		a.Xor(x64.RAX, x64.RAX)
+		a.MovStore(x64.R10, ctlBase, x64.RAX)
+		a.MovStore(x64.R10, ctlLen, x64.RAX)
+		a.MovStore(x64.R10, ctlErr, x64.RAX)
+	}
+	initCtl("procOutCtl", zOutR)
+	initCtl("procErrCtl", zErrR)
+
+	threadFail := b.label()
+	startReader := func(cell string, hslot, tslot int) {
+		a.Xor(x64.RCX, x64.RCX) // lpThreadAttributes
+		a.Xor(x64.RDX, x64.RDX) // default stack
+		a.LeaLabel(x64.R8, b.lbl["@proc_drain"])
+		b.leaCell(x64.R9, cell)
+		a.Xor(x64.RAX, x64.RAX)
+		a.MovStore(x64.RBP, arg5, x64.RAX) // lpThreadId unused
+		b.impCall("CreateThread")
+		a.Test(x64.RAX, x64.RAX)
+		a.Jcc(x64.E, threadFail)
+		b.put(tslot, x64.RAX)
+		a.Xor(x64.RAX, x64.RAX)
+		b.put(hslot, x64.RAX) // the reader now owns this handle
+	}
+	startReader("procOutCtl", zOutR, zR1)
+	startReader("procErrCtl", zErrR, zR2)
+	procCloseSlot(b, zInW) // the child already has the read end; give it EOF
+
+	waitFail := b.label()
+	codeFail := b.label()
+	b.get(x64.RCX, zHP)
+	a.MovImm(x64.RDX, infinite)
+	b.impCall("WaitForSingleObject")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.NE, waitFail)
+	b.get(x64.RCX, zHP)
+	b.leaCell(x64.RDX, "procExit")
+	b.impCall("GetExitCodeProcess")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, codeFail)
+	b.leaCell(x64.RAX, "procExit")
+	a.MovLoad(x64.RAX, x64.RAX, 0)
+	b.put(zExit, x64.RAX)
+	// The readers finish once the child's write ends close on exit.
+	procWaitCloseSlot(b, zR1)
+	procWaitCloseSlot(b, zR2)
+	procCloseSlot(b, zHP)
+
+	memFail := b.label()
+	for _, cell := range []string{"procOutCtl", "procErrCtl"} {
+		b.leaCell(x64.R10, cell)
+		a.MovLoad(x64.R9, x64.R10, ctlErr)
+		a.Test(x64.R9, x64.R9)
+		a.Jcc(x64.NE, memFail)
+	}
+
+	makeBytes := func(cell string, off int32) {
+		b.leaCell(x64.R10, cell)
+		a.MovLoad(x64.RCX, x64.R10, ctlLen)
+		b.call("@bytes_new")
+		b.put(zObj, x64.RAX)
+		b.leaCell(x64.R10, cell)
+		a.MovLoad(x64.RSI, x64.R10, ctlBase)
+		b.get(x64.RDI, zObj)
+		a.AddImm(x64.RDI, BytesBody)
+		a.MovLoad(x64.RDX, x64.R10, ctlLen)
+		copyBytes(b)
+		b.get(x64.RAX, zObj)
+		b.get(x64.RDI, zDst)
+		a.MovStore(x64.RDI, off, x64.RAX)
+		procFreeCtl(b, cell)
+	}
+	makeBytes("procOutCtl", 8)
+	makeBytes("procErrCtl", 16)
+	b.get(x64.RAX, zExit)
+	b.get(x64.RDI, zDst)
+	a.MovStore(x64.RDI, 0, x64.RAX)
+	b.epilogue()
+
+	cleanup := func() {
+		procRunCleanup(b, zHP, []int{zR1, zR2}, []int{zHT, zOutR, zOutW, zErrR, zErrW, zInR, zInW})
+	}
+	a.Mark(badArg)
+	procFailPlain(b, "sProcStart", codeProcStart)
+	a.Mark(pipeFail)
+	b.impCall("GetLastError")
+	b.put(zErr, x64.RAX)
+	cleanup()
+	procFailStored(b, zErr, "sProcStart", codeProcPipe)
+	a.Mark(startFail)
+	b.impCall("GetLastError")
+	b.put(zErr, x64.RAX)
+	cleanup()
+	procFailStored(b, zErr, "sProcStart", codeProcStart)
+	a.Mark(threadFail)
+	b.impCall("GetLastError")
+	b.put(zErr, x64.RAX)
+	cleanup()
+	procFailStored(b, zErr, "sThreadStart", codeProcThread)
+	a.Mark(waitFail)
+	b.impCall("GetLastError")
+	b.put(zErr, x64.RAX)
+	cleanup()
+	procFailStored(b, zErr, "sProcWait", codeProcAsk)
+	a.Mark(codeFail)
+	b.impCall("GetLastError")
+	b.put(zErr, x64.RAX)
+	cleanup()
+	procFailStored(b, zErr, "sProcExit", codeProcAsk)
+	a.Mark(memFail)
+	cleanup()
+	procFailPlain(b, "sOOM", codeProcMem)
 }

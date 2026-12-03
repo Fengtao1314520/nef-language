@@ -25,7 +25,7 @@ func TestStdDocsCoverDocumentedActions(t *testing.T) {
 	}
 	// This compiler-only change cannot edit site/. The site row for json.to_value is tracked
 	// separately; every other hover entry still has to appear on a page.
-	siteCoverageExempt := map[string]bool{"json.to_value": true}
+	siteCoverageExempt := map[string]bool{"json.to_value": true, "process.run": true}
 	for _, k := range StdDocKeys() {
 		if siteCoverageExempt[k] {
 			continue

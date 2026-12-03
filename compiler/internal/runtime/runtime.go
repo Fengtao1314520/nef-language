@@ -507,6 +507,10 @@ func Build() Blob {
 	// Order matters: all three need @to_wide/@str_cat/@int_str/@free/@throw, and @proc_start also needs the CloseHandle
 	// import name - the failure path of all needs @proc_fail, so the four are placed consecutively.
 	b.routine("@proc_fail", procFail)
+	// The reader is a raw Win32 thread entry: no language state, but @proc_run needs its label.
+	// @proc_run itself needs @to_wide/@bytes_new/@proc_fail, all registered above.
+	b.routine("@proc_drain", procDrain)
+	b.routine("@proc_run", procRun)
 	b.routine("@proc_start", procStart)
 	b.routine("@proc_wait", procWait)
 	b.routine("@proc_close", procClose)
@@ -558,6 +562,10 @@ var imports = groupImports(
 		// The json group is written in intermediate code, with the cursor and error recorded in static slots; per-thread re-entry needs to recognise which thread,
 		// so a current thread number is needed.
 		"GetCurrentThreadId",
+		// The synchronous `process.run` tier: one pair to create the three anonymous pipes,
+		// one to choose which ends the child inherits. Appended here so earlier kernel32 slot
+		// numbers do not move.
+		"CreatePipe", "SetHandleInformation",
 	),
 	// The network layer: winsock startup and teardown, plus the seventeen names the `net` group asks for, nineteen names in total.
 	// InetPtonW writes the listen bind address as IPv4 dotted decimal, getpeername looks up the peer address for a socket.
@@ -797,6 +805,12 @@ var stateCells = []struct {
 	{"procSI", 128},
 	{"procPI", 32},
 	{"procExit", 8},
+	// process.run's synchronous form: one wide buffer for the working directory and one
+	// reader control block per captured stream. The blocks belong to the calling thread and
+	// are only read after its reader threads have been joined.
+	{"procDir", 8},
+	{"procOutCtl", ctlSize},
+	{"procErrCtl", ctlSize},
 
 	// The line buffer for printing: the pieces of one console.print are first joined here, and the whole line is handed out at that newline.
 	// One print lock guards only that WriteFile, so two threads writing their own lines at once do not tear them apart.
@@ -821,7 +835,7 @@ var stateCells = []struct {
 // `leaCell(reg, name)` shape unchanged while allowing the backing block to move.
 var dynamicStateBuffers = map[string]bool{
 	"wPath": true, "rdBuf": true, "aWide": true, "aBuf": true,
-	"enumPat": true, "cvBuf": true, "borrowTable": true,
+	"enumPat": true, "cvBuf": true, "borrowTable": true, "procDir": true,
 }
 
 // stateBlock holds the two numbers that list computes: where each cell begins and how large

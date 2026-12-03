@@ -780,11 +780,15 @@ var typeCalendar = Type{Kind: Struct, Name: "Calendar"}
 // typeResponse represents the built-in `Response` struct (`status: int`, `headers: list<string>`, `body: Bytes`).
 var typeResponse = Type{Kind: Struct, Name: "Response"}
 
+// typeProcessResult is the built-in struct returned by `process.run`:
+// the child's exit code and the two byte streams captured while it ran.
+var typeProcessResult = Type{Kind: Struct, Name: "ProcessResult"}
+
 var typeJson = Type{Kind: Json, Name: "Json"}
 
 var typeStrList = Type{Kind: List, Name: "list", Args: []Type{typeStr}}
 
-// seedBuiltins registers compiler-defined structs (`Calendar` and `Response`) before collecting user types.
+// seedBuiltins registers compiler-defined structs (`Calendar`, `Response` and `ProcessResult`) before collecting user types.
 func (c *Checker) seedBuiltins() {
 	info := &typeInfo{name: "Calendar", kind: Struct, laidOut: true}
 	for _, n := range calendarFields {
@@ -799,6 +803,12 @@ func (c *Checker) seedBuiltins() {
 	c.types["Response"] = resp
 	if c.facts != nil {
 		c.facts.recordFields("Response", resp.fields)
+	}
+	pr := &typeInfo{name: "ProcessResult", kind: Struct, laidOut: true}
+	pr.fields = []field{{Name: "exit_code", Typ: typeInt}, {Name: "stdout", Typ: typeBytes}, {Name: "stderr", Typ: typeBytes}}
+	c.types["ProcessResult"] = pr
+	if c.facts != nil {
+		c.facts.recordFields("ProcessResult", pr.fields)
 	}
 }
 

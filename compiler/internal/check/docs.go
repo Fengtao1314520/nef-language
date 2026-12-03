@@ -506,6 +506,10 @@ var stdDocs = map[string]StdDoc{
 		En: "Starts a program. The command line is handed to the system as written: the language neither splits arguments nor adds quotes.",
 		Eg: `let child: Process = process.start("cmd /c ver")`,
 	},
+	"process.run": {
+		En: "Runs a program to completion and returns its exit code together with everything it wrote to stdout and stderr. The command line is handed to the system as written (no splitting and no added quotes). An omitted or empty working_dir inherits the caller's current directory. Both streams are drained concurrently, so a child that fills one pipe while writing nothing to the other cannot deadlock. Start failures keep code 10111 with the system number; pipe failures are 10116 (\"failed to start process\" with the system number), a failed output reader is 10117 (\"cannot start this thread\") and a capture buffer that cannot get memory is 10118 (\"cannot get memory from the operating system\").",
+		Eg: `let r:ProcessResult = process.run("cmd /c ver", "")` + "\n" + `console.print(r.exit_code, length(r.stdout), length(r.stderr))`,
+	},
 	"process.wait": {
 		En: "Waits until the child exits and returns its own exit code. The language does not decide for you that 0 means success: write if (p.wait() != 0) to make that judgement. A wait that fails, or an exit code that cannot be read, is 10110 (cannot wait for that program, cannot read that program's exit code) and carries the system's number too. A name that is no longer a handle gives 10092.",
 		Eg: `let child: Process = process.start("cmd /c ver")` + "\n" + `let code: int = child.wait()`,

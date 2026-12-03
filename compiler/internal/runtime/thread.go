@@ -22,14 +22,11 @@
 
 // thread.go starts threads, waits for them, and takes back the runtime state block a
 // finished thread leaves behind. The language's name (a Thread<int> handle) holds an entry
-// number in the table below, counting from 1, with 0 the empty handle, for the same reason the
-// child-process tier has one: a running thread needs more than one number remembered (the system
-// handle, the 64-bit value it hands back, where its own runtime state block begins) and one name
-// cannot carry that. Each entry has six positions: handle, result, that thread's state block,
-// the entry address of the function being started, its argument, and one spare. The table is
-// static - a ledger counted across threads - and scanning, taking and releasing an entry happen
-// under an exclusive lock; what lives inside one entry is touched only by that thread and by
-// whoever started it.
+// number in the table below, counting from 1, with 0 the empty handle. Each entry has six
+// positions: handle, result, that thread's state block, the entry address of the function being
+// started, its argument, and one spare. Entries live in 128-slot chunks allocated with
+// VirtualAlloc and never move: a running thread holds the address of its own entry as the
+// CreateThread parameter. Only the directory of chunk pointers grows, under threadLock.
 
 package runtime
 
@@ -39,9 +36,9 @@ import (
 )
 
 const (
-	// threadSlots is the number of slots in this table: that is the maximum number of threads that can be attached at once.
+	// threadChunkSlots is the number of entries in one stable VirtualAlloc chunk.
 	// threadEntryBytes is the size of one slot (six positions, 48 bytes; the last position is currently unused).
-	threadSlots      = 128
+	threadChunkSlots = 128
 	threadEntryBytes = 48
 
 	// The six positions in one slot.
@@ -71,7 +68,7 @@ const (
 // CreateThread, which starts the thread there. procLock guards the child-process table: a second
 // thread is what makes scanning that table worth locking.
 func threadData(put func(name string, bs []byte)) {
-	put("threadTable", make([]byte, threadSlots*threadEntryBytes))
+	put("threadTable", make([]byte, 8)) // directory pointer; chunks are stable VirtualAlloc blocks
 	put("threadEntry", make([]byte, 8))
 	put("threadLock", make([]byte, 8))
 	put("procLock", make([]byte, 8))
@@ -80,21 +77,66 @@ func threadData(put func(name string, bs []byte)) {
 	put("sThreadStart", strObject("cannot start this thread"))
 }
 
+// threadEnsureChunk makes sure chunk `chunkSlot` exists and leaves its address in RAX.
+// The directory may move, but chunks never do: entry addresses are handed to new threads.
+func threadEnsureChunk(b *rt, chunkSlot int, fail x64.Label) {
+	a := b.a
+	b.get(x64.RDX, chunkSlot)
+	a.AddImm(x64.RDX, 1)
+	a.ShlImm(x64.RDX, 3)
+	b.storageCell(x64.RCX, "threadTable")
+	b.call("@buf_ensure")
+	b.loadPtrCell(x64.R10, "threadTable")
+	b.get(x64.RAX, chunkSlot)
+	a.ShlImm(x64.RAX, 3)
+	a.Add(x64.R10, x64.RAX)
+	a.MovLoad(x64.RAX, x64.R10, 0)
+	ok := b.label()
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.NE, ok)
+	a.Xor(x64.RCX, x64.RCX)
+	a.MovImm(x64.RDX, threadChunkSlots*threadEntryBytes)
+	a.MovImm(x64.R8, allocCommitReserve)
+	a.MovImm(x64.R9, pageReadWrite)
+	b.impCall("VirtualAlloc")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, fail)
+	// R10 is caller-saved: VirtualAlloc wiped the directory-slot address. Rebuild it
+	// from the chunk number and the (possibly updated) directory pointer before storing.
+	b.get(x64.R11, chunkSlot)
+	a.ShlImm(x64.R11, 3)
+	b.loadPtrCell(x64.R9, "threadTable")
+	a.Add(x64.R11, x64.R9)
+	a.MovStore(x64.R11, 0, x64.RAX)
+	a.Mark(ok)
+}
+
 // threadIndex is the shared opening of the two waiting routines: the handle sits in frame
-// slot 0 and rsi comes back as the address of the table entry. A number beyond the entry count
-// was never handed out by us (out of range jumps to bad); 0 and negatives are checked by the
-// caller first.
+// slot 0 and rsi comes back as the address of the table entry. Handles are chunk*128 + slot + 1;
+// a number whose chunk was never allocated jumps to bad. 0 and negatives are checked by callers.
 func threadIndex(b *rt, bad x64.Label) {
 	a := b.a
-	b.get(x64.RSI, 0)
 	b.get(x64.RAX, 0)
-	a.CmpImm(x64.RAX, threadSlots)
-	a.Jcc(x64.A, bad) // unsigned compare: a negative number here reads as "greater than the slot count"
-	a.AddImm(x64.RSI, -1)
-	a.MovImm(x64.RDX, threadEntryBytes)
-	a.Imul(x64.RSI, x64.RDX)
-	b.leaCell(x64.RAX, "threadTable")
+	a.AddImm(x64.RAX, -1)
+	a.ShrImm(x64.RAX, 7)
+	b.get(x64.RDX, 0)
+	a.AddImm(x64.RDX, -1)
+	a.AndImm(x64.RDX, threadChunkSlots-1)
+	b.loadPtrCell(x64.RSI, "threadTable")
+	a.Test(x64.RSI, x64.RSI)
+	a.Jcc(x64.E, bad)
+	a.MovLoad(x64.R8, x64.RSI, -8)
+	a.ShrImm(x64.R8, 3)
+	a.Cmp(x64.R8, x64.RAX)
+	a.Jcc(x64.BE, bad)
+	a.ShlImm(x64.RAX, 3)
 	a.Add(x64.RSI, x64.RAX)
+	a.MovLoad(x64.RSI, x64.RSI, 0)
+	a.Test(x64.RSI, x64.RSI)
+	a.Jcc(x64.E, bad)
+	a.MovImm(x64.R9, threadEntryBytes)
+	a.Imul(x64.RDX, x64.R9)
+	a.Add(x64.RSI, x64.RDX)
 }
 
 // @thread_begin (rcx = the address of this thread's table entry) is the first code the
@@ -179,6 +221,8 @@ func threadStart(b *rt) {
 		zEntry = 3 // address of that slot
 		zHp    = 4 // handle returned by CreateThread
 		zErr   = 5 // where the OS error number lands
+		zChunk = 6
+		zSlot  = 7
 	)
 	a := b.a
 	b.prologue()
@@ -186,29 +230,35 @@ func threadStart(b *rt) {
 	b.put(zArg, x64.RDX)
 	b.srwTake("threadLock")
 
-	// Find the first free slot: a zero handle means nothing is attached.
+	// Find the first free slot across all chunks: a zero handle means nothing is attached.
 	a.Xor(x64.RAX, x64.RAX)
 	b.put(zI, x64.RAX)
-	b.leaCell(x64.RSI, "threadTable")
-	b.put(zEntry, x64.RSI)
 	next := b.label()
 	full := b.label()
+	advance := b.label()
+	taken := b.label()
 	a.Mark(next)
 	b.get(x64.RAX, zI)
-	a.CmpImm(x64.RAX, threadSlots)
-	a.Jcc(x64.AE, full)
-	b.get(x64.RDX, zEntry)
-	a.MovLoad(x64.RCX, x64.RDX, thHandle)
+	a.ShrImm(x64.RAX, 7)
+	b.put(zChunk, x64.RAX)
+	b.get(x64.RAX, zI)
+	a.AndImm(x64.RAX, threadChunkSlots-1)
+	b.put(zSlot, x64.RAX)
+	threadEnsureChunk(b, zChunk, full)
+	b.put(zEntry, x64.RAX)
+	b.get(x64.RDX, zSlot)
+	a.MovImm(x64.R9, threadEntryBytes)
+	a.Imul(x64.RDX, x64.R9)
+	a.Add(x64.RAX, x64.RDX)
+	b.put(zEntry, x64.RAX)
+	a.MovLoad(x64.RCX, x64.RAX, thHandle)
 	a.Test(x64.RCX, x64.RCX)
-	taken := b.label()
 	a.Jcc(x64.E, taken)
-	a.AddImm(x64.RDX, threadEntryBytes)
-	b.put(zEntry, x64.RDX)
+	a.Mark(advance)
 	b.get(x64.RAX, zI)
 	a.AddImm(x64.RAX, 1)
 	b.put(zI, x64.RAX)
 	a.Jmp(next)
-
 	a.Mark(taken)
 	// Claim the slot: write the two values needed first, and fill the handle once CreateThread returns.
 	b.get(x64.RAX, zEntry)

@@ -111,10 +111,12 @@ console.print(file.is_directory(one))
 		t.Fatalf("单层那一条走多层这条路得到 %q 码 %d", got, code)
 	}
 
-	// conversion problems (not "could not create").
+	// A path that no longer fits any fixed buffer is converted in full; the operating
+	// system refuses to create it, so the library reports "could not create" rather than
+	// a conversion error.
 	long := strings.Repeat("很长", 4000)
 	got, code = run(t, `console.print(file.ensure_directories("`+long+`"))`)
-	if code != 1 || !strings.Contains(got, "10051): ") {
-		t.Fatalf("长得离谱的路径得到 %q 码 %d，要 10051 那一句", got, code)
+	if got != "false\n" || code != 0 {
+		t.Fatalf("长得离谱的路径得到 %q 码 %d，要 false", got, code)
 	}
 }

@@ -81,8 +81,8 @@ for (i:int from 0 until length(xs)) {
 	}
 }
 
-// TestFileWalkDepthCap checks the depth limit: a seventy-level chain would never terminate if walked all at once, and level 64 is the newly set bound.
-// On reaching the cap it returns the levels already enumerated - neither hanging nor raising.
+// TestFileWalkDepthCap checks the depth limit: a seventy-level chain would never terminate if walked all at once, and level 64 is the bound.
+// On reaching the cap it reports 10051 explicitly instead of silently dropping the deeper levels.
 func TestFileWalkDepthCap(t *testing.T) {
 	root := t.TempDir()
 	p := root
@@ -99,9 +99,8 @@ let xs:list<string> = file.list_names_tree(root)
 console.print(length(xs))
 console.print(file.is_directory("`+d+`/a/a"))
 `)
-	// The entry at level 64 is still recorded in the list, only recursion stops there, so there are 65 entries rather than 70 in the result.
-	if got != "65\ntrue\n" || code != 0 {
-		t.Fatalf("七十层的链得到 %q 码 %d，要 65 条与上一层还在", got, code)
+	if code != 1 || !strings.Contains(got, "10051): ") {
+		t.Fatalf("七十层的链得到 %q 码 %d，要显式的 10051", got, code)
 	}
 }
 

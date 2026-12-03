@@ -430,7 +430,7 @@ func httpBegin(b *rt) {
 	}
 
 	// 1) Convert the URL to wide characters. Empty and over-wPath-capacity both mean "this address is no good", no system call needed.
-	b.leaCell(x64.RDX, "wPath")
+	b.storageCell(x64.RDX, "wPath")
 	b.get(x64.RCX, sURL)
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
@@ -865,7 +865,7 @@ func httpBegin(b *rt) {
 
 	// Convert to wide characters and hand to the system to append. A line that does not fit in wideCap wide characters is also rejected.
 	b.get(x64.RCX, hNorm)
-	b.leaCell(x64.RDX, "aWide")
+	b.storageCell(x64.RDX, "aWide")
 	b.call("@to_wide")
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, tooLong)

@@ -54,9 +54,9 @@ const (
 	codeNoRoom     = 10091 // cannot get memory from the operating system
 	codeStack      = 10093 // call stack too deep, stack exhausted
 	// The two borrow-table codes: a block that has been lent out cannot be reclaimed on the spot.
-	codeBorrowed     = 10097 // the block being reclaimed is currently borrowed
-	codeBorrowFull   = 10098 // outstanding borrows exceed this version's table
-	borrowTableSlots = 64    // slots in each thread's borrow table
+	codeBorrowed       = 10097 // the block being reclaimed is currently borrowed
+	codeBorrowFull     = 10098 // retained for message compatibility; the table now grows instead of filling
+	borrowInitialSlots = 64    // first heap allocation, in 8-byte slots
 
 	// Writing to a Json tree: an array operation applied to an object, or an object operation applied to an array.
 	codeJsonShape = 10114 // this Json tree is not the expected shape
@@ -217,6 +217,8 @@ func Build() Blob {
 	b.routine("@winsock_start", winsockStart)
 	// @free is placed before @throw: the throw path must free the handler records it detaches (@throw_walk calls @free).
 	b.routine("@free", free)
+	// Returning a former fixed scratch buffer. @thread_exit needs it, so it is registered here.
+	b.routine("@buf_release", bufRelease)
 	// The "error (code): message" line: shared by the path where the chain reaches empty and the default handler at the top of nef.main.
 	b.routine("@put_errline", putErrline)
 	// Call chain: both the step where @throw_walk reaches an empty chain and the top section of nef.main call it,
@@ -256,6 +258,9 @@ func Build() Blob {
 	b.routine("@rethrow", rethrow)
 	// Full copy of a struct: value types allocate a fresh block on every hand-off, the marker is copied from the source
 	b.routine("@copy_block", copyBlock)
+	// Growth copies the old bytes through @copy_block, so @buf_ensure is placed after it.
+	// Release only needs @free, and @thread_exit calls it, so it sits near @free below.
+	b.routine("@buf_ensure", bufEnsure)
 	// The two borrow-table routines: both @borrow_add and @free_guarded call @throw (via throwWith),
 	// and @free_guarded also calls @free, so both are placed after @throw and before the user code that calls them.
 	b.routine("@borrow_add", borrowAdd)
@@ -717,18 +722,21 @@ var stateCells = []struct {
 	{"threadError", 8},
 	{"selfEntry", 8},
 
-	// The blocks for file and directory enumeration (file.go, fileops.go)
-	{"wPath", wideCap*2 + 2},
-	{"rdBuf", strHead + lineCap},
-	{"aWide", wideCap*2 + 2},
-	{"aBuf", strHead + lineCap},
+	// The blocks for file and directory enumeration (file.go, fileops.go). The five scratch
+	// buffers are now heap blocks reached through these pointer cells; @buf_ensure grows them
+	// on demand, so no caller can walk off a fixed end. findBuf stays inline: FindFirstFileW
+	// writes one fixed-size WIN32_FIND_DATAW record and never needs more.
+	{"wPath", 8},
+	{"rdBuf", 8},
+	{"aWide", 8},
+	{"aBuf", 8},
 	{"findBuf", 592},
-	{"enumPat", (wideCap + 272) * 2},
+	{"enumPat", 8},
 	{"findH", 8},
 	{"gSize", 8},
 	{"gTime", 8},
 	{"gRo", 8},
-	{"cvBuf", strHead + cvCap},
+	{"cvBuf", 8},
 
 	// The arrays and control blocks for the two decimal paths (float.go)
 	{bufV, limbN * 8},
@@ -797,9 +805,23 @@ var stateCells = []struct {
 	{"outDir", 8},
 
 	// The borrow table: handles lent out in this frame. The count is pushed at frame entry and reduced at frame exit by the number of slots pushed,
-	// so cross-frame cleanup records settle automatically and handles from other frames are never left in the table.
+	// so cross-frame cleanup records settle automatically and handles from other frames are never left in the table. The table itself is a heap
+	// block that grows through @buf_ensure; the three cells here are the only things that stay in every thread's state block.
 	{"borrowTop", 8},
-	{"borrowTable", 8 * 64},
+	{"borrowCap", 8},
+	{"borrowTable", 8},
+	// Emergency stack for the stack-exhausted path. It is allocated once per thread with
+	// @state_init and is deliberately outside the heap's bookkeeping: at that point the
+	// stack is against its guard page and no nested allocation is safe.
+	{"emergStack", 8},
+}
+
+// dynamicStateBuffers names the state cells that hold a heap pointer rather than an inline
+// buffer. leaCell resolves them to the pointer itself, which keeps every existing caller's
+// `leaCell(reg, name)` shape unchanged while allowing the backing block to move.
+var dynamicStateBuffers = map[string]bool{
+	"wPath": true, "rdBuf": true, "aWide": true, "aBuf": true,
+	"enumPat": true, "cvBuf": true, "borrowTable": true,
 }
 
 // stateBlock holds the two numbers that list computes: where each cell begins and how large
@@ -1089,11 +1111,38 @@ func (b *rt) storeCell(reg int, name string) {
 
 func (b *rt) leaCell(reg int, name string) {
 	if off, ok := stateBlock.at[name]; ok {
+		if dynamicStateBuffers[name] {
+			// The cell is a pointer to a movable heap block. Callers want the block, not the cell.
+			b.a.MovLoad(reg, x64.R12, off)
+			return
+		}
 		b.a.LeaMem(reg, x64.R12, off)
 		return
 	}
 	at := b.a.LeaRIP(reg)
 	b.refs = append(b.refs, Ref{At: at, Kind: RefData, Name: name})
+}
+
+// loadPtrCell loads a pointer out of a cell that may live in the state block (where leaCell
+// already reads through it) or in the static segment (where the cell itself must be loaded).
+func (b *rt) loadPtrCell(reg int, name string) {
+	if _, ok := stateBlock.at[name]; ok && dynamicStateBuffers[name] {
+		b.leaCell(reg, name)
+		return
+	}
+	b.leaCell(reg, name)
+	b.a.MovLoad(reg, reg, 0)
+}
+
+// storageCell is the address of the cell itself. Growth helpers take that address so they
+// can replace a pointer without the caller knowing whether the cell lives in the state block
+// or in the static segment.
+func (b *rt) storageCell(reg int, name string) {
+	if off, ok := stateBlock.at[name]; ok {
+		b.a.LeaMem(reg, x64.R12, off)
+		return
+	}
+	b.leaCell(reg, name)
 }
 
 // loadState, storeState and leaState reach the twelve small cells with their st* number.
@@ -2471,14 +2520,14 @@ func dieStack(b *rt) {
 	a.Mark(fromMain)
 	// The program's own thread: switch to another stack before the tail. The stack is already against its lower bound, and any further nested call
 	// (even just pushing one more frame) hits the edge - measured one extra frame gives 0xC0000005 rather than "a few more printed lines".
-	// Borrow the aBuf in this thread's state block as the head: it is scratch space for file/http conversion and cannot be in use now
-	// (the call using it returned long ago; exhaustion is discovered on the next entry), so using it as a temporary stack costs the build no bytes.
+	// Use the emergency stack reserved by @state_init: aBuf is now a variable-size heap
+	// block, so its old fixed 64 KiB tail is no longer guaranteed to exist.
 	// First store the edge-hugging rsp in the frame: after handing over the line buffer we switch back before entering ExitProcess.
 	// Without switching back, measured exit codes were sometimes odd values like 0xC00000FD - ntdll's tail checks this thread's stack limits,
-	// and rsp points at that buffer in .data, outside the stack range. With the edge-hugging rsp restored,
+	// and rsp points at the emergency buffer, outside the stack range. With the edge-hugging rsp restored,
 	// ExitProcess pushes only one more frame and the 64 KiB headroom is enough.
 	b.put(0, x64.RSP)
-	b.leaCell(x64.RAX, "aBuf")
+	b.loadCell(x64.RAX, "emergStack")
 	a.AddImm(x64.RAX, strHead+lineCap)
 	a.AndImm(x64.RAX, -16)
 	a.Mov(x64.RSP, x64.RAX)
@@ -2937,6 +2986,20 @@ func stateInit(b *rt) {
 	b.loadCell(x64.RCX, "tlsIdx")
 	a.Mov(x64.RDX, x64.R12)
 	b.impCall("TlsSetValue")
+	// Reserve the emergency stack while there is still plenty of stack. Its layout matches
+	// @buf_ensure (capacity before the data pointer) so @buf_release can return it too.
+	a.Xor(x64.RCX, x64.RCX)
+	a.MovImm(x64.RDX, strHead+lineCap+128)
+	a.MovImm(x64.R8, allocCommitReserve)
+	a.MovImm(x64.R9, pageReadWrite)
+	b.impCall("VirtualAlloc")
+	noEmergency := b.label()
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, noEmergency)
+	a.MovImm(x64.RDX, strHead+lineCap+128)
+	a.MovStore(x64.RAX, 0, x64.RDX)
+	a.AddImm(x64.RAX, 8)
+	b.storeCell(x64.RAX, "emergStack")
 	// Preparing a state block means one more live thread: that slot is counted across threads, so it stays in the static section and its increment is atomic
 	// (that is what @thread_exit decrements).
 	b.leaCell(x64.RCX, "threadCount")
@@ -2947,6 +3010,9 @@ func stateInit(b *rt) {
 
 	// If that block cannot be obtained there is no state block and the runtime cannot produce its "message": same exit code as an uncaught 10091.
 	a.Mark(bare)
+	a.MovImm(x64.RCX, 1)
+	b.impCall("ExitProcess")
+	a.Mark(noEmergency)
 	a.MovImm(x64.RCX, 1)
 	b.impCall("ExitProcess")
 }
@@ -2964,6 +3030,16 @@ func releaseBegin(b *rt) {
 	a.MovImm(x64.RCX, 1)
 	b.storeCell(x64.RCX, "releasing")
 	b.epilogue()
+}
+
+// releaseThreadBuffers emits the fixed list of dynamic scratch cells owned by one thread.
+// The borrow table is included: it is a heap block too, and after this point no frame of
+// this thread can still be holding a borrow.
+func releaseThreadBuffers(b *rt) {
+	for _, name := range []string{"wPath", "rdBuf", "aWide", "aBuf", "enumPat", "cvBuf", "borrowTable", "emergStack"} {
+		b.storageCell(x64.RCX, name)
+		b.call("@buf_release")
+	}
 }
 
 // @thread_exit (rcx = exit code, rdx = this thread's own error number) ends this thread.
@@ -2985,6 +3061,7 @@ func threadExit(b *rt) {
 	last := b.label()
 	a.CmpImm(x64.RDX, 1)
 	a.Jcc(x64.E, last)
+	releaseThreadBuffers(b)
 	b.call("@out_flush") // hand over this thread's unterminated line segment first
 	b.impCall("ExitThread")
 	a.Mark(last)
@@ -3371,26 +3448,53 @@ func borrowDrop(b *rt) {
 // throws rather than silently skipping, because a skipped entry is a missed check. The frame tail
 // subtracts the count this frame pushed, so unwinding cleans the table by itself.
 func borrowAdd(b *rt) {
+	const (
+		xHandle = 0
+		xTop    = 1
+		xCell   = 2
+	)
 	a := b.a
 	b.prologue()
 	done := b.label()
+	haveCap := b.label()
+	sized := b.label()
 	a.Test(x64.RCX, x64.RCX)
 	a.Jcc(x64.E, done)
+	b.put(xHandle, x64.RCX)
 	b.loadCell(x64.RAX, "borrowTop")
-	a.MovImm(x64.R8, borrowTableSlots)
-	full := b.label()
-	a.Cmp(x64.RAX, x64.R8)
-	a.Jcc(x64.AE, full)
-	a.Mov(x64.R8, x64.RAX) // current slot count
-	a.ShlImm(x64.R8, 3)    // convert to a byte offset
-	b.leaCell(x64.RDX, "borrowTable")
-	a.Add(x64.RDX, x64.R8)
-	a.MovStore(x64.RDX, 0, x64.RCX)
+	b.put(xTop, x64.RAX)
+	// Required bytes: one more 8-byte slot, with the first allocation using the old 64-slot
+	// shape. @buf_ensure copies every live borrow forward when it has to move the table.
+	a.Mov(x64.RDX, x64.RAX)
+	a.AddImm(x64.RDX, 1)
+	a.ShlImm(x64.RDX, 3)
+	b.loadCell(x64.R8, "borrowCap")
+	a.Test(x64.R8, x64.R8)
+	a.Jcc(x64.NE, haveCap)
+	a.MovImm(x64.R8, borrowInitialSlots)
+	a.Mark(haveCap)
+	a.ShlImm(x64.R8, 3) // current capacity in bytes
+	a.Cmp(x64.RDX, x64.R8)
+	a.Jcc(x64.B, sized)
+	a.Mov(x64.RDX, x64.R8)
+	a.Mark(sized)
+	b.storageCell(x64.RCX, "borrowTable")
+	b.put(xCell, x64.RCX)
+	b.call("@buf_ensure")
+	// RAX is the (possibly new) table address. The cap cell is only a bookkeeping hint;
+	// @buf_ensure's header is the authority for the actual capacity.
+	b.get(x64.RCX, xCell)
+	a.MovLoad(x64.R8, x64.RAX, -8)
+	a.ShrImm(x64.R8, 3)
+	b.storeCell(x64.R8, "borrowCap")
+	b.get(x64.RCX, xTop)
+	a.ShlImm(x64.RCX, 3)
+	a.Add(x64.RAX, x64.RCX)
+	b.get(x64.RDX, xHandle)
+	a.MovStore(x64.RAX, 0, x64.RDX)
+	b.get(x64.RAX, xTop)
 	a.AddImm(x64.RAX, 1)
 	b.storeCell(x64.RAX, "borrowTop")
-	a.Jmp(done)
-	a.Mark(full)
-	b.throwWith(codeBorrowFull, "sBorrowFull")
 	a.Mark(done)
 	b.epilogue()
 }
@@ -3549,6 +3653,137 @@ func copyBlock(b *rt) {
 
 	a.Mark(done)
 	b.get(x64.RAX, xNew)
+	b.epilogue()
+}
+
+// @buf_ensure (rcx = address of a pointer cell, rdx = required data bytes) makes sure that
+// cell points at a heap block with at least that many bytes. It is used by every former fixed
+// scratch buffer: the old bytes are copied into the new block before the old one is returned,
+// so a caller holding the pointer only across one call never sees a torn buffer. The pointer
+// cell may live in the state block or in the static segment; only its address is needed.
+func bufEnsure(b *rt) {
+	const (
+		xCell = 0
+		xReq  = 1
+		xOld  = 2
+		xCap  = 3
+		xBase = 4
+		xDst  = 5
+		xSrc  = 6
+		xI    = 7
+	)
+	a := b.a
+	b.prologue()
+	b.put(xCell, x64.RCX)
+	b.put(xReq, x64.RDX)
+	b.get(x64.RDX, xCell)
+	a.MovLoad(x64.RAX, x64.RDX, 0) // the current data pointer, zero before first use
+	b.put(xOld, x64.RAX)
+	fresh := b.label()
+	grow := b.label()
+	allocate := b.label()
+	store := b.label()
+	done := b.label()
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, fresh)
+
+	// An existing block: its capacity is the eight bytes in front of the data.
+	a.Mark(grow)
+	a.MovLoad(x64.RCX, x64.RAX, -8)
+	b.get(x64.RDX, xReq)
+	a.Cmp(x64.RCX, x64.RDX)
+	a.Jcc(x64.AE, done) // unsigned: enough room already
+	b.put(xCap, x64.RCX)
+	a.Xor(x64.RCX, x64.RCX)
+	a.Jmp(allocate)
+
+	a.Mark(fresh)
+	a.Xor(x64.RCX, x64.RCX) // no old bytes to carry forward
+	b.put(xCap, x64.RCX)
+
+	a.Mark(allocate)
+	// VirtualAlloc, not @alloc: these scratch blocks must not appear in the program's
+	// heap bookkeeping, and the growth path must not take the heap lock. The first
+	// eight bytes hold the capacity; the returned data pointer begins after them.
+	b.get(x64.RDX, xReq)
+	a.AddImm(x64.RDX, 8)
+	a.MovImm(x64.R8, allocCommitReserve)
+	a.MovImm(x64.R9, pageReadWrite)
+	b.impCall("VirtualAlloc")
+	a.Test(x64.RAX, x64.RAX)
+	noMem := b.label()
+	a.Jcc(x64.E, noMem)
+	b.put(xBase, x64.RAX)
+	b.get(x64.RCX, xReq)
+	a.MovStore(x64.RAX, 0, x64.RCX)
+	a.AddImm(x64.RAX, 8)
+	b.put(xDst, x64.RAX)
+
+	// Copy the old bytes before releasing the old block. Byte-wise is fine: the
+	// scratch buffers change size rarely and the largest copy is a long path.
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(xI, x64.RAX)
+	copyTop := b.label()
+	copyDone := b.label()
+	a.Mark(copyTop)
+	b.get(x64.RAX, xI)
+	b.get(x64.RDX, xCap)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.AE, copyDone)
+	b.get(x64.RSI, xOld)
+	a.Add(x64.RSI, x64.RAX)
+	b.get(x64.RDI, xDst)
+	a.Add(x64.RDI, x64.RAX)
+	a.MovLoad8(x64.RDX, x64.RSI, 0)
+	a.MovStore8(x64.RDI, 0, x64.RDX)
+	b.get(x64.RAX, xI)
+	a.AddImm(x64.RAX, 1)
+	b.put(xI, x64.RAX)
+	a.Jmp(copyTop)
+	a.Mark(copyDone)
+
+	b.get(x64.RCX, xOld)
+	a.Test(x64.RCX, x64.RCX)
+	freeOld := b.label()
+	a.Jcc(x64.E, freeOld)
+	a.AddImm(x64.RCX, -8)
+	a.Xor(x64.RDX, x64.RDX)
+	a.MovImm(x64.R8, memRelease)
+	b.impCall("VirtualFree")
+	a.Mark(freeOld)
+	b.get(x64.RAX, xDst)
+
+	a.Mark(store)
+	b.get(x64.RCX, xCell)
+	a.MovStore(x64.RCX, 0, x64.RAX)
+	a.Mark(done)
+	b.epilogue()
+
+	a.Mark(noMem)
+	a.MovImm(x64.RCX, 1)
+	b.impCall("ExitProcess")
+}
+
+// @buf_release (rcx = address of a pointer cell) returns the heap block behind that cell and
+// clears the cell. Threads call it on the way out; the process calls it for the main thread's
+// cells before exiting, so the dynamic buffers do not become a per-thread leak.
+func bufRelease(b *rt) {
+	a := b.a
+	b.prologue()
+	a.MovLoad(x64.RDX, x64.RCX, 0)
+	done := b.label()
+	a.Test(x64.RDX, x64.RDX)
+	a.Jcc(x64.E, done)
+	a.AddImm(x64.RDX, -8) // the VirtualAlloc base is just before the data pointer
+	a.Xor(x64.R8, x64.R8)
+	a.MovImm(x64.R9, memRelease)
+	// RCX still holds the cell address; preserve it across the system call.
+	b.put(0, x64.RCX)
+	b.impCall("VirtualFree")
+	b.get(x64.RCX, 0)
+	a.Xor(x64.RDX, x64.RDX)
+	a.MovStore(x64.RCX, 0, x64.RDX)
+	a.Mark(done)
 	b.epilogue()
 }
 

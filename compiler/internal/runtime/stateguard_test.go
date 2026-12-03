@@ -41,9 +41,12 @@ func TestStateCellsAreNotStatic(t *testing.T) {
 // borrow table added two cells - the count and 64 slots of handles handed out as borrows -
 // taking 252,256 to 252,776. Adding the 8-byte atomic reference-count slot to the
 // string header grows the three per-thread string buffers by 8 bytes each, taking
-// 252,784 to 252,808.
+// 252,784 to 252,808. The fixed-capacity fix replaces the five large file buffers and the
+// inline 64-slot borrow table with pointer cells backed by VirtualAlloc blocks that grow on
+// demand, taking the block down to 79,696 bytes. One more pointer cell reserves a fixed
+// emergency stack for @die_stack, taking it to 79,704 bytes.
 func TestStateBlockBytes(t *testing.T) {
-	const want = 252808
+	const want = 79704
 	if got := StateBytes(); got != want {
 		t.Errorf("each thread's state block is now %d bytes, previously pinned at %d", got, want)
 	}

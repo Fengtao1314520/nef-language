@@ -136,7 +136,8 @@ console.print(p.wait())`, "10092): null reference dereference"},
 		}
 	}
 
-	// Full process table: 140 levels of recursion each holding an unreleased child (table capacity is 128)
+	// More than the old 128-slot ceiling: 140 held children must cross a chunk boundary
+	// without losing the earlier handles.
 	got, code := run(t, `
 method hold(n:int) {
     let p:Process = process.start("cmd.exe /c exit 0")
@@ -147,8 +148,8 @@ method hold(n:int) {
 hold(140)
 console.print("没撞")
 `)
-	if code != 1 || !strings.Contains(got, "10112): too many running child processes") {
-		t.Fatalf("表满那一头得到 %q 码 %d，要 10112 那一句", got, code)
+	if code != 0 || !strings.Contains(got, "没撞") {
+		t.Fatalf("跨块之后得到 %q 码 %d，要正常结束", got, code)
 	}
 }
 

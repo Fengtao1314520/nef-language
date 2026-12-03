@@ -245,12 +245,10 @@ console.print(a.wait(), b.wait())
 	}
 }
 
-// TestThreadTableFullThrows pins that the 10095 message is catchable when the table's 128 slots are used up.
-// A slot stays occupied until someone waits for it, so 128 handles never waited for fill the table and
-// the 129th is refused on the spot - that thread is never started, and the catch block can carry on.
-//
-// the only shape the language can write.
-func TestThreadTableFullThrows(t *testing.T) {
+// TestThreadTableCrossesChunk pins that the 129th thread is no longer refused: the table
+// grows into a second stable chunk while the 128 earlier entry addresses stay valid. A slot
+// stays occupied until someone waits for it, so all 129 handles are live when the extra one starts.
+func TestThreadTableCrossesChunk(t *testing.T) {
 	var src strings.Builder
 	src.WriteString(`
 method busy(n:int):int {
@@ -277,13 +275,13 @@ console.print("都等完了")
 `)
 	got, code := run(t, src.String())
 	if code != 0 {
-		t.Fatalf("接住 10095 之后要正常结束：%q 码 %d", got, code)
+		t.Fatalf("跨块之后要正常结束：%q 码 %d", got, code)
 	}
-	if !strings.Contains(got, "接住了 10095") || strings.Contains(got, "起成了") {
-		t.Fatalf("第一百二十九条要当场报 10095：%q", got)
+	if !strings.Contains(got, "第一百二十九条起成了") {
+		t.Fatalf("第一百二十九条不该再被拒绝：%q", got)
 	}
 	if !strings.Contains(got, "都等完了") {
-		t.Fatalf("一百二十八条句柄走到作用域尽头没等完：%q", got)
+		t.Fatalf("一百二十九条句柄走到作用域尽头没等完：%q", got)
 	}
 }
 

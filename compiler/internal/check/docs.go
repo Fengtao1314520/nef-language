@@ -469,6 +469,24 @@ var stdDocs = map[string]StdDoc{
 		En: "Creates a block of the given length, zero-filled. A negative length throws 10030.",
 		Eg: `let buf: bytes = bytes.allocate(64)`,
 	},
+	"bytes.deflate_compress": {
+		En: "Writes a raw RFC 1951 deflate stream using fixed-Huffman coding and a 32 KiB LZ77 window. The input is only read; the result is a new byte block.",
+		Eg: `let packed: bytes = bytes.deflate_compress(bytes.allocate(8))`,
+	},
+	"bytes.deflate_decompress": {
+		En:     "Reads a raw RFC 1951 deflate stream, also accepting a zlib (RFC 1950) wrapper. The input is only read; the result is a new byte block.",
+		Throws: "10119 if the stream is not valid deflate data",
+		Eg:     `let raw: bytes = bytes.allocate(8)` + "\n" + `let back: bytes = bytes.deflate_decompress(bytes.deflate_compress(raw))`,
+	},
+	"bytes.gzip_compress": {
+		En: "Writes an RFC 1952 gzip container: a ten-byte header, a deflate stream, then CRC32 and the original length. Timestamps and file names are left empty.",
+		Eg: `let data: bytes = bytes.allocate(8)` + "\n" + `let gz: bytes = bytes.gzip_compress(data)`,
+	},
+	"bytes.gzip_decompress": {
+		En:     "Reads an RFC 1952 gzip container, skips optional header fields, and verifies both CRC32 and the stored length. The input is only read; the result is a new byte block.",
+		Throws: "10119 if the header, deflate stream, CRC32 or length is wrong",
+		Eg:     `let raw: bytes = bytes.allocate(8)` + "\n" + `let data: bytes = bytes.gzip_decompress(bytes.gzip_compress(raw))`,
+	},
 	"bytes.slice": {
 		En: "Takes [start, end) into a new block, with the same boundary rules as list.slice and string.slice.",
 		Eg: `let head: bytes = bytes.allocate(8).slice(0, 4)`,

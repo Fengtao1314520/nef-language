@@ -61,6 +61,8 @@ const (
 
 	// Writing to a Json tree: an array operation applied to an object, or an object operation applied to an array.
 	codeJsonShape = 10114 // this Json tree is not the expected shape
+	// A deflate/gzip stream is malformed, or its checksum does not match.
+	codeCompress = 10119
 )
 
 // Error output fragments. The data section stores these byte sequences verbatim and
@@ -504,6 +506,13 @@ func Build() Blob {
 	b.routine("@http_inflate", httpInflate)
 	b.routine("@http_body", httpBody)
 	b.routine("@http_close", httpClose)
+	// The compression tier. Both decoders call @http_inflate and @bytes_slice;
+	// the encoders call @alloc/@free/@bytes_new and the shared RFC tables.
+	// Registration order is dependency order, so all of those are already above.
+	b.routine("@bytes_deflate_compress", bytesDeflateCompress)
+	b.routine("@bytes_deflate_decompress", bytesDeflateDecompress)
+	b.routine("@bytes_gzip_compress", bytesGzipCompress)
+	b.routine("@bytes_gzip_decompress", bytesGzipDecompress)
 	// The `process` tier: start a program, wait for it to finish and get the exit code, or end it without waiting.
 	// Order matters: all three need @to_wide/@str_cat/@int_str/@free/@throw, and @proc_start also needs the CloseHandle
 	// import name - the failure path of all needs @proc_fail, so the four are placed consecutively.
@@ -1010,6 +1019,8 @@ func dataBytes() ([]byte, map[string]int) {
 	put("sBorrowFull", strObject("too many outstanding borrows"))
 	// The one for writing into a Json tree: array and object used the wrong way (code 10114)
 	put("sJsonShape", strObject("invalid operation on JSON value: expected object or array"))
+	// Compression streams: bad wrapper, bad Huffman data, or a checksum mismatch (code 10119).
+	put("sBadCompress", strObject("invalid or corrupted compressed data"))
 	// The seven things M2b has to say: code 10045 has one sentence, code 10043 has two - hitting a directory while asking for an attribute, and failing to open a directory.
 	put("sNoAttrs", strObject("cannot get file attributes"))
 	put("sIsDir", strObject("that is a directory, not a file"))
@@ -1038,6 +1049,7 @@ func dataBytes() ([]byte, map[string]int) {
 	netData(put)
 	httpData(put)
 	inflateData(put)
+	deflateData(put)
 	procData(put)
 	threadData(put)
 	return out, at

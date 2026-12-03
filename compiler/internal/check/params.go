@@ -134,9 +134,13 @@ var stdParamNames = map[string][]string{
 	"json.to_value":     {"doc"},
 
 	// Bytes module functions
-	"bytes.from_base64": {"encoded"},
-	"bytes.join":        {"parts"},
-	"bytes.allocate":    {"size"},
+	"bytes.from_base64":        {"encoded"},
+	"bytes.join":               {"parts"},
+	"bytes.allocate":           {"size"},
+	"bytes.deflate_compress":   {"data"},
+	"bytes.deflate_decompress": {"data"},
+	"bytes.gzip_compress":      {"data"},
+	"bytes.gzip_decompress":    {"data"},
 
 	// Networking and HTTP
 	"net.connect": {"host", "port", "timeout_ms"},

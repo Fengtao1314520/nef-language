@@ -2539,6 +2539,13 @@ var stdFuncs = map[string]stdSig{
 	"bytes.from_base64": {params: []Param{{Typ: typeStr}}, ret: typeBytes},
 	"bytes.join": {params: []Param{{Typ: Type{Kind: List, Name: "list",
 		Args: []Type{typeBytes}}}}, ret: typeBytes},
+	// The compression group: all four take one byte block and return one.
+	// The deflate pair speaks RFC 1951 (the decoder also accepts a zlib
+	// wrapper); the gzip pair adds and checks the RFC 1952 container.
+	"bytes.deflate_compress":   {params: []Param{{Typ: typeBytes}}, ret: typeBytes},
+	"bytes.deflate_decompress": {params: []Param{{Typ: typeBytes}}, ret: typeBytes},
+	"bytes.gzip_compress":      {params: []Param{{Typ: typeBytes}}, ret: typeBytes},
+	"bytes.gzip_decompress":    {params: []Param{{Typ: typeBytes}}, ret: typeBytes},
 	// The net group. The timeout in milliseconds covers connecting and sending/receiving, but not name resolution:
 	// `getaddrinfo` has only four arguments and accepts no timeout (Microsoft's `ws2tcpip.h`),
 	// so how long resolution blocks is up to the system resolver - this needs to be synced into the language spec and the group's site page.

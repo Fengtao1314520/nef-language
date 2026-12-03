@@ -266,6 +266,7 @@
 "invalid float literal %s: %v"
 "invalid identifier '%s'"
 "invalid operation on JSON value: expected object or array"
+"invalid or corrupted compressed data"
 "invalid qualified type '%s': nested member access is not allowed"
 "is only tests values in reference storage; %s does not need this test"
 "json.to_value requires exactly one explicit type argument, got %d"

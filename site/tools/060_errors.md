@@ -13,12 +13,12 @@ title: 错误信息索引
 一条报错占一行，格式固定：
 
 ```text
-hello.nf 第 7 行第 10 列：bag 是 export shared 的名字，只能就地用，不能当参数交出去
+hello.nf:7:10: error: bag is an 'export shared' name and can only be used in place, not passed as an argument
 ```
 
 依次是文件名、行号、列号，最后是一句说明。
 
-报错出现在哪个阶段，决定这条消息是不是唯一的报错。词法与语法没有通过时只有最前面的一条，修正一条才看见下一条；静态检查阶段一次列出全部，一句一行，最后追加一行 `共 N 处不对`。两条流的分工与先后顺序写在[命令行工具](/tools/059_cli)。
+报错出现在哪个阶段，决定这条消息是不是唯一的报错。词法与语法没有通过时只有最前面的一条，修正一条才看见下一条；静态检查阶段一次列出全部，一句一行，最后追加一行 `found N error(s)`。两条流的分工与先后顺序写在[命令行工具](/tools/059_cli)。
 
 ## 编译期错误速查
 
@@ -26,73 +26,73 @@ hello.nf 第 7 行第 10 列：bag 是 export shared 的名字，只能就地用
 
 | 编译器原文 | 常见原因 | 修正方式 |
 | --- | --- | --- |
-| `声明 x 必须标类型` | 省了类型标注 | 写成 `let x:int = 1` |
-| `这里要的是 float，给的是 int；类型之间不自动转换` | 跨类型赋值 | 显式转换：`1 as float` |
-| `这里要的是 object，给的是 Note；类型之间不自动转换` | 忘了装箱 | `box.add(n as object)` |
-| `null 装不进盒子：装箱装的是那一个值，空句柄没有值可装` | 写 `null as object` | 需要空的盒子时直接声明：`let p:object = null` |
-| `list<int> 装不进盒子：盒子只装 class、struct 和值类型，要混装就一个一个装进去` | 整个容器、`Json` 或 `bytes` 装箱（`Json 装不进盒子：…`、`bytes 装不进盒子：…` 只是类型名不同） | 一个一个装进去；要放一段文本或一棵 JSON 树，先包进一个 `class` |
-| `盒子里没有 list<int>：它进不了盒子，也拆不出来` | 从盒子里往回拆容器、`Json` 或 `bytes`（`as dict<string, int>`、`as Json`、`as bytes` 也报这一句） | 盒子里只能拆 `class`、`struct` 与值类型 |
-| `is 的右边只能写盒子里可能装的那个类型` | 写 `x is list<int>`、`j is Json`、`b is bytes` 来询问 | 容器、`Json` 与 `bytes` 不会进入盒子，无法这样询问；只能询问 `class` 与 `struct` |
-| `% 两边必须是同一类型：float 与 int` | 混合类型运算 | 两侧写成同一类型 |
-| `length 数不了 int：只有 list、dict、hashset、string 与 bytes 这五样有长度` | 对别的类型使用 `length` | 只用于 `list`、`dict`、`hashset`、`string`、`bytes` 这五种类型；其他类型的长度需要自行统计 |
-| `byte 只能装 0～255，这里是 300` | 字面量超出 `byte` 的取值范围，`let b:byte = 300` 与 `300 as byte` 都会报这一句 | 改用 `int`，或把值改到 0 到 255 之内 |
-| `数字后面直接跟了名字（1e 认不出）` | 写了科学计数法 | 写全：`1_000_000_000` |
-| `0644 这种 0 开头的写法不认：没有八进制，要写十进制就照实写` | 写了八进制字面量 | 写十进制，或用 `0x` |
-| `移位量只能在 0～63 之间，这里写了 70` | 移位量写成了越界的常量 | `int` 用 0 到 63，`byte` 用 0 到 7；算出来的移位量无法在编译期判断，运行时抛出错误号 10021 |
-| `移位量只能写 byte 或一个 0～255 的整数，这里是 int` | 移位量用了 `int` 的名字 | 换成 `byte` 的名字，或者直接写常量 |
-| `text.to_int_in_base 的进制要写成一个数，不能是算出来的` | 进制参数给了变量或算式 | 直接写 `2`、`8`、`10`、`16` 中的一个数（`number.to_string_in_base` 规则相同） |
-| `number.to_string_in_base 的进制只准 2、8、10、16，这里是 12` | 进制写了这四个之外的数 | 换成 2、8、10、16，可用的进制只有这四个 |
-| `string 不可变，不能改其中一格` | 想原地改字符 | 拼接出新文本 |
-| `中间那个位置读了不拿走，改不到它的下一层：要改就先把它从容器里摘出来` | 连续下标往下写或自增：`xs[0][0] = 7`、`a[0].v = 7`、`xs[0][0]++` | 先用 `remove_at` 把中间那一条摘出来，改完再放回去 |
-| `这一层里已经有 x` | 同层重名 | 换个名字 |
-| `x 与外层的名字重名：不做内层顶掉外层` | 块内遮蔽外层名称 | 改用一个含义明确的新名字 |
-| `x 已经有同名成员（第 2 行）：字段与方法共用一个名字空间` | 字段与方法重名 | 二者改一个 |
-| `没有 s 这个名字` | 用了循环变量的作用域之外 | 在循环内使用，或另存一份 |
-| `import 了 h 却没用到` | 引入了没用上的名字 | 删除这条引入 |
-| `./util.nf 里没有导出 hidden` | 对方没写 `export` | 请对方 `export`，或本文件自己实现 |
-| `./libs/greet/greet.nf 在包里面：引包要写 import 包名 from "…"，花括号那一套是给工程里的文件用的` | 用花括号去引 `libs/` 里的包 | 改走整块引入：`import greet from "libs/greet"`，再写 `greet.Pair` |
-| `包里的文件只能引同一个包里的文件：../../util.nf 不在这个包里面` | 包里的文件引入了工程里的文件 | 把这个文件移进包里；要用的数据由工程一侧作为参数传入 |
-| `Pair 是别的包里的类型：门面只能导出这个包自己定义的类型` | 门面把依赖里的类型写进了参数、返回值、字段或别名 | 换成这个包自己定义的类型 |
-| `greet 里的 priv 没有写 export：包只把导出的东西给别人用` | `greet.priv` 取的是包里没写 `export` 的那个 `const` | 请包作者补上 `export`；包没导出的数在包外面用不了 |
-| `greet 里的 counter 是 export shared：它只在包里面共用，包外面读不到` | `greet.counter` 取的是一个 `export shared` 的名字 | 读不到，也写不进去：`shared` 是同一个包里几个文件共用的一个变量。要给外面用，由包里写一个函数把内容取出来 |
-| `LIMIT 是包导出的数，不能加括号调用` | 把包导出的 `const` 当函数调用：`greet.LIMIT()` | 去掉括号，它就是一个数：`console.print(greet.LIMIT)` |
-| `greet.LIMIT 是 const，声明之后不可改` | 往包导出的数里写：`greet.LIMIT = 3` | 只能读。要一份外面能改的值，得由包里导出一个函数来改它自己的 `let` |
-| `greet.LIMIT 是 const，不能自增减` | `greet.LIMIT++`、`greet.LIMIT--` | 同上：这一句改的仍然是一个 `const` |
-| `引自己工程里的文件要写 import { 名字 } from "./util.nf"，不带花括号那一种是引包` | 不带花括号去引入本地文件 | 工程里的文件用花括号列出名字 |
-| `libs/greet：花括号那一种引的是工程里的文件，路径要 ./ 或 ../ 开头；引包写 import 包名 from "libs/包名"` | 花括号后面写了不带前缀的裸路径 | 引入本地文件时补上 `./`；引入包时改用整块引入的写法 |
-| `a 已经交出去了，这个名字不能再写` | 引用类型的值已交出又用原名（`class`、容器、句柄） | 这类没有现成拷贝：重新读取，或在交出前把要留的内容抄进别的字段或变量 |
-| `s 是遍历交出的只读借用，不能交给参数` | 把遍历交出的那一个元素交给四种系统句柄的参数，或 `thread.start` 的第二个入参 | 遍历给的名字只在这一轮里借用一次；要交出去就 `items.remove_at(位置)` 摘出来再交，或者自己写一个函数去处理这一轮 |
-| `遍历交出的 o 是只读借用，不能把里面的东西交出去` | 把遍历交出的那个对象里的可变字段读出来带走（`cs2.add(o.item)`、`return o.item`） | 逐层读取可以（`o.item.n`）；要带走那一份，由字段所属的那个类型自己的方法摘，或者在调用处把整个对象交出来 |
-| `遍历交出的 o 是只读借用，不能交出去` | `return o`、`let x:Bag = o` | 遍历给的名字只借这一轮那一个元素；要留就 `cs.remove_at(位置)` 摘出来 |
-| `this 是方法接收者的只读借用，不能交出去` | `return this` | 在方法里 `new` 一个新对象返回 |
-| `this 是方法接收者的只读借用，不能交给参数` | 把 `this` 当实参传出 | 交出需要的字段即可 |
-| `bag 是 export shared 的名字，只能就地用，不能当参数交出去` | 交出了共享名称 | 就地读写，或写一个函数去操作它 |
-| `参数 s 是只读借用，不能交出去` | 把参数 `return` 给调用方，或者把它接给另一个名称 | 实参一律是只读借用，那一个位置不接手；要留一份就当场造一个新的，或者由调用方自己把它写进一个位置 |
-| `参数 s 是只读借用，不能交给要拿走的那个参数` | 把借来的值交进一个会接手的位置：四种系统句柄的参数、`thread.start` 的第二个入参、标准库那个收值的成员 | 被调方只读一遍的话不用改写法；真要交出去，由原来那个持有者在调用处写 |
-| `参数 s 是只读借用，不能把里面的东西交出去` | 把借来的对象里那个可变字段读出来带走（`return s.item`） | 逐层读取可以（`s.item.n`）；要带走那一份，由字段所属的那个类型自己的方法写 `return item`，或者在调用处把整个对象交出来 |
-| `读出来的那一份是只读借用，不能收到名字里、写进字段或者交给调用方：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来` | 把 `let one:Bag = xs[0]`、`return d[键]` 这一类写出来：读容器的一个位置读到的是借来的那一份 | 从容器里摘出来（`xs.remove_at(0)`、`d.take(键)`、`doc.take("a")`）；元素是文本时直接接给一个名字就行，那一块是共用的 |
-| `读出来的那一份是只读借用，不能交给另一条线程：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来` | 把 `xs[0]`、`d[键]` 这一类读出来的值当 `thread.start` 的第二个入参交出去 | 先摘出来（`xs.remove_at(0)`、`d.take(键)`）再交，或者由持有它的那一个名字直接交出去 |
-| `读出来的那一份是只读借用，不能放进容器那一个位置：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来` | `dst.add(xs[0])`、`d[ks[0]] = 7`、`new C(f: xs[0])` 这一类把一个从容器里读出来的可变值交进另一个位置 | 从原来的容器里摘出来再放（`dst.add(xs.remove_at(0))`）；元素是文本时照旧直接放 |
-| `读出来的那一份是只读借用，不能交给要拿走的那个参数：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来` | 把 `xs[0]` 交给四种系统句柄的参数、`thread.start` 的第二个入参，或标准库那个收值的成员 | 交出去的是那一个位置，就先用摘出来的写法（`xs.remove_at(0)`）把它取到手 |
-| `g 标了返回类型 int，但有一条路没 return` | 存在未返回值的路径 | 补齐分支，或加结尾 `return` |
-| `裸的 null 不能当实参` | `console.print(null)` | 先声明一个带类型的空句柄再传 |
-| `null 只能和引用类型比，这里是 int` | 拿 `null` 比数值 | 与引用类型比较 |
-| `P 的字段 y 没给值：字面量要把字段列全` | `struct` 字面量漏字段 | 把字段写全 |
-| `new Counter 给了初值就得把字段给全，m 没给` | `new` 括号里漏字段 | 要么全给，要么整个括号留空 |
-| `struct 的字段只能放值类型、string 或另一个 struct，这里是 Note` | `struct` 存了引用类型 | 这段数据改用 `class` |
-| `struct A 的字段绕成了环` | 两个 `struct` 的字段互相指：`A` 里有 `B`，`B` 里又有 `A` | 拆开其中一处；`class` 的字段互相指是合法的，字段里存的是句柄 |
-| `Circle 没写出接口 Shape 声明的 area` | 接口方法没实现 | 补上实现 |
-| `Bag.add 的第 1 个参数该叫 v` | 实现里改了参数名 | 参数名照声明写 |
-| `接口里的方法声明不写 method，只写签名` | 接口里写了 `method` | 去掉 `method` |
-| `P 是 struct，写不了方法，所以不能继承带方法声明的接口 Shape` | `struct` 继承带方法的接口 | 换成 `class` |
-| `枚举成员 b 与 a 同值 5` | 两个成员同一个数 | 改成不同的数值 |
-| `switch 漏了 D 的成员，又没写 default` | 枚举没列全 | 补分支，或写 `default` |
-| `Shape 是接口名，不能当类型写` | 用接口名声明变量或参数 | 用 `class` 或 `struct`，要混装就用 `object` |
-| `int 不能 as 成 D` | 想把整数转成枚举 | 反过来：成员 `as int` 取出数值 |
-| `float 不能当 dict 的键：NaN 不等于自己，这个键永远查不中` | 浮点当键 | 改用 `int`、`string` 等 |
-| `throw 的码从 0 写到 9999，20000 落在语言自己那一段（10000 往上）` | 使用了属于语言的错误码区段 | 自己的码写在 `0` 到 `9999` |
-| `throw 是语句，只能自成一条，不能出现在取值的位置` | 把 `throw` 当表达式 | 写成独立的一条语句 |
-| `想要 "]"，实际看到 行尾` | 括号或引号没闭合 | 补上对应的闭合记号 |
+| `declaration of x requires an explicit type annotation` | 省了类型标注 | 写成 `let x:int = 1` |
+| `expected float, got int; types do not convert automatically` | 跨类型赋值 | 显式转换：`1 as float` |
+| `expected object, got Note; types do not convert automatically` | 忘了装箱 | `box.add(n as object)` |
+| `null cannot be boxed: boxing stores a value, and a null handle has none` | 写 `null as object` | 需要空的盒子时直接声明：`let p:object = null` |
+| `cannot box list<int>: a box holds class, struct, or value types; store each value separately` | 整个容器、`Json` 或 `bytes` 装箱（`Json 装不进盒子：…`、`bytes 装不进盒子：…` 只是类型名不同） | 一个一个装进去；要放一段文本或一棵 JSON 树，先包进一个 `class` |
+| `a box cannot contain list<int>: it cannot be boxed or unboxed` | 从盒子里往回拆容器、`Json` 或 `bytes`（`as dict<string, int>`、`as Json`、`as bytes` 也报这一句） | 盒子里只能拆 `class`、`struct` 与值类型 |
+| `the right operand of is must be a type that can be stored in a box` | 写 `x is list<int>`、`j is Json`、`b is bytes` 来询问 | 容器、`Json` 与 `bytes` 不会进入盒子，无法这样询问；只能询问 `class` 与 `struct` |
+| `operands of % must have the same type: float and int` | 混合类型运算 | 两侧写成同一类型 |
+| `length cannot count int: only list, dict, hashset, string, and bytes have a length` | 对别的类型使用 `length` | 只用于 `list`、`dict`、`hashset`、`string`、`bytes` 这五种类型；其他类型的长度需要自行统计 |
+| `byte can only hold 0-255, got 300` | 字面量超出 `byte` 的取值范围，`let b:byte = 300` 与 `300 as byte` 都会报这一句 | 改用 `int`，或把值改到 0 到 255 之内 |
+| `invalid identifier suffix on numeric literal 1e` | 写了科学计数法 | 写全：`1_000_000_000` |
+| `leading zero in integer literal 0644 is not allowed (octal literals are not supported)` | 写了八进制字面量 | 写十进制，或用 `0x` |
+| `shift count must be between 0 and 63, got 70` | 移位量写成了越界的常量 | `int` 用 0 到 63，`byte` 用 0 到 7；算出来的移位量无法在编译期判断，运行时抛出错误号 10021 |
+| `shift count must be a byte or an integer from 0 to 255, got int` | 移位量用了 `int` 的名字 | 换成 `byte` 的名字，或者直接写常量 |
+| `text.to_int_in_base radix must be written as a number literal, not a computed expression` | 进制参数给了变量或算式 | 直接写 `2`、`8`、`10`、`16` 中的一个数（`number.to_string_in_base` 规则相同） |
+| `number.to_string_in_base radix must be 2, 8, 10, or 16, got 12` | 进制写了这四个之外的数 | 换成 2、8、10、16，可用的进制只有这四个 |
+| `cannot assign to index of immutable string` | 想原地改字符 | 拼接出新文本 |
+| `cannot mutate nested reference through borrowed container element; extract it first` | 连续下标往下写或自增：`xs[0][0] = 7`、`a[0].v = 7`、`xs[0][0]++` | 先用 `remove_at` 把中间那一条摘出来，改完再放回去 |
+| `'x' is already declared in this scope` | 同层重名 | 换个名字 |
+| `'x' shadows an outer declaration` | 块内遮蔽外层名称 | 改用一个含义明确的新名字 |
+| `duplicate member 'x' (previously declared at line 2)` | 字段与方法重名 | 二者改一个 |
+| `undefined name 's'` | 用了循环变量的作用域之外 | 在循环内使用，或另存一份 |
+| `imported 'h' is unused` | 引入了没用上的名字 | 删除这条引入 |
+| `'./util.nf' does not export 'hidden'` | 对方没写 `export` | 请对方 `export`，或本文件自己实现 |
+| `'./libs/greet/greet.nf' belongs to a package; use 'import <alias> from "..."' instead of named imports` | 用花括号去引 `libs/` 里的包 | 改走整块引入：`import greet from "libs/greet"`，再写 `greet.Pair` |
+| `package file cannot import '../../util.nf' from outside its own package` | 包里的文件引入了工程里的文件 | 把这个文件移进包里；要用的数据由工程一侧作为参数传入 |
+| `package entry file cannot export type 'Pair' from another package` | 门面把依赖里的类型写进了参数、返回值、字段或别名 | 换成这个包自己定义的类型 |
+| `package 'greet' member 'priv' is not exported` | `greet.priv` 取的是包里没写 `export` 的那个 `const` | 请包作者补上 `export`；包没导出的数在包外面用不了 |
+| `greet member counter is 'export shared': it is shared only inside the package and cannot be read outside` | `greet.counter` 取的是一个 `export shared` 的名字 | 读不到，也写不进去：`shared` 是同一个包里几个文件共用的一个变量。要给外面用，由包里写一个函数把内容取出来 |
+| `LIMIT is a package-exported number and cannot be called` | 把包导出的 `const` 当函数调用：`greet.LIMIT()` | 去掉括号，它就是一个数：`console.print(greet.LIMIT)` |
+| `cannot assign to const 'greet.LIMIT'` | 往包导出的数里写：`greet.LIMIT = 3` | 只能读。要一份外面能改的值，得由包里导出一个函数来改它自己的 `let` |
+| `cannot increment or decrement const 'greet.LIMIT'` | `greet.LIMIT++`、`greet.LIMIT--` | 同上：这一句改的仍然是一个 `const` |
+| `relative import "./util.nf" requires braces (use 'import { name } from ...')` | 不带花括号去引入本地文件 | 工程里的文件用花括号列出名字 |
+| `named import path 'libs/greet' must start with './' or '../'; use 'import <alias> from "..."' to import a package` | 花括号后面写了不带前缀的裸路径 | 引入本地文件时补上 `./`；引入包时改用整块引入的写法 |
+| `a has already been handed out, this name cannot be written again` | 引用类型的值已交出又用原名（`class`、容器、句柄） | 这类没有现成拷贝：重新读取，或在交出前把要留的内容抄进别的字段或变量 |
+| `s is a read-only borrow from iteration and cannot be passed as an argument` | 把遍历交出的那一个元素交给四种系统句柄的参数，或 `thread.start` 的第二个入参 | 遍历给的名字只在这一轮里借用一次；要交出去就 `items.remove_at(位置)` 摘出来再交，或者自己写一个函数去处理这一轮 |
+| `o handed out by iteration is a read-only borrow; its contents cannot be handed out` | 把遍历交出的那个对象里的可变字段读出来带走（`cs2.add(o.item)`、`return o.item`） | 逐层读取可以（`o.item.n`）；要带走那一份，由字段所属的那个类型自己的方法摘，或者在调用处把整个对象交出来 |
+| `o handed out by iteration is a read-only borrow and cannot be handed out` | `return o`、`let x:Bag = o` | 遍历给的名字只借这一轮那一个元素；要留就 `cs.remove_at(位置)` 摘出来 |
+| `'this' is a read-only borrow of the method receiver and cannot be handed out` | `return this` | 在方法里 `new` 一个新对象返回 |
+| `'this' is a read-only borrow of the method receiver and cannot be passed as an argument` | 把 `this` 当实参传出 | 交出需要的字段即可 |
+| `bag is an 'export shared' name and can only be used in place, not passed as an argument` | 交出了共享名称 | 就地读写，或写一个函数去操作它 |
+| `parameter s is a read-only borrow and cannot be handed out` | 把参数 `return` 给调用方，或者把它接给另一个名称 | 实参一律是只读借用，那一个位置不接手；要留一份就当场造一个新的，或者由调用方自己把它写进一个位置 |
+| `parameter s is a read-only borrow and cannot be passed to a parameter that takes ownership` | 把借来的值交进一个会接手的位置：四种系统句柄的参数、`thread.start` 的第二个入参、标准库那个收值的成员 | 被调方只读一遍的话不用改写法；真要交出去，由原来那个持有者在调用处写 |
+| `parameter s is a read-only borrow; its contents cannot be handed out` | 把借来的对象里那个可变字段读出来带走（`return s.item`） | 逐层读取可以（`s.item.n`）；要带走那一份，由字段所属的那个类型自己的方法写 `return item`，或者在调用处把整个对象交出来 |
+| `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at` | 把 `let one:Bag = xs[0]`、`return d[键]` 这一类写出来：读容器的一个位置读到的是借来的那一份 | 从容器里摘出来（`xs.remove_at(0)`、`d.take(键)`、`doc.take("a")`）；元素是文本时直接接给一个名字就行，那一块是共用的 |
+| `cannot pass read-only borrow to another thread; extract ownership with remove_at, take, or take_at` | 把 `xs[0]`、`d[键]` 这一类读出来的值当 `thread.start` 的第二个入参交出去 | 先摘出来（`xs.remove_at(0)`、`d.take(键)`）再交，或者由持有它的那一个名字直接交出去 |
+| `cannot store read-only borrow into container; extract ownership with remove_at, take, or take_at` | `dst.add(xs[0])`、`d[ks[0]] = 7`、`new C(f: xs[0])` 这一类把一个从容器里读出来的可变值交进另一个位置 | 从原来的容器里摘出来再放（`dst.add(xs.remove_at(0))`）；元素是文本时照旧直接放 |
+| `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take` | 把 `xs[0]` 交给四种系统句柄的参数、`thread.start` 的第二个入参，或标准库那个收值的成员 | 交出去的是那一个位置，就先用摘出来的写法（`xs.remove_at(0)`）把它取到手 |
+| `missing return in 'g' (expected int)` | 存在未返回值的路径 | 补齐分支，或加结尾 `return` |
+| `a bare null cannot be passed as an argument: null has no type and the parameter has no declared type. test for null with x == null; to print a null handle, give it a type first (let none: Bag = null)` | `console.print(null)` | 先声明一个带类型的空句柄再传 |
+| `null can only be compared with a reference type, got int` | 拿 `null` 比数值 | 与引用类型比较 |
+| `P's field y was not given a value: a literal must list all fields` | `struct` 字面量漏字段 | 把字段写全 |
+| `new Counter with initializers must set every field; m is missing` | `new` 括号里漏字段 | 要么全给，要么整个括号留空 |
+| `struct field must be a value type, string, or struct, got Note` | `struct` 存了引用类型 | 这段数据改用 `class` |
+| `circular field dependency in struct 'A'` | 两个 `struct` 的字段互相指：`A` 里有 `B`，`B` 里又有 `A` | 拆开其中一处；`class` 的字段互相指是合法的，字段里存的是句柄 |
+| `type 'Circle' does not implement interface 'Shape': missing method 'area'` | 接口方法没实现 | 补上实现 |
+| `method 'Bag.add' parameter 1 must be named 'v'` | 实现里改了参数名 | 参数名照声明写 |
+| `interface method declaration must omit 'method' keyword` | 接口里写了 `method` | 去掉 `method` |
+| `struct 'P' cannot implement interface 'Shape' because structs cannot have methods` | `struct` 继承带方法的接口 | 换成 `class` |
+| `enum member 'b' has the same value as 'a' (5)` | 两个成员同一个数 | 改成不同的数值 |
+| `non-exhaustive switch on enum 'D'; add missing cases or 'default'` | 枚举没列全 | 补分支，或写 `default` |
+| `interface 'Shape' cannot be used as a concrete value or variable type` | 用接口名声明变量或参数 | 用 `class` 或 `struct`，要混装就用 `object` |
+| `cannot convert int to D with as` | 想把整数转成枚举 | 反过来：成员 `as int` 取出数值 |
+| `type float cannot be used as dict key: float keys are not allowed because NaN != NaN` | 浮点当键 | 改用 `int`、`string` 等 |
+| `throw codes must be between 0 and 9999, 20000 is in the language-reserved range (10000 and above)` | 使用了属于语言的错误码区段 | 自己的码写在 `0` 到 `9999` |
+| `throw is a statement and cannot appear in an expression position` | 把 `throw` 当表达式 | 写成独立的一条语句 |
+| `expected "]", found newline` | 括号或引号没闭合 | 补上对应的闭合记号 |
 
 ## 类型与标注
 
@@ -149,7 +149,7 @@ let j:Json = json.parse("1")
 console.print(j is Json)    // 报：the right operand of is must be a type that can be stored in a box
 ```
 
-`as` 的方向也会检查：`enum` 只能取出数值，不能从整数转回枚举。`100 as Err` 报 `int 不能 as 成 Err`。
+`as` 的方向也会检查：`enum` 只能取出数值，不能从整数转回枚举。`100 as Err` 报 `cannot convert int to Err with as`。
 
 ## 名字与作用域
 
@@ -158,7 +158,7 @@ let x:int = 1
 let x:int = 2    // 报：'x' is already declared in this scope
 ```
 
-外层已有 `x` 时，块内再声明一个 `x` 同样不允许，报的是 `x 与外层的名字重名：不做内层顶掉外层`。
+外层已有 `x` 时，块内再声明一个 `x` 同样不允许，报的是 `'x' shadows an outer declaration`。
 
 同一个 `class` 里字段和方法共用一个名字空间：
 
@@ -184,7 +184,7 @@ import { h } from "./util.nf"    // 报：imported 'h' is unused
 console.print(1)
 ```
 
-名字在来源文件里没有 `export` 时引入不了，报的是 `./util.nf 里没有导出 hidden`。
+名字在来源文件里没有 `export` 时引入不了，报的是 `'./util.nf' does not export 'hidden'`。
 
 ## 包
 
@@ -385,7 +385,7 @@ total(7)
 
 借来的那一份可以顺着读，包括装箱与拆箱：`for (o:object in box)` 里写 `(o as Note).body` 能通过检查，盒子与容器那个位置都不改动。
 
-要把它收进一个名字、写进字段、`return` 出去或者放进容器的一个位置，报 `读出来的那一份是只读借用，不能收到名字里、写进字段或者交给调用方：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来`。
+要把它收进一个名字、写进字段、`return` 出去或者放进容器的一个位置，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`。
 
 真要接手那一份就先把它从容器里摘出来：`let one:object = box.remove_at(i)`，再对 `one` 用 `as`。文本只要读一份留下来，接给一个名字就行：`let name:string = box[i]`，两处共用同一块。
 
@@ -421,11 +421,11 @@ class Bag {
 
 `this as object` 顺着读可以（`return (this as object) is Bag` 这一种能通过检查）。
 
-把装出来的那一份收进名字或 `return` 出去，报 `读出来的那一份是只读借用，不能收到名字里、写进字段或者交给调用方：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来`。
+把装出来的那一份收进名字或 `return` 出去，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`。
 
-把 `this` 当参数交出去报 `this 是方法接收者的只读借用，不能交给参数`。要交出一个对象，就用 `new` 新建一个再返回。
+把 `this` 当参数交出去报 `'this' is a read-only borrow of the method receiver and cannot be passed as an argument`。要交出一个对象，就用 `new` 新建一个再返回。
 
-`export shared` 的名称只能就地用，交给自己写的函数或方法的参数（那只是只读借用）也照样报 `bag 是 export shared 的名字，只能就地用，不能当参数交出去`。
+`export shared` 的名称只能就地用，交给自己写的函数或方法的参数（那只是只读借用）也照样报 `bag is an 'export shared' name and can only be used in place, not passed as an argument`。
 
 ## 函数与返回值
 
@@ -458,7 +458,7 @@ struct P {
 let p:P = P { x: 1 }    // 报：P's field y was not given a value: a literal must list all fields
 ```
 
-`class` 用括号给初值时规则相同，报的是 `new Counter 给了初值就得把字段给全，m 没给`。
+`class` 用括号给初值时规则相同，报的是 `new Counter with initializers must set every field; m is missing`。
 
 `struct` 的字段只允许值类型、`string` 与另一个 `struct`：
 
@@ -488,7 +488,7 @@ class Circle base Shape {
 }    // 报：type 'Circle' does not implement interface 'Shape': missing method 'area'
 ```
 
-接口里写 `add(v:int):int`，实现写成 `add(w:int):int` 报 `Bag.add 的第 1 个参数该叫 v`。
+接口里写 `add(v:int):int`，实现写成 `add(w:int):int` 报 `method 'Bag.add' parameter 1 must be named 'v'`。
 
 接口自己的方法声明不写 `method`：
 
@@ -498,7 +498,7 @@ interface Adder {
 }
 ```
 
-`struct` 不能继承带方法声明的接口，报的是 `P 是 struct，写不了方法，所以不能继承带方法声明的接口 Shape`。
+`struct` 不能继承带方法声明的接口，报的是 `struct 'P' cannot implement interface 'Shape' because structs cannot have methods`。
 
 ```nf-bad
 struct A {
@@ -512,9 +512,9 @@ struct B {
 console.print(1)    // 报：circular field dependency in struct 'A'
 ```
 
-环报在完成环形引用的那个字段上，一个环只报一次。报出的类型名是环上最短的名字，所以 `A` 与 `B` 互相引用时报的是 `struct A 的字段绕成了环`。
+环报在完成环形引用的那个字段上，一个环只报一次。报出的类型名是环上最短的名字，所以 `A` 与 `B` 互相引用时报的是 `circular field dependency in struct 'A'`。
 
-`enum` 成员不许同值：`enum D { a = 5, b = 5 }` 报 `枚举成员 b 与 a 同值 5`。
+`enum` 成员不许同值：`enum D { a = 5, b = 5 }` 报 `enum member 'b' has the same value as 'a' (5)`。
 
 ## 语句与表达式
 
@@ -537,7 +537,7 @@ throw (20000, "x")    // 报：throw codes must be between 0 and 9999, 20000 is 
 let x:int = throw (100, "a")    // 报：throw is a statement and cannot appear in an expression position
 ```
 
-`exit` 的码遵守同一条规则：`exit (10000, "不对")` 报 `exit 的码从 0 写到 9999，10000 落在语言自己那一段（10000 往上）`。这个错误同样发生在编译期，程序不会开始运行。`exit (0, "跑完了")` 是允许的写法：打印一句话，再正常结束。
+`exit` 的码遵守同一条规则：`exit (10000, "不对")` 报 `exit codes must be between 0 and 9999, 10000 is in the language-reserved range (10000 and above)`。这个错误同样发生在编译期，程序不会开始运行。`exit (0, "跑完了")` 是允许的写法：打印一句话，再正常结束。
 
 ```nf-bad
 console.print(1 << 70)    // 报：shift count must be between 0 and 63, got 70
@@ -575,11 +575,11 @@ let xs:list<list<int>> = [[1, 2]]
 xs[0][0] = 7    // 报：cannot mutate nested reference through borrowed container element; extract it first
 ```
 
-接口名称不能出现在需要类型的地方（变量、参数、返回值、容器元素）：报的是 `Shape 是接口名，不能当类型写`。
+接口名称不能出现在需要类型的地方（变量、参数、返回值、容器元素）：报的是 `interface 'Shape' cannot be used as a concrete value or variable type`。
 
-装箱必须写出来：`box.add(n)` 里 `n` 是 `Note`，报 `这里要的是 object，给的是 Note；类型之间不自动转换`，要写 `box.add(n as object)`。
+装箱必须写出来：`box.add(n)` 里 `n` 是 `Note`，报 `expected object, got Note; types do not convert automatically`，要写 `box.add(n as object)`。
 
-少一个右括号属于词法错误：`let a:list<string> = ["x"` 报 `想要 "]"，实际看到 行尾`。改法是补上对应的闭合记号。
+少一个右括号属于词法错误：`let a:list<string> = ["x"` 报 `expected "]", found newline`。改法是补上对应的闭合记号。
 
 ## 运行期抛出的错误
 
@@ -663,7 +663,7 @@ try {
 | 10113 | 应答的压缩正文解不开：`Content-Encoding` 说是 `deflate`，正文却不是合法的 deflate 流 | 能 |
 | 10114 | 这一棵 `Json` 不是那一种形状：数组的动作（`add`、`insert_at`、`remove_at`）打在对象上，或者对象的动作（`set`、`remove`）打在数组上 | 能 |
 
-10100 段前十行里，`10100` 到 `10105` 这六行的消息一律带上系统返回的原始号码，形如 `出错了（10101）：连不上这个地址（系统的号码 10061）`。
+10100 段前十行里，`10100` 到 `10105` 这六行的消息一律带上系统返回的原始号码，形如 `error (10101): cannot connect to this address (system code 10061)`。
 
 `10106` 到 `10109` 那四行是 `http.request` 自己给的，消息里带的是这一层自己算出来的数：上限、第几行、写进去的方法名。
 
@@ -673,13 +673,13 @@ try {
 
 winsock 与 winhttp 各有上千个错误号，逐个分配编号会让这张表过长；一个系统号码都不带，读者又只能靠猜测定位原因。折算表与段位表的内容相同，改一处要同步改另一处。
 
-10110 与 10111 这两行的消息同样带系统号码（`出错了（10111）：起不来那个程序（系统的号码 2）`）。10112 的消息由语言自行统计得出，系统没有给号码。
+10110 与 10111 这两行的消息同样带系统号码（`error (10111): failed to start process (system code 2)`）。10112 的消息由语言自行统计得出，系统没有给号码。
 
-线程这一档的 10096 走的是同一条拼装：`起不来那条线程（系统的号码 N）`，句子在 `compiler/internal/runtime/thread.go:98`。10095 与 10112 一样由语言自己数出来。
+线程这一档的 10096 走的是同一条拼装：`cannot start this thread (system code N)`。10095 与 10112 一样由语言自己数出来。
 
 表里只有 10093 无法被捕获。栈耗尽之后，释放已经建好的值和跳回 `catch` 都还要使用栈，而耗尽的正是栈本身。
 
-所以这个错误不做清理，也不交给 `catch`：屏幕上打印 `出错了（10093）：调用套得太深，栈用完了`，返回操作系统的数是 `1`。
+所以这个错误不做清理，也不交给 `catch`：屏幕上打印 `error (10093): call nesting too deep, stack exhausted`，返回操作系统的数是 `1`。
 
 栈的大小是 8 MiB。编译产物与 `nf 文件.nf` 直接运行申请同样大小的栈，同一段代码无论走哪条路径，都在同样的深度耗尽。
 
@@ -694,7 +694,7 @@ winsock 与 winhttp 各有上千个错误号，逐个分配编号会让这张表
 错误始终无人捕获时，程序终止，屏幕上先是一行消息，下面跟着整条调用链，返回操作系统的数是 `1`：
 
 ```text
-出错了（10031）：下标越界（在 main.nf 8:12）
+error (10031): index out of bounds (at main.nf 8:12)
     main.nf 8:12 read_age
     main.nf 14:12 to_float
     main.nf 16:5 main.nf

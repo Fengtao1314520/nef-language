@@ -286,7 +286,7 @@ let all:list<string> = build()
 console.print(length(all))  // 2
 ```
 
-抛出异常与正常执行完毕采用同一套清理流程：`throw` 让当前函数立即结束，该函数作用域内的值仍然按反序释放。因此语言不需要 `finally`。
+抛出异常与正常执行完毕采用同一套清理流程：`throw` 让当前函数立即结束，该函数作用域内的值仍然按反序释放。语言另外提供 `finally`，让清理在抛出与正常返回两条路上都执行，规则见[出错的时候](/reference/041_errors)。
 
 `exit (code, message)` 也不会跳过释放，它只终止尚未执行的代码。
 

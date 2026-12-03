@@ -77,6 +77,10 @@ func siteArgNames(s string) ([]string, bool) {
 
 // siteParamKey converts a call shape on the site into a landing point name in this table.
 func siteParamKey(prefixes []string, shape string) (string, bool) {
+	// The explicit type argument in json.to_value<T>(doc) is not a parameter name.
+	if i := strings.IndexByte(shape, '<'); i >= 0 {
+		shape = shape[:i]
+	}
 	if _, ok := stdParamNames[shape]; ok && strings.IndexByte(shape, '.') < 0 {
 		return shape, true // `length` - a single-name kind
 	}
@@ -96,7 +100,7 @@ func TestSiteSignaturesUseTheParamNames(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "site", "stdlib")
 	files, err := filepath.Glob(filepath.Join(dir, "*.md"))
 	if err != nil {
-		t.Fatalf("列出站上标准库那十四页失败：%v", err)
+		t.Fatalf("列出站上标准库那十五页失败：%v", err)
 	}
 	sort.Strings(files)
 	written := 0
@@ -152,11 +156,11 @@ func TestSiteSignaturesUseTheParamNames(t *testing.T) {
 		t.Fatalf("only compared %d signatures, the thirteen site pages were probably not read in (recognized %d shapes)", written, total)
 	}
 
-	// Conversely: every action in this table must be written at least once in the fourteen site
+	// Conversely: every action in this table must be written at least once in the fifteen group
 	// pages
 	all, err := filepath.Glob(filepath.Join(dir, "*.md"))
 	if err != nil {
-		t.Fatalf("列出站上标准库那十四页失败：%v", err)
+		t.Fatalf("列出站上标准库那十五页失败：%v", err)
 	}
 	var text strings.Builder
 	for _, f := range all {
@@ -167,21 +171,16 @@ func TestSiteSignaturesUseTheParamNames(t *testing.T) {
 		text.Write(raw)
 	}
 	body := text.String()
-	// This compiler-only change cannot edit site/. The json.to_value row is tracked separately;
-	// every other signature still has to be written on one of the fourteen pages.
-	siteParamExempt := map[string]bool{"json.to_value": true, "process.run": true}
 	for key, want := range stdParamNames {
-		if siteParamExempt[key] {
-			continue
-		}
-		if strings.Contains(body, key+"(") {
+		// json.to_value carries an explicit type argument, so its site row is json.to_value<T>(doc).
+		if strings.Contains(body, key+"(") || strings.Contains(body, key+"<") {
 			continue
 		}
 		_, tail, _ := strings.Cut(key, ".")
 		if strings.Contains(body, "."+tail+"(") {
 			continue
 		}
-		t.Errorf("params.go 上的 %s（参数 (%s)）在站上那十四页里一处都没写到", key, strings.Join(want, ", "))
+		t.Errorf("params.go 上的 %s（参数 (%s)）在站上那十五页里一处都没写到", key, strings.Join(want, ", "))
 	}
 	t.Logf("站上认到 %d 处调用形状，逐字比对 %d 处；params.go 的 %d 条动作在站上都有对应的一行", total, written, len(stdParamNames))
 }

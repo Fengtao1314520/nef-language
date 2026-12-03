@@ -4398,6 +4398,10 @@ func (c *fc) textFunc(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 		"text.from_base64":         "@b64_decode",
 		"text.escape_json":         "@str_json_escape",
 		"bytes.from_base64":        "@bytes_b64_decode",
+		"bytes.deflate_compress":   "@bytes_deflate_compress",
+		"bytes.deflate_decompress": "@bytes_deflate_decompress",
+		"bytes.gzip_compress":      "@bytes_gzip_compress",
+		"bytes.gzip_decompress":    "@bytes_gzip_decompress",
 	}[ref.Std]
 	if fn == "" {
 		return nil, t, fmt.Errorf("unsupported standard library call %s in backend", ref.Std)
@@ -4445,7 +4449,8 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 		"math.pi", "math.sine", "math.cosine", "math.natural_log", "math.random_float",
 		"math.tangent", "math.arctangent", "math.log_base_10", "math.exponential", "math.sign", "math.set_seed":
 		return c.mathAction(x, ref, t)
-	case "text.to_int_in_base", "number.to_string_in_base", "text.from_bytes", "text.to_base64", "text.from_base64", "text.escape_json", "bytes.from_base64":
+	case "text.to_int_in_base", "number.to_string_in_base", "text.from_bytes", "text.to_base64", "text.from_base64", "text.escape_json", "bytes.from_base64",
+		"bytes.deflate_compress", "bytes.deflate_decompress", "bytes.gzip_compress", "bytes.gzip_decompress":
 		return c.textFunc(x, ref, t)
 	case "time.now", "time.elapsed":
 		// These two take no arguments and return an integer and a float respectively (floats return in xmm0; the emitter recognizes RT).

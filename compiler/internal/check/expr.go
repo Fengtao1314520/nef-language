@@ -1664,7 +1664,7 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 		var got []Type
 		for i, a := range call.Args {
 			if mm.sig.VarArg {
-				// Variadic arguments (for now only console.print) have no typed parameter slots: `length(whole container)` and `console.print(container)`
+				// Variadic arguments (console.print and console.print_error) have no typed parameter slots: `length(whole container)` and `console.print(container)`
 				// now both work - the runtime type descriptor table and the printer resolve shapes at lowering, so the checker need not restrict them.
 				// A bare `null` and a call that returns nothing are rejected at compile time: there is no position with a declared type on this kind of destination,
 				// so that argument must bring its own value in.
@@ -2710,7 +2710,7 @@ func (c *Checker) stdCall(call *ast.Call, name string, sig stdSig) Type {
 	}
 	var got []Type
 	if sig.vararg {
-		// The variadic side (for now only console.print) has no typed parameter slots; every argument carries its own shape.
+		// The variadic side (console.print and console.print_error) has no typed parameter slots; every argument carries its own shape.
 		for _, a := range call.Args {
 			t := c.expr(a)
 			if t.Kind == Null {

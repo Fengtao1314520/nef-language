@@ -37,6 +37,25 @@ func TestBorrowTableGrows(t *testing.T) {
 	}
 }
 
+// TestBorrowTablePastOnePage drives the table well past the first VirtualAlloc page. A
+// request that stops at the recorded capacity looks fine while the page still has room,
+// then writes straight over the end of the allocation; reading the last slot catches it.
+func TestBorrowTablePastOnePage(t *testing.T) {
+	d := newDrv(t)
+	for i := 0; i < 400; i++ {
+		d.a.MovImm(x64.RCX, int64(1000+i))
+		d.call("@borrow_add")
+	}
+	d.a.MovLoad(x64.RAX, x64.R12, runtime.StateAt("borrowTable"))
+	d.a.MovLoad(x64.RCX, x64.RAX, 399*16)
+	d.call("@put_int")
+	d.nl()
+	got, code := run(t, d.finish(t, 0))
+	if got != "1399\n" || code != 0 {
+		t.Fatalf("borrow slot 399 = %q code=%d, want 1399", got, code)
+	}
+}
+
 // TestBorrowedBlockThrowNamesBorrowSite checks the second half of the 16-byte slot: a
 // 10097 must name the call that borrowed the block, even after the current position has
 // moved on to the release point.

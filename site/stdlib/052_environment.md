@@ -8,7 +8,7 @@
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `environment.get(name)` | `string` | 10061 | 读取一个环境变量。不存在这个变量时抛 10061 号（`没有这个环境变量`），不返回 `""`，也不返回 `null` |
+| `environment.get(name)` | `string` | 10061 | 读取一个环境变量。不存在这个变量时抛 10061 号（`no such environment variable`），不返回 `""`，也不返回 `null` |
 | `environment.set(name, value)` | 没有 | 10060 | 设置一个环境变量，只对本程序有效。名字过长或带 `=` 时抛 10060 号 |
 | `environment.unset(name)` | 没有 | 10060 | 删除一个环境变量，也只对本程序有效。变量本来就不存在时不做任何事、不抛出错误；只有名字非法、系统调用不接受时（比如带 `=`）才抛 10060 号 |
 | `environment.names()` | `list<string>` | 不抛 | 列出当前进程所有环境变量的名字，只有名字没有值；顺序照系统给的，不保证按字母排 |
@@ -64,7 +64,7 @@ console.print(or_default("一定没有的变量名", "用默认值"))   // 用�
 
 ## 两处容易出错
 
-`environment.get` 在变量不存在时抛 10061 号（`没有这个环境变量`），既不返回 `""`，也不返回 `null`。
+`environment.get` 在变量不存在时抛 10061 号（`no such environment variable`），既不返回 `""`，也不返回 `null`。
 
 要一个备用值，就自己用 `try` 与 `catch` 包住这次读取，上面示例里的 `or_default` 用的就是这种写法。
 

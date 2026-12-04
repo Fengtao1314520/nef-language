@@ -41,11 +41,9 @@ const (
 	codeStreamHandle = 10120 // null, stale or already closed HttpStream handle
 	codeStreamRead   = 10121 // WinHttpReadData failed
 	codeStreamFull   = 10122 // handle table could not grow
-	codeStreamHdrs   = 10123 // the header query on this stream failed
 
 	streamChunkSlots = 128 // entries per stable VirtualAlloc chunk
 	streamEntryBytes = 32  // session, connection, request, generation
-	streamHdrBlock   = 24  // scratch cell: status, headers, body
 )
 
 // httpStreamData registers the directory, its lock and the four English sentences.
@@ -55,7 +53,6 @@ func httpStreamData(put func(name string, bs []byte)) {
 	put("sStreamBad", strObject("this HTTP stream is closed or no longer valid"))
 	put("sStreamRead", strObject("cannot read the HTTP response body"))
 	put("sStreamFull", strObject("too many open HTTP streams"))
-	put("sStreamHdrs", strObject("cannot read the HTTP response headers"))
 }
 
 // streamCloseThree closes the three WinHTTP handles held in frame slots. Every
@@ -453,13 +450,11 @@ func httpStreamHeader(b *rt) {
 	b.get(x64.RCX, sReq)
 	a.MovStore(x64.R10, 0, x64.RCX)
 
-	// A raw 24-byte scratch cell is enough: @http_headers writes status, headers
-	// and body slots at offsets 0, 8 and 16; only the middle one is read here.
-	a.MovImm(x64.RCX, streamHdrBlock)
-	a.Mov(x64.RDX, x64.R9)
-	b.call("@alloc")
-	b.put(sScr, x64.RAX)
-	b.get(x64.RCX, sScr)
+	// A 24-byte Response block on this frame is enough: @http_headers writes status,
+	// headers and body slots at offsets 0, 8 and 16; only the middle one is read here.
+	// It used to be @alloc'd, which leaked it whenever @http_headers threw.
+	a.LeaMem(x64.RCX, x64.RBP, -128)
+	b.put(sScr, x64.RCX)
 	b.call("@http_headers")
 
 	// Success: hand the handles back to the same stable table entry.
@@ -491,8 +486,6 @@ func httpStreamHeader(b *rt) {
 	b.put(sValue, x64.RAX)
 	b.get(x64.RCX, sList)
 	b.call("@http_header_list_free")
-	b.get(x64.RCX, sScr)
-	b.call("@free_guarded")
 	b.get(x64.RAX, sValue)
 	b.epilogue()
 

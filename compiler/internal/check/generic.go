@@ -208,8 +208,12 @@ func (c *Checker) drainPending(onlyPath string) {
 			where := " (queue empty)"
 			if len(c.pending) > 0 {
 				b := c.pending[0]
+				name := b.fn.NameText
+				if len(name) > 120 {
+					name = name[:120] + "..."
+				}
 				where = fmt.Sprintf(" (%s:%d:%d in %s)",
-					b.file.Path, b.fn.Where().Line, b.fn.Where().Col, b.fn.NameText)
+					b.file.Path, b.fn.Where().Line, b.fn.Where().Col, name)
 			}
 			panic("internal compiler error: generic instantiation queue did not converge" + where)
 		}
@@ -259,6 +263,22 @@ func (c *Checker) checkOnePendingBody(b pendingBody) {
 	c.popTypeEnv()
 }
 
+// maxInstantiationDepth bounds how deeply type arguments may nest before the checker refuses
+// to instantiate another round. It is far above anything a person writes (list<dict<string,
+// list<int>>> is four levels) and far below the point where the queue would exhaust memory.
+const maxInstantiationDepth = 32
+
+// typeNestDepth counts the levels of type arguments: int is 1, list<int> is 2.
+func typeNestDepth(t Type) int {
+	deepest := 0
+	for _, a := range t.Args {
+		if n := typeNestDepth(a); n > deepest {
+			deepest = n
+		}
+	}
+	return deepest + 1
+}
+
 // instantiateCallable resolves or creates a monomorphized instance of a generic function or method,
 // using explicit type arguments when written or inferring them from value argument types.
 func (c *Checker) instantiateCallable(tmplFile *ast.File, baseKey string, tmplFn *ast.Func, outer map[string]Type, ownerKey string, explicit []ast.Type, argTypes []Type, where ast.Pos) (funcInfo, bool) {
@@ -296,6 +316,15 @@ func (c *Checker) instantiateCallable(tmplFile *ast.File, baseKey string, tmplFn
 				return funcInfo{}, false
 			}
 			args = append(args, t)
+		}
+	}
+	// A generic body that passes a larger type to itself (f<T> calling f<list<T>>) creates a
+	// new instance every round. Nothing about the program is invalid at any single step, so
+	// the queue never empties; stop at a nesting depth instead of running out of memory.
+	for _, a := range args {
+		if typeNestDepth(a) > maxInstantiationDepth {
+			c.fail(where, "generic instantiation nests type arguments more than %d levels deep", maxInstantiationDepth)
+			return funcInfo{}, false
 		}
 	}
 	key := baseKey + callableSuffix(args)

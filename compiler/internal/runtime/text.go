@@ -257,7 +257,7 @@ func strSplit(b *rt) {
 	b.put(xM, x64.RAX)
 
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagStringRC)
+	a.MovImm(x64.RDX, tagString) // a text list: tagString also selects content comparison for its elements
 	b.call("@list_new")
 	b.put(xOut, x64.RAX)
 	a.MovImm(x64.RAX, 0)

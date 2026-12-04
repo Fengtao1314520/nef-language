@@ -1308,8 +1308,12 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		c.f.Emit(&ir.Mov{D: recv, S: ir.K(0), T: ir.TInt})
 		return nil, t, nil
 	case "thread.number":
-		// The thread handle slot already stores the thread-table index.
-		return recv, t, nil
+		// The handle's low 32 bits are the table slot; the high half is the generation and
+		// stays out of the documented number.
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@thread_number", Args: []ir.Val{recv},
+			FT: []ir.T{ir.TInt}, RT: ir.TInt})
+		return d, t, nil
 	case "thread.wait":
 		// Join the worker thread, retrieve its return value, and zero `recv` so scope-exit
 		// cleanup skips a second `@thread_join`.
@@ -3351,7 +3355,7 @@ func (c *fc) box(v ir.Val, vt check.Type) (ir.Val, check.Type, error) {
 	}
 	if vt.Kind == check.Struct {
 		// A struct block header already carries its own runtime type tag (written by @alloc at creation),
-		// so boxing simply passes the same handle on; is and as read the tag and need no extra layer
+		// so boxing passes the same handle on; is and as read the tag and need no extra layer
 		return v, obj, nil
 	}
 	d := c.f.Temp()

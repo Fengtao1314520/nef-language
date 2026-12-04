@@ -41,7 +41,7 @@ console.print(b.n)             // 1
 
 执行到第二行，`a` 已不再是持有者。
 
-此时再写 `console.print(a.n)`，编译器的原文是 `a 已经交出去了，这个名字不能再写`。
+此时再写 `console.print(a.n)`，编译器的原文是 `a has already been handed out, this name cannot be written again`。
 
 ```nf-bad
 class Bag {

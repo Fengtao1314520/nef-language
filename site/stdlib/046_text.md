@@ -29,16 +29,16 @@
 | `s.starts_with(prefix)`、`s.ends_with(suffix)` | `boolean` | 不抛 | 判断文本是否以指定内容开头或结尾；指定内容为空时，两端都算符合 |
 | `s.pad_start(width, padding)`、`s.pad_end(width, padding)` | `string` | 不抛 | 在一端补齐到指定宽度。宽度按码点计数，与 `length` 的计数标准一致；原有文本已经达到指定宽度时按原样返回一份新文本；填充内容不足时重复取用，最后一次只截取填满宽度所需的长度 |
 | `s.replace(from, to)` | `string` | 不抛 | 替换查找到的内容，生成一段新文本 |
-| `s.slice(start, end)` | `string` | 10031 | 截取一段文本，含起点、不含终点；下标为负、`start > end`、`end` 超出长度这三种情况都抛 10031 号（`下标越界`） |
+| `s.slice(start, end)` | `string` | 10031 | 截取一段文本，含起点、不含终点；下标为负、`start > end`、`end` 超出长度这三种情况都抛 10031 号（`index out of bounds`） |
 | `s.to_list()` | `list<unicode>` | 不抛 | 把文本拆成码点列表 |
-| `text.to_int(text)` | `int` | 10012、10013 | 把文本解析成整数；无法解析时抛 10012 号（`文本读不成数字`），数太大装不进 `int` 时抛 10013 号 |
+| `text.to_int(text)` | `int` | 10012、10013 | 把文本解析成整数；无法解析时抛 10012 号（`text does not parse as a number`），数太大装不进 `int` 时抛 10013 号 |
 | `s.last_index_of(needle)` | `int` | 不抛 | 从末尾向前查找，返回要找的内容最后一次出现时的码点位置；一处都没有时返回 `-1`。要查找的是空文本时返回 `length(s)`，空文本算在末尾，与 `index_of` 返回 `0`（空文本算在开头）互相对应 |
 | `s.trim_start()`、`s.trim_end()` | `string` | 不抛 | 只去除一端的空白。哪些字符算空白与 `trim` 完全相同，都是空格、`\t`、`\n`、`\v`、`\f`、`\r` 这六个字节。整串都是空白就返回空文本 |
 | `s.repeat(count)` | `string` | 10013 | 把自身重复 `count` 遍。`count` 为 `0` 或负数时返回空文本，不抛出错误；结果长度大到算不出来时抛 10013 号 |
 | `s.to_bytes()` | `bytes` | 不抛 | 返回这段文本的 UTF-8 字节组成的字节块（见[字节块](/stdlib/047_bytes)）；不带 BOM。空文本返回空的字节块 |
-| `text.from_bytes(data)` | `string` | 10044 | `to_bytes` 的反向操作。传入的字节不是合法的 UTF-8 时抛 10044 号（`文件不是合法的 UTF-8`）；`file.read` 读到非法字节时抛出的也是这一个错误码 |
+| `text.from_bytes(data)` | `string` | 10044 | `to_bytes` 的反向操作。传入的字节不是合法的 UTF-8 时抛 10044 号（`file is not valid UTF-8`）；`file.read` 读到非法字节时抛出的也是这一个错误码 |
 | `text.to_base64(text)` | `string` | 不抛 | 先取文本的 UTF-8 字节，再每三个字节输出四个字符，不足三个的末尾用 `=` 补齐 |
-| `text.from_base64(encoded)` | `string` | 10014、10044 | 解码结果是文本。长度不是 4 的整数倍、`=` 出现在中间、含有字母表以外的字符，这三种情况都抛 10014 号（`文本读不成 base64`）；解出来的字节不是合法的 UTF-8 时抛 10044 号 |
+| `text.from_base64(encoded)` | `string` | 10014、10044 | 解码结果是文本。长度不是 4 的整数倍、`=` 出现在中间、含有字母表以外的字符，这三种情况都抛 10014 号（`text does not parse as base64`）；解出来的字节不是合法的 UTF-8 时抛 10044 号 |
 | `text.escape_json(text)` | `string` | 不抛 | 把文本写成 JSON 里引号中间的内容：`"` 与 `\` 前面各加一个 `\`，`\b`、`\t`、`\n`、`\f`、`\r` 五个写成两个字符的短写法，其余小于 `0x20` 的控制字符写成 `\u00xx`（数字用小写），别的一律原样保留。非 ASCII 不转成 `\u`，`"甲"` 本身就是一段合法的 JSON。两端不加引号：这个函数转换的是内容本身 |
 | `text.to_int_in_base(text, base)` | `int` | 10012、10013 | 按进制把文本解析成整数：`ff` 以 16 为进制是 `255`。进制只能写成 `2`、`8`、`10`、`16` 四个数之一，而且必须是字面量，编译期就会检查这个要求；除 `0` 到 `9` 外，`a` 到 `z` 与 `A` 到 `Z` 按 10 到 35 识别；不允许出现空白、`0x` 前缀和小数点 |
 | `text.to_float(text)` | `float` | 10012 | 把文本解析成小数：可选的正负号、中间一个小数点（`.5` 是 `0.5`、`5.` 是 `5.0`）、末尾可以带 `e` 或 `E` 加符号的指数。前后不跳过空白，要去空白先 `trim`；有效数字最多取 17 位，超过 `float` 范围的返回正负无穷，不抛出错误 |
@@ -110,7 +110,7 @@ console.print("7".pad_start(3, "0"), "|", "月".pad_end(3, "·"), "|")
 
 `text.to_base64` 与 `text.from_base64` 处理的也是这批字节：编码时按文本的 UTF-8 字节编码，解码后的字节还要再校验一次是否合法。
 
-解码时如果长度不是 4 的整数倍、`=` 出现在中间、含有字母表以外的字符，抛 10014 号（`文本读不成 base64`）。
+解码时如果长度不是 4 的整数倍、`=` 出现在中间、含有字母表以外的字符，抛 10014 号（`text does not parse as base64`）。
 
 ```nf
 let s:string = "甲a"
@@ -128,7 +128,9 @@ console.print(text.to_int_in_base("ff", 16), text.to_int_in_base("1010", 2))
 
 `text.to_int_in_base(text, base)` 与 `number.to_string_in_base(value, base)` 是一对反向操作，写出方向的函数在[数值与数学](/stdlib/048_number)。
 
-进制参数必须写成字面量，而且只能是 `2`、`8`、`10`、`16` 四个之一。写成计算出来的结果或者其他数值，编译期就会报错，报错原文是“进制要写成一个数，不能是算出来的”。
+进制参数必须写成字面量，而且只能是 `2`、`8`、`10`、`16` 四个之一。写成计算出来的结果或者其他数值，编译期就会报错。
+
+报错原文是 `text.to_int_in_base radix must be written as a number literal, not a computed expression`。
 
 `text.escape_json(text)` 处理另一类转换：把文本写成 JSON 里引号中间的内容。
 

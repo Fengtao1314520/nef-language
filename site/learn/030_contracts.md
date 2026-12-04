@@ -43,7 +43,7 @@ console.print(c.name(), c.area())
 
 接口声明的每个方法都必须给出实现，漏一个就是编译错误；参数名、参数类型、参数个数与返回类型这四项都要与声明完全一致。
 
-声明是 `add(v:float):float`，实现写成 `add(count:float):float` 同样是错误，编译器的原文是 `C.add 的第 1 个参数该叫 v`。
+声明是 `add(v:float):float`，实现写成 `add(count:float):float` 同样是错误，编译器的原文是 `method 'C.add' parameter 1 must be named 'v'`。
 
 参数名同样统一，读接口就能确定调用的形式，不必进入实现确认。
 
@@ -73,7 +73,7 @@ console.print(one.show())     // 2
 
 ## 接口名称不能当类型用
 
-把实现同一接口的对象放进同一个列表 `list<Shape>` 是一个很自然的想法。编译器的原文是 `接口名，不能当类型`：
+把实现同一接口的对象放进同一个列表 `list<Shape>` 是一个很自然的想法。编译器的原文是 `interface 'Shape' cannot be used as a concrete value or variable type`：
 
 变量、参数、返回值、容器元素的位置上只能声明 `struct`、`class` 与基础类型的名称，声明接口名称是编译错误。
 

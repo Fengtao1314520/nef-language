@@ -249,7 +249,7 @@ func fileList(b *rt) {
 	b.put(xFlag, x64.RDX)
 
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagStringRC)
+	a.MovImm(x64.RDX, tagString) // a text list: tagString also selects content comparison for its elements
 	b.call("@list_new")
 	b.put(xOut, x64.RAX)
 
@@ -1126,7 +1126,7 @@ func fileWalk(b *rt) {
 	b.put(wRoot, x64.RCX)
 
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagStringRC)
+	a.MovImm(x64.RDX, tagString) // a text list: tagString also selects content comparison for its elements
 	b.call("@list_new")
 	b.put(wOut, x64.RAX)
 	a.Xor(x64.RAX, x64.RAX)
@@ -1331,7 +1331,7 @@ func fileWalk(b *rt) {
 	a.Mark(badPath)
 	b.throwWith(codeBadPath, "sBadPath")
 	a.Mark(tooDeep)
-	b.throwWith(codeBadPath, "sBadPath")
+	b.throwWith(codeBadPath, "sTooDeep")
 }
 
 // itemAt takes the handle at index n of a list into a frame slot. @file_remove_tree needs

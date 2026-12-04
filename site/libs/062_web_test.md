@@ -122,7 +122,7 @@ browser.close()
 一个进程只能连一个浏览器。
 
 连接句柄与进程句柄存放在包的顶层状态里（`web_test.nf` 顶层的 `Link`），三个类型的成员都通过它发出命令。
-原因在语言这一侧：`this` 是方法接收者的只读借用，不能交出，编译器原文是“this 是方法接收者的只读借用，不能交出去”。
+原因在语言这一侧：`this` 是方法接收者的只读借用，不能交出，编译器原文是 `'this' is a read-only borrow of the method receiver and cannot be handed out`。
 所以 `Page` 的字段里存不下指向 `Browser` 的引用，`Element` 的字段里也存不下指向 `Page` 的引用。
 包之间的规则也加强了这一点：包的门面只能导出这个包自己定义的类型，别的包定义的类型放不进字段，`Browser` 的句柄无法存进 `libs/test_run` 的字段。
 因此脚本运行层只能按页号调用 `page_at` 取回页面句柄。

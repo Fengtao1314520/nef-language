@@ -91,6 +91,7 @@ func init() {
 	}
 	for _, w := range strings.Fields("boolean int float byte unicode string object " +
 		"list dict hashset Calendar Json Bytes bytes Socket Listener Process Response Thread " +
+		"ProcessResult HttpStream " +
 		"length exit " +
 		"console text number math time file path environment regular_expression json net http process thread " +
 		"args") {

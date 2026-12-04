@@ -30,7 +30,7 @@ hello.nf:7:10: error: bag is an 'export shared' name and can only be used in pla
 | `expected float, got int; types do not convert automatically` | 跨类型赋值 | 显式转换：`1 as float` |
 | `expected object, got Note; types do not convert automatically` | 忘了装箱 | `box.add(n as object)` |
 | `null cannot be boxed: boxing stores a value, and a null handle has none` | 写 `null as object` | 需要空的盒子时直接声明：`let p:object = null` |
-| `cannot box list<int>: a box holds class, struct, or value types; store each value separately` | 整个容器、`Json` 或 `bytes` 装箱（`Json 装不进盒子：…`、`bytes 装不进盒子：…` 只是类型名不同） | 一个一个装进去；要放一段文本或一棵 JSON 树，先包进一个 `class` |
+| `cannot box list<int>: a box holds class, struct, or value types; store each value separately` | 整个容器、`Json` 或 `bytes` 装箱（只有开头的类型名随写法变化） | 一个一个装进去；要放一段文本或一棵 JSON 树，先包进一个 `class` |
 | `a box cannot contain list<int>: it cannot be boxed or unboxed` | 从盒子里往回拆容器、`Json` 或 `bytes`（`as dict<string, int>`、`as Json`、`as bytes` 也报这一句） | 盒子里只能拆 `class`、`struct` 与值类型 |
 | `the right operand of is must be a type that can be stored in a box` | 写 `x is list<int>`、`j is Json`、`b is bytes` 来询问 | 容器、`Json` 与 `bytes` 不会进入盒子，无法这样询问；只能询问 `class` 与 `struct` |
 | `operands of % must have the same type: float and int` | 混合类型运算 | 两侧写成同一类型 |
@@ -615,7 +615,7 @@ try {
 
 | 错误号 | 触发情况 | 能否 `catch` |
 | --- | --- | --- |
-| 10010 | 转换类的默认码 | 能 |
+| 10010 | 转换类的默认码，代码里不抛出 | — |
 | 10011 | `as` 拆箱，盒中装的不是所请求的类型 | 能 |
 | 10012 | 文本解析不成数字；`math.power` 给出负指数 | 能 |
 | 10013 | 换算出来的值超出目标类型的取值范围（`as byte`、`byte` 的 `++` 与 `--`；`text.to_int`、`text.to_int_in_base` 超出 `int`） | 能 |
@@ -623,11 +623,11 @@ try {
 | 10020 | 数值类的默认码；`math.random` 的空范围 | 能 |
 | 10021 | 整数运算的结果超出 `int` 范围；算出来的移位量超出左式能移的范围 | 能 |
 | 10022 | 整数除以 `0` | 能 |
-| 10030 | 容器、文本与字节块的默认码；`bytes.allocate` 传入了负的字节数（`bytes.allocate 要的字节数不能是负数`） | 能 |
+| 10030 | 容器、文本与字节块的默认码；`bytes.allocate` 传入了负的字节数（`the number of bytes requested by bytes.allocate cannot be negative`） | 能 |
 | 10031 | 下标越界（容器、文本与字节块同样处理） | 能 |
 | 10032 | `dict` 查询不存在的键 | 能 |
 | 10033 | 遍历容器的同时对它增删 | 能 |
-| 10040 | 文件类的默认码 | 能 |
+| 10040 | 文件类的默认码，代码里不抛出 | — |
 | 10041 | 文件读不到、删不掉；`file.remove_tree` 内层与外层删不掉时也是同一个错误号，消息分文件与目录两句 | 能 |
 | 10042 | 文件写不进去 | 能 |
 | 10043 | 目录打不开，或拿目录去问文件的属性 | 能 |
@@ -635,22 +635,22 @@ try {
 | 10045 | 拿不到文件的属性（路径不存在） | 能 |
 | 10046 | 建不出这个目录（上一级目录不存在，或者创建被拒绝） | 能 |
 | 10047 | 重命名或移动失败（旧名字不存在、新名字被占用、跨卷无法移动） | 能 |
-| 10050 | 路径类的默认码 | 能 |
+| 10050 | 路径类的默认码，代码里不抛出 | — |
 | 10051 | 路径本身不合法 | 能 |
-| 10060 | 环境变量类的默认码 | 能 |
+| 10060 | 环境变量类的默认码；`environment` 向系统的请求一次都没成功时抛出 | 能 |
 | 10061 | 要读取的环境变量不存在 | 能 |
-| 10070 | 正则类的默认码 | 能 |
+| 10070 | 正则类的默认码，代码里不抛出 | — |
 | 10071 | 正则式子写错 | 能 |
-| 10080 | 时间类的默认码 | 能 |
-| 10090 | 其余情况的默认码 | 能 |
+| 10080 | 时间类的默认码，代码里不抛出 | — |
+| 10090 | 其余情况的默认码，代码里不抛出 | — |
 | 10091 | 向操作系统申请内存失败 | 能 |
 | 10092 | 用 `null` 句柄访问成员；已关闭的套接字、已回收的进程句柄再拿来访问成员，也是同一个错误号 | 能 |
 | 10093 | 调用套得太深，栈用完了 | 不能：打印一行后程序结束 |
 | 10094 | 等一条线程时读到它是出错结束的：它里面的抛出没人接住。那一条线程自己那一句“出错了…”与它的调用链已经由它自己先打印过 | 能 |
-| 10095 | 同时挂着的线程太多，那张一百二十八个位置的表用完了（还没等过的句柄都算挂着） | 能 |
+| 10095 | 线程太多，线程表扩容失败（内存不够；还没等过的句柄都算挂着） | 能 |
 | 10096 | 起不出那条线程：`CreateThread` 不接受，消息里带上系统返回的原始号码 | 能 |
 | 10097 | 要收回的这一块正被借用：覆盖一个容器位置、覆盖一个字段、`clear`、`remove` 都会当场析构换下来的旧值，而那一块正被某个还在跑的帧借着（它的实参、方法接收者或遍历元素）。等那一次调用回来再改这一处。`f(a, a[0])` 直接写法，以及 `probe(box, box.xs[0])` 这种同文件字段写法，都在检查阶段就拒绝；这一号留给跨包、方法与改名等摘要看不到的写法 | 能 |
-| 10098 | 同时挂着的借用太多：一条线程上借着别人那块的位置超出六十四个（旧消息兼容号，借用表已按需扩容，当前不会触发） | 能 |
+| 10098 | 旧消息兼容号：借用表已按需扩容，当前不会抛出 | — |
 | 10100 | 网络类的默认码：折算表里没有对应的系统号码（`internal/runtime/net.go` 的 `netCodeOf`） | 能 |
 | 10101 | 连不上这个地址：连接被拒绝、没有路由、主机或网络不可达、TLS 与证书校验失败 | 能 |
 | 10102 | 等待超时：`net.connect` 的毫秒数用于连接与收发，`http.get` 的毫秒数覆盖四个阶段 | 能 |
@@ -663,7 +663,7 @@ try {
 | 10109 | 请求头里有一行不是 `名字: 值`：消息里带上是第几行 | 能 |
 | 10110 | 进程类的默认码：等不到子进程结束、读取不到它的退出码 | 能 |
 | 10111 | 程序启动失败：路径不存在、目标不是可执行的文件、没有访问权限，也包括命令行是空的或者超过内部缓冲区的长度 | 能 |
-| 10112 | 同时运行的子进程太多，表里一百二十八个位置全部占满（还有结束后没有回收句柄的子进程） | 能 |
+| 10112 | 同时运行的子进程太多，进程表扩容失败（内存不够；还有结束后没有回收句柄的子进程） | 能 |
 | 10113 | 应答的压缩正文解不开：`Content-Encoding` 说是 `deflate`，正文却不是合法的 deflate 流 | 能 |
 | 10114 | 这一棵 `Json` 不是那一种形状：数组的动作（`add`、`insert_at`、`remove_at`）打在对象上，或者对象的动作（`set`、`remove`）打在数组上 | 能 |
 | 10115 | `json.to_value` 取到的树不是所请求的类型：缺字段，或者那个字段里是另一种值。消息里带 JSON Path，例如 `$.items[2].name` | 能 |
@@ -674,7 +674,6 @@ try {
 | 10120 | `HttpStream` 句柄是空的、过期的或已经关闭，消息是 `this HTTP stream is closed or no longer valid` | 能 |
 | 10121 | `HttpStream` 读取响应正文时 `WinHttpReadData` 失败，消息是 `cannot read the HTTP response body` | 能 |
 | 10122 | `HttpStream` 句柄表扩容失败，消息是 `too many open HTTP streams` | 能 |
-| 10123 | 流上头部查询失败（`cannot read the HTTP response headers`）：源码里只有号码与消息的定义，没有抛出的路径 | 不抛出 |
 
 10100 段前十行里，`10100` 到 `10105` 这六行的消息一律带上系统返回的原始号码，形如 `error (10101): cannot connect to this address (system code 10061)`。
 
@@ -696,7 +695,7 @@ winsock 与 winhttp 各有上千个错误号，逐个分配编号会让这张表
 
 三句分别与 10111、10096、10091 相同。
 
-表里只有 10093 无法被捕获。栈耗尽之后，释放已经建好的值和跳回 `catch` 都还要使用栈，而耗尽的正是栈本身。
+表里只有 10093 无法被接住。栈耗尽之后，释放已经建好的值和跳回 `catch` 都还要使用栈，而耗尽的正是栈本身。
 
 所以这个错误不做清理，也不交给 `catch`：屏幕上打印 `error (10093): call nesting too deep, stack exhausted`，返回操作系统的数是 `1`。
 

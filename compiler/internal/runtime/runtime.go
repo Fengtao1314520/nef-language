@@ -540,6 +540,7 @@ func Build() Blob {
 	b.routine("@thread_start", threadStart)
 	b.routine("@thread_wait", threadWait)
 	b.routine("@thread_join", threadJoin)
+	b.routine("@thread_number", threadNumber)
 	code, refs := b.finish()
 
 	data, at := dataBytes()
@@ -755,6 +756,7 @@ var stateCells = []struct {
 	// writes one fixed-size WIN32_FIND_DATAW record and never needs more.
 	{"wPath", 8},
 	{"rdBuf", 8},
+	{"rdPending", 8},
 	{"aWide", 8},
 	{"aBuf", 8},
 	{"findBuf", 592},
@@ -920,6 +922,19 @@ func dataBytes() ([]byte, map[string]int) {
 	at := map[string]int{}
 	var out []byte
 	put := func(name string, bs []byte) {
+		// A runtime message is a text object: byte count, code-point count, an unused
+		// reference slot and the payload. User string literals get an eight-byte zero
+		// allocation header in front of that shape so @free reads size 0 and leaves them
+		// alone. Runtime messages used to omit it: whether @free mistook one for a heap
+		// block depended on whatever four bytes happened to sit before it in the static
+		// image. Add the same header here, and keep at[name] pointing at the text object.
+		if len(bs) >= strHead+1 {
+			bytes := binary.LittleEndian.Uint64(bs[0:8])
+			runes := binary.LittleEndian.Uint64(bs[8:16])
+			if bytes == uint64(len(bs)-strHead) && runes <= bytes && binary.LittleEndian.Uint64(bs[16:24]) == 0 {
+				out = append(out, make([]byte, 8)...)
+			}
+		}
 		at[name] = len(out)
 		out = append(out, bs...)
 	}
@@ -952,10 +967,9 @@ func dataBytes() ([]byte, map[string]int) {
 	// and the growth path must not take heapLock, so every change is an atomic xadd.
 	// Bytes are the full VirtualAlloc request ("capacity header + data"), not just data.
 	// oversizeBlocks/oversizeBytes count @alloc blocks whose total size (header included)
-	// exceeds freeMaxTotal and therefore never join freeHeads. They follow liveBlocks/
-	// liveBytes' lock discipline: charged under heapLock in @alloc, cancelled under the
-	// same lock in @free. Unlike live, an oversize block that is "not returned" is still
-	// visible here even though @free deliberately does not chain it.
+	// exceeds freeMaxTotal. They follow liveBlocks/liveBytes' lock discipline: charged under
+	// heapLock in @alloc, cancelled under the same lock in @free. The block itself is parked
+	// on bigFree rather than freeHeads, so the counters still describe blocks handed out.
 	put("scratchBlocks", make([]byte, 8))
 	put("scratchBytes", make([]byte, 8))
 	put("oversizeBlocks", make([]byte, 8))
@@ -1051,6 +1065,7 @@ func dataBytes() ([]byte, map[string]int) {
 	put("sIsDir", strObject("that is a directory, not a file"))
 	put("sNoDir", strObject("cannot open this directory"))
 	put("sBadPath", strObject("this path is not usable on this machine"))
+	put("sTooDeep", strObject("directory nesting is deeper than 64 levels"))
 	// The four directory ones: create and change-directory each have their own code; deleting a non-empty directory stays at 10041 with only the sentence changed.
 	put("sMkDir", strObject("cannot create this directory"))
 	put("sNoRename", strObject("cannot rename this file"))
@@ -1078,6 +1093,11 @@ func dataBytes() ([]byte, map[string]int) {
 	deflateData(put)
 	procData(put)
 	threadData(put)
+	// Blocks too large for the biggest bin. They cannot join freeHeads (the class ceiling
+	// stops at 512 KiB), so they live on their own single list, first fit. Without this
+	// list every large allocation grew the arena forever: a loop reading a 1 MB file
+	// leaked 1 MB per round. The cell is last so earlier offsets do not move.
+	put("bigFree", make([]byte, 8))
 	return out, at
 }
 
@@ -2710,6 +2730,18 @@ func listNew(b *rt) {
 	b.put(0, x64.RCX) // count
 	b.put(1, x64.RDX) // runtime type tag
 
+	// The container header never carries the string producer tag: @alloc would stamp the
+	// block RefTag and write a reference count into cData. A text list is tagString;
+	// every other list passes tagList.
+	b.get(x64.RDX, 1)
+	a.MovImm(x64.R8, tagStringRC)
+	notRC := b.label()
+	a.Cmp(x64.RDX, x64.R8)
+	a.Jcc(x64.NE, notRC)
+	a.MovImm(x64.RDX, tagString)
+	a.Mark(notRC)
+	b.put(1, x64.RDX)
+
 	// capacity first takes the larger of count and minCap: even an empty list needs somewhere writable.
 	b.get(x64.RAX, 0)
 	a.CmpImm(x64.RAX, minCap)
@@ -3283,6 +3315,7 @@ func alloc(b *rt) {
 	a.Jcc(x64.E, back)
 	a.MovLoad(x64.RSI, x64.RBP, -40)   // requested data size
 	a.MovStore32(x64.RDX, -4, x64.RSI) // used block: change the size in its header to its own
+	a.MovStore(x64.RBP, -56, x64.RSI)  // charge the used half, not the block it was cut from
 	a.Add(x64.RSI, x64.RDX)
 	a.AddImm(x64.RSI, 8) // data start of the remaining piece (its header is at RSI-8)
 	a.Mov(x64.RCX, x64.RDI)
@@ -3330,7 +3363,48 @@ func alloc(b *rt) {
 	a.Mark(tooBig)
 	a.MovImm(x64.R8, 1)
 	a.MovStore(x64.RBP, -64, x64.R8)
-	a.Jmp(room)
+	// A block over the largest bin never enters freeHeads, but @free parks it on its own
+	// list. Try that list before growing the arena: first fit, unlink, hand the whole
+	// block over. Splitting is pointless here - the remainder would still be oversized.
+	b.loadCell(x64.RDX, "bigFree")
+	a.Xor(x64.RSI, x64.RSI) // predecessor, 0 for the head
+	bigWalk := b.label()
+	bigTake := b.label()
+	bigUnlinked := b.label()
+	a.Mark(bigWalk)
+	a.Test(x64.RDX, x64.RDX)
+	a.Jcc(x64.E, room) // empty, or nothing large enough
+	a.MovZX32(x64.RCX, x64.RDX, -4)
+	a.Mov(x64.R8, x64.RCX)
+	a.AddImm(x64.R8, 8) // total size, header included
+	a.MovLoad(x64.RAX, x64.RBP, -24)
+	a.Cmp(x64.R8, x64.RAX)
+	a.Jcc(x64.AE, bigTake)
+	a.Mov(x64.RSI, x64.RDX)
+	a.MovLoad(x64.RDX, x64.RDX, 0)
+	a.Jmp(bigWalk)
+	a.Mark(bigTake)
+	a.MovLoad(x64.RAX, x64.RDX, 0)
+	a.Test(x64.RSI, x64.RSI)
+	bigHead := b.label()
+	a.Jcc(x64.E, bigHead)
+	a.MovStore(x64.RSI, 0, x64.RAX)
+	a.Jmp(bigUnlinked)
+	a.Mark(bigHead)
+	b.storeCell(x64.RAX, "bigFree")
+	a.Mark(bigUnlinked)
+	a.MovStore(x64.RBP, -56, x64.RCX) // liveBytes is charged the block's own size
+	a.Xor(x64.RAX, x64.RAX)
+	a.MovStore(x64.RBP, -32, x64.RAX) // no split
+	// The oversize lens counts this block as outstanding, like the bump path does.
+	b.loadCell(x64.RAX, "oversizeBlocks")
+	a.AddImm(x64.RAX, 1)
+	b.storeCell(x64.RAX, "oversizeBlocks")
+	b.loadCell(x64.RAX, "oversizeBytes")
+	a.Add(x64.RAX, x64.RCX)
+	b.storeCell(x64.RAX, "oversizeBytes")
+	a.MovLoad(x64.RCX, x64.RBP, -8) // clear the requested part only
+	a.Jmp(split)
 
 	a.Mark(room)
 	b.loadCell(x64.RSI, "heapCur")
@@ -3480,8 +3554,8 @@ func (b *rt) heapClass() {
 // FreeSentinel, meaning it is already on the chain, so returning it twice is a no-op instead
 // of breaking the chain; or the tag is the legacy SharedTag, whose blocks are never returned.
 // A RefTag string takes a fifth path: its atomic count is decremented and only the release
-// taking it from one to zero links the block back. A block larger than the biggest band is
-// likewise not chained - it is treated as gone. A returned block is NOT zeroed: zeroing is
+// taking it from one to zero links the block back. A block larger than the biggest band
+// goes to its own first-fit list. A returned block is NOT zeroed: zeroing is
 // the acquiring side's job (@alloc wipes it after unlinking). The reason is that the block
 // being released may be large, and writing zeroes into memory nobody will read is pure waste,
 // while splitting the two duties also makes the code readable.
@@ -3539,10 +3613,8 @@ func free(b *rt) {
 	// The early exits all leave the counters alone on purpose:
 	//   null / size 0 (literal) / FreeSentinel (already chained, so the first free already
 	//   cancelled it) / SharedTag (never owned by this allocator) / RC count > 0 (other
-	//   holders remain) / too-large (jumps to `overFree`: the block is intentionally lost rather
-	//   than chained, so by the "not returned" definition it is still live). The oversize
-	//   lens is different on purpose: it is a visibility counter, so the same release does
-	//   cancel it even though the block is not chained and live stays charged.
+	//   holders remain). A block too large for the bins takes the `overFree` path, which
+	//   links it on bigFree and cancels both the live and the oversize counters.
 	// rdx/r10/r11 are the caller's values carried across this routine (see
 	// TestAllocFreeKeepLockRegisters), so only rax/rcx - both dead here - are used.
 	b.loadCell(x64.RAX, "liveBlocks")
@@ -3556,6 +3628,16 @@ func free(b *rt) {
 	// dedicated overFree branch is allowed to touch the oversize counters.
 	a.Jmp(give)
 	a.Mark(overFree)
+	// Park the block on the oversized list. Before this list existed the block was dropped
+	// here, so a loop that asked for large blocks grew without bound. The header keeps its
+	// size and takes FreeSentinel, which makes a second release a no-op.
+	a.MovLoad(x64.RAX, x64.RBP, -8)
+	b.loadCell(x64.RCX, "bigFree")
+	a.MovStore(x64.RAX, 0, x64.RCX)
+	b.storeCell(x64.RAX, "bigFree")
+	a.MovImm(x64.RCX, FreeSentinel)
+	a.MovStore32(x64.RAX, -8, x64.RCX)
+	// The oversize lens is no longer charged for it.
 	b.loadCell(x64.RAX, "oversizeBlocks")
 	a.AddImm(x64.RAX, -1)
 	b.storeCell(x64.RAX, "oversizeBlocks")
@@ -3563,6 +3645,14 @@ func free(b *rt) {
 	a.MovLoad(x64.RCX, x64.RBP, -24)
 	a.Sub(x64.RAX, x64.RCX)
 	b.storeCell(x64.RAX, "oversizeBytes")
+	// It is reusable now, so it is not live either.
+	b.loadCell(x64.RAX, "liveBlocks")
+	a.AddImm(x64.RAX, -1)
+	b.storeCell(x64.RAX, "liveBlocks")
+	b.loadCell(x64.RAX, "liveBytes")
+	a.MovLoad(x64.RCX, x64.RBP, -24)
+	a.Sub(x64.RAX, x64.RCX)
+	b.storeCell(x64.RAX, "liveBytes")
 	a.Mark(give)
 	b.srwGive("heapLock")
 	a.Mark(done)
@@ -4525,7 +4615,7 @@ func dictEntries(b *rt) {
 
 // @list_pop_last (rcx = list): returns rax = the value in the last position, which is then
 // emptied, the count drops and the version advances. When the list is empty it
-// returns 0 and does NOT advance the version: `xs.clear()` is simply popping until empty, and
+// returns 0 and does NOT advance the version: `xs.clear()` pops until empty, and
 // the "did the container change during iteration" question looks only at the version counter -
 // nothing changed on an empty list, so nothing should be reported. The dismantling is left to
 // lowering because the runtime type descriptor table is in the compiler's hands and the runtime

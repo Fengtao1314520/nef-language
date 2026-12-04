@@ -216,7 +216,9 @@ func httpInflate(b *rt) {
 	a.MovImm(x64.RAX, 2)
 	a.AndImm(x64.RDX, 0x20)
 	a.Jcc(x64.E, posSet)
-	a.MovImm(x64.RAX, 6)
+	// A preset dictionary is not available here, and the stream cannot be decoded without
+	// it; skipping the dictionary id and carrying on would return wrong bytes.
+	a.Jmp(lFail)
 	a.Mark(posSet)
 	ws(wInPos, x64.RAX)
 	a.Mark(hdrDone)

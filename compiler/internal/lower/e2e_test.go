@@ -994,3 +994,27 @@ func compileOnly(src string) (any, error) {
 	_, err = lower.Run(prog, facts)
 	return nil, err
 }
+
+// TestRuntimeMessageSurvivesRepeatedThrows pins the static message header. Runtime messages
+// are text objects in the static image; @free must see a zero allocation header before them.
+// A shifted static layout once made @free reclaim the message itself, and the second throw
+// printed an empty sentence.
+func TestRuntimeMessageSurvivesRepeatedThrows(t *testing.T) {
+	got, code := run(t, `
+let xs:list<int> = [1]
+try {
+    console.print(xs[9])
+} catch (c, m, at) {
+    console.print(m)
+}
+try {
+    console.print(xs[9])
+} catch (c, m, at2) {
+    console.print(m)
+}
+`)
+	want := "index out of bounds\nindex out of bounds\n"
+	if code != 0 || got != want {
+		t.Fatalf("静态消息被归还后读空：got %q code %d, want %q", got, code, want)
+	}
+}

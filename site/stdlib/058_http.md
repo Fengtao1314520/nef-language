@@ -248,8 +248,8 @@ console.print(length(r.header_all("Set-Cookie")))
 系统那边的错误码有一千多个，逐个分配会把文档写得过长；一个都不分配又只能让读者猜测。折中的办法是一类失败用一个错误码，消息里带上系统的原始错误码：
 
 ```text
-出错了（10101）：连不上这个地址（系统的号码 10061）
-出错了（10103）：解析不到 http://nef-没有这个域名.invalid/ 这个地址（系统的号码 12007）
+error (10101): cannot connect to this address (system code 10061)
+error (10103): cannot resolve http://nef-没有这个域名.invalid/ (system code 12007)
 ```
 
 `10100` 到 `10105` 是 `net` 与 `http` 共用的六条，`10106` 到 `10109` 与 `10113` 是 `http.request` 自己给的五条：

@@ -845,6 +845,11 @@ func bytesGzipDecompress(b *rt) {
 	a.Mark(entry)
 	b.prologue()
 	b.put(fIn, x64.RCX)
+	// Both slice slots start empty: the failure exits free whatever was built, and a slot
+	// that was never written would hand @free a stale value from the previous call.
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(fMid, x64.RAX)
+	b.put(fOut, x64.RAX)
 	b.get(x64.RAX, fIn)
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, fail)

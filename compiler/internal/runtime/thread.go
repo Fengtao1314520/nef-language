@@ -21,12 +21,15 @@
 // open-source them.
 
 // thread.go starts threads, waits for them, and takes back the runtime state block a
-// finished thread leaves behind. The language's name (a Thread<int> handle) holds an entry
-// number in the table below, counting from 1, with 0 the empty handle. Each entry has six
-// positions: handle, result, that thread's state block, the entry address of the function being
-// started, its argument, and one spare. Entries live in 128-slot chunks allocated with
-// VirtualAlloc and never move: a running thread holds the address of its own entry as the
-// CreateThread parameter. Only the directory of chunk pointers grows, under threadLock.
+// finished thread leaves behind. The language's name (a Thread<int> handle) holds the table
+// entry in its low 32 bits, counting from 1, with 0 the empty handle, and the slot's generation
+// in the high 32 bits. The generation makes an old handle unusable after its thread is collected
+// and the slot is reused: without it, waiting on a stale handle would join, or close, whichever
+// thread took that slot next. Each entry has six positions: handle, result, that thread's state
+// block, the entry address of the function being started, its argument, and the generation.
+// Entries live in 128-slot chunks allocated with VirtualAlloc and never move: a running thread
+// holds the address of its own entry as the CreateThread parameter. Only the directory of chunk
+// pointers grows, under threadLock.
 
 package runtime
 
@@ -37,7 +40,7 @@ import (
 
 const (
 	// threadChunkSlots is the number of entries in one stable VirtualAlloc chunk.
-	// threadEntryBytes is the size of one slot (six positions, 48 bytes; the last position is currently unused).
+	// threadEntryBytes is the size of one slot (six positions, 48 bytes).
 	threadChunkSlots = 128
 	threadEntryBytes = 48
 
@@ -47,6 +50,7 @@ const (
 	thBlock  = 16 // the start of that thread's own state block, returned by the waiting side after the join
 	thEntry  = 24 // entry address of the started function
 	thArg    = 32 // the single argument handed to it
+	thGen    = 40 // generation, bumped on every claim; 0 is never handed out
 
 	// Three codes: the joined thread ended in error, the table is full, or the thread could not be started.
 	codeThreadErr   = 10094
@@ -112,11 +116,18 @@ func threadEnsureChunk(b *rt, chunkSlot int, fail x64.Label) {
 }
 
 // threadIndex is the shared opening of the two waiting routines: the handle sits in frame
-// slot 0 and rsi comes back as the address of the table entry. Handles are chunk*128 + slot + 1;
-// a number whose chunk was never allocated jumps to bad. 0 and negatives are checked by callers.
+// slot 0 and rsi comes back as the address of the table entry. The low 32 bits of the handle
+// are chunk*128 + slot + 1; the high 32 bits are the generation that slot had when the handle
+// was issued. A number whose chunk was never allocated, whose slot is empty, or whose
+// generation does not match the slot's current one, jumps to bad. 0 and negatives are checked
+// by callers.
 func threadIndex(b *rt, bad x64.Label) {
 	a := b.a
 	b.get(x64.RAX, 0)
+	a.Mov(x64.R9, x64.RAX)
+	a.ShrImm(x64.R9, 32) // generation
+	a.ShlImm(x64.RAX, 32)
+	a.ShrImm(x64.RAX, 32) // table index, generation bits removed
 	a.AddImm(x64.RAX, -1)
 	a.ShrImm(x64.RAX, 7)
 	b.get(x64.RDX, 0)
@@ -137,6 +148,11 @@ func threadIndex(b *rt, bad x64.Label) {
 	a.MovImm(x64.R9, threadEntryBytes)
 	a.Imul(x64.RDX, x64.R9)
 	a.Add(x64.RSI, x64.RDX)
+	a.MovLoad(x64.R8, x64.RSI, thGen)
+	b.get(x64.R9, 0)
+	a.ShrImm(x64.R9, 32)
+	a.Cmp(x64.R8, x64.R9)
+	a.Jcc(x64.NE, bad)
 }
 
 // @thread_begin (rcx = the address of this thread's table entry) is the first code the
@@ -297,14 +313,40 @@ func threadStart(b *rt) {
 	b.get(x64.RAX, zEntry)
 	b.get(x64.RDX, zHp)
 	a.MovStore(x64.RAX, thHandle, x64.RDX)
-	b.srwGive("threadLock")
+	// Bump the slot's generation and put it in the handle's high half. Skipping 0 keeps the
+	// empty handle distinct after 2^32 turns of the same slot.
+	a.MovLoad(x64.RCX, x64.RAX, thGen)
+	a.AddImm(x64.RCX, 1)
+	notZero := b.label()
+	a.Jcc(x64.NE, notZero)
+	a.AddImm(x64.RCX, 1)
+	a.Mark(notZero)
+	a.MovStore(x64.RAX, thGen, x64.RCX)
+	// Build the handle before releasing the lock: the release is a call and does not keep rcx.
+	a.ShlImm(x64.RCX, 32)
 	b.get(x64.RAX, zI)
 	a.AddImm(x64.RAX, 1) // handles start at 1, leaving 0 for the null handle
+	a.Or(x64.RAX, x64.RCX)
+	b.put(zHp, x64.RAX)
+	b.srwGive("threadLock")
+	b.get(x64.RAX, zHp)
 	b.epilogue()
 
 	a.Mark(full)
 	b.srwGive("threadLock") // release the lock before throwing: the throw step returns a block of memory, which takes the lock by a different path
 	b.throwWith(codeThreadFull, "sThreadFull")
+	b.epilogue()
+}
+
+// @thread_number (rcx = handle): the table slot inside the handle, without the generation
+// bits. `thread.number()` is documented as the slot number, so the opaque high half must not
+// leak into it.
+func threadNumber(b *rt) {
+	a := b.a
+	b.prologue()
+	a.Mov(x64.RAX, x64.RCX)
+	a.ShlImm(x64.RAX, 32)
+	a.ShrImm(x64.RAX, 32)
 	b.epilogue()
 }
 
@@ -370,8 +412,14 @@ func threadWaitBoth(b *rt, throwOnErr bool) {
 	bad := b.label() // that number is not one I handed out: same answer as "this slot was already collected"
 	a.Test(x64.RCX, x64.RCX)
 	a.Jcc(x64.LE, bad)
-	threadIndex(b, bad)
+	// Hold threadLock while reading the directory: threadStart may reallocate it when a new
+	// chunk is added, and the directory block is released after the copy. The entry address
+	// itself points into a stable chunk, so it stays valid after the release.
+	b.srwTake("threadLock")
+	badLocked := b.label()
+	threadIndex(b, badLocked)
 	b.put(wEnt, x64.RSI)
+	b.srwGive("threadLock")
 	a.MovLoad(x64.RDX, x64.RSI, thHandle)
 	gone := b.label() // this slot in the table was already collected
 	a.Test(x64.RDX, x64.RDX)
@@ -413,6 +461,8 @@ func threadWaitBoth(b *rt, throwOnErr bool) {
 	}
 	b.epilogue()
 
+	a.Mark(badLocked)
+	b.srwGive("threadLock")
 	a.Mark(gone)
 	a.Mark(bad)
 	if throwOnErr {

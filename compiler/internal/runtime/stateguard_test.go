@@ -46,8 +46,10 @@ func TestStateCellsAreNotStatic(t *testing.T) {
 // demand, taking the block down to 79,696 bytes. One more pointer cell reserves a fixed
 // emergency stack for @die_stack, taking it to 79,704 bytes. The synchronous process.run tier adds
 // one wide-directory pointer cell and two 96-byte reader blocks, taking it to 79,904 bytes.
+// Chunked console input adds one counter for the bytes already read but not yet returned by
+// @read_line, taking it to 79,912 bytes.
 func TestStateBlockBytes(t *testing.T) {
-	const want = 79904
+	const want = 79912
 	if got := StateBytes(); got != want {
 		t.Errorf("each thread's state block is now %d bytes, previously pinned at %d", got, want)
 	}

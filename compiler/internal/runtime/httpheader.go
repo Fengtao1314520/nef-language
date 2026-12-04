@@ -271,7 +271,7 @@ func httpHeaderGet(b *rt) {
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.NE, haveOut)
 	a.Xor(x64.RCX, x64.RCX)
-	a.MovImm(x64.RDX, tagStringRC)
+	a.MovImm(x64.RDX, tagString) // a text list: tagString also selects content comparison for its elements
 	b.call("@list_new")
 	b.put(hOut, x64.RAX)
 	a.Mark(haveOut)
@@ -294,7 +294,7 @@ func httpHeaderGet(b *rt) {
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.NE, allDone)
 	a.Xor(x64.RCX, x64.RCX)
-	a.MovImm(x64.RDX, tagStringRC)
+	a.MovImm(x64.RDX, tagString) // a text list: tagString also selects content comparison for its elements
 	b.call("@list_new")
 	b.put(hOut, x64.RAX)
 	a.Mark(allDone)

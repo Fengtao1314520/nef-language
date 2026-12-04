@@ -217,9 +217,9 @@ console.print(total)
 	if nums[6] != 0 || nums[7] != 0 {
 		t.Fatalf("超大块已释放，oversize 列却还留着 %d blocks / %d bytes:\n%s", nums[6], nums[7], out)
 	}
-	// The block is deliberately not chained, so the original live gate still counts it.
-	if nums[2] == 0 || nums[3] == 0 {
-		t.Fatalf("超大块按未归还口径仍该留在 live 列：%d / %d", nums[2], nums[3])
+	// The block is parked on bigFree rather than dropped, so it is no longer live either.
+	if nums[2] != 0 || nums[3] != 0 {
+		t.Fatalf("超大块已挂到 bigFree，live 列应归零：%d / %d", nums[2], nums[3])
 	}
 }
 

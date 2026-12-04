@@ -78,13 +78,13 @@ console.print(number.to_string(3.0) + " 与 " + number.to_string(true))
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `math.absolute_value(number)` | 与传入时同一类型 | 10021 | 传入 `int` 返回 `int`，传入 `float` 返回 `float`；`byte` 返回 `int`。对 `int` 的最小值取绝对值会溢出，抛 10021 号（`整数运算溢出`） |
+| `math.absolute_value(number)` | 与传入时同一类型 | 10021 | 传入 `int` 返回 `int`，传入 `float` 返回 `float`；`byte` 返回 `int`。对 `int` 的最小值取绝对值会溢出，抛 10021 号（`integer overflow`） |
 | `math.floor(x)` | `int` | 10013 | 向下取整，返回不超过输入的最大整数 |
 | `math.ceiling(x)` | `int` | 10013 | 向上取整，返回不小于输入的最小整数 |
 | `math.round(x)` | `int` | 10013 | 就近取整，`.5` 向数轴正方向进位 |
 | `math.smaller(a, b)`、`math.larger(a, b)` | 与传入时同一类型 | 不抛 | 两个值必须是同一类型，不做隐式转换 |
 | `math.power(base, exponent)` | `float` | 不抛 | 两个参数与返回的都是 `float`，算底数的指数次方。底数为负返回 `NaN`，不抛；按 `e^(指数·ln 底数)` 分两步算，末几位与精确值可能差几个 ulp |
-| `math.power_int(base, exponent)` | `int` | 10012、10021 | 两个参数都是 `int`。指数为负抛 10012 号（`指数不能是负的`），结果超出 `int` 抛 10021 号 |
+| `math.power_int(base, exponent)` | `int` | 10012、10021 | 两个参数都是 `int`。指数为负抛 10012 号（`the exponent cannot be negative`），结果超出 `int` 抛 10021 号 |
 | `math.square_root(x)` | `float` | 不抛 | 平方根。输入为负数时返回 `NaN`，不抛出错误；`0.0` 返回 `0.0` |
 | `math.pi()` | `float` | 不抛 | 圆周率 `3.141592653589793`。这个函数不带参数，写法与 `time.now()` 相同：写在组名下面的成员只有函数这一种形式 |
 | `math.sine(x)`、`math.cosine(x)` | `float` | 不抛 | 正弦与余弦，参数是弧度不是角度。要用角度就先算 `角度 * math.pi() / 180.0`。`±Inf`、`NaN` 返回 `NaN` |

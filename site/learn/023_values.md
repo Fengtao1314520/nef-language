@@ -23,7 +23,7 @@ console.print(name, count, limit)
 
 `let` 声明的名字可以再次赋值，`const` 声明的名字不可以。第四行把 `count` 加 1，因此输出是 `1`；`limit` 的值没有改变。
 
-再写一句 `limit = 4`，编译器会当场拒绝，不需要等到运行时才发现。
+再写一句 `limit = 4`，编译器会当场拒绝，不需要等到运行期才发现。
 
 ## 类型标注的必要性
 
@@ -124,7 +124,7 @@ if (length(items) > 0) {
 有东西
 ```
 
-`length(items) > 0` 的结果是 `boolean`，这才是条件需要的值。编译器会拒绝 `if (items)` 这种写法，提示是“这里要的是 boolean”。
+`length(items) > 0` 的结果是 `boolean`，这才是条件需要的值。编译器会拒绝 `if (items)` 这种写法，报 `expected boolean, got list<int>; types do not convert automatically`。
 
 > 注意：Nef 没有真值语义，也就是不存在“某个值自动算作真”的规则。`0`、空字符串、空容器都不等于 `false`，它们只是普通的值。
 

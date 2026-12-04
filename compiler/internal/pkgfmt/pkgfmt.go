@@ -25,6 +25,7 @@ package pkgfmt
 
 import (
 	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -82,6 +83,8 @@ func ReadMeta(file string) (Meta, error) {
 	if err != nil {
 		return Meta{}, fmt.Errorf("%s: cannot read manifest", file)
 	}
+	// A UTF-8 BOM is an encoding marker, not JSON text; editors on Windows add one on save.
+	src = bytes.TrimPrefix(src, []byte("\xEF\xBB\xBF"))
 	var m Meta
 	if err := json.Unmarshal(src, &m); err != nil {
 		return Meta{}, fmt.Errorf("%s: invalid JSON in manifest: %s", file, strings.TrimPrefix(err.Error(), "json: "))

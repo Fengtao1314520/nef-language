@@ -26,7 +26,7 @@
 // those three are exactly what a copy-and-run script needs. winhttp is synchronous, which fits
 // the no-threads design; WinHttpSetTimeouts takes the same millisecond figure for all four
 // phases (resolve, connect, send, receive), one phase more than net.connect's - that side's
-// getaddrinfo accepts no timeout, this one does. ONE REQUEST IS SPLIT INTO FIVE ROUTINES,
+// getaddrinfo accepts no timeout, this one does. One request is split into five routines,
 // arranged in a fixed order by the lowering side (httpAction in internal/lower/lower.go):
 // @http_begin(url, block to send or 0, timeout ms) cracks the URL, opens the session, sets
 // timeouts, connects, opens the request, sends and receives the response; @http_status(that

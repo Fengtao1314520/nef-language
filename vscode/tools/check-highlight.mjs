@@ -226,6 +226,23 @@ for (const name of readdirSync(sampleDir).filter((n) => n.endsWith('.nf'))) {
   }
 }
 
+// Enter-indentation rules share the same regex engine as the grammar. A closed list literal must
+// not indent the next line: the old pattern excluded `)`, not `]`, and every `[1, 2]` line grew a
+// level on Enter.
+const lang = JSON.parse(readFileSync(join(extRoot, 'language-configuration.json'), 'utf8'))
+const indent = new RegExp(lang.indentationRules.increaseIndentPattern)
+for (const [text, want] of [
+  ['let xs:list<int> = [1]', false],
+  ['let xs:list<int> = [', true],
+  ['run.step("open login")', false],
+  ['if (x) {', true],
+  ['  ]', false],
+]) {
+  if (indent.test(text) !== want) {
+    fail.push(`${JSON.stringify(text)} 的换行缩进判定不对，要 ${want ? '加一级' : '不加'}`)
+  }
+}
+
 if (fail.length) {
   console.error(`nf 高亮核对不通过（${fail.length} 条）：`)
   for (const f of fail) console.error('  ' + f)

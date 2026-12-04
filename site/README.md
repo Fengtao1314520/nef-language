@@ -57,9 +57,13 @@ npm run verify    # check + ledger + rhythm + structure + typography + names + b
 
 代码块标记有五种：`nf`、`nf-bad`、`nf-frag`、`nef`、`text`。
 
-七项检查各自的实现在 `tools-site/`，跑法写在 `package.json` 的 scripts 里；这五种标记各自的规矩由 `tools-site/check-site.mjs` 逐条核对。
+检查的跑法写在 `package.json` 的 scripts 里。`tools-site/` 里有五个自写的检查脚本（`check`、`ledger`、`rhythm`、`typography`、`names`）。
 
-`tools-site/` 里还有一条不属于检查的脚本：`make-third-party.mjs`（`npm run third-party`）重新生成 `public/third-party-licenses.txt`，那是网站发布物里那些第三方依赖的许可与版权行清单，依赖变动之后跑一次。
+`structure` 交给 markdownlint，`build` 交给 VitePress，两项都不在这个目录里。
+
+这五种代码块标记各自的规矩由 `tools-site/check-site.mjs` 逐条核对。
+
+另有一条不属于检查的脚本：`make-third-party.mjs`（`npm run third-party`）重新生成 `public/third-party-licenses.txt`，那是网站发布物里那些第三方依赖的许可与版权行清单，依赖变动之后跑一次。
 
 ## 目录
 
@@ -71,7 +75,7 @@ stdlib/   044–058、067 标准库：总览一页，十五组每组一页（`nu
 tools/    059–061     命令行工具、错误信息索引、编辑器与调试
 libs/     062–063     用 Nef 编写的外部库：web_test 与 test_run
 about/    064–066     设计取舍、许可与商标、版本与兼容
-tools-site/           五个检查脚本（`check`、`ledger`、`rhythm`、`typography`、`names`）、一份给 `check` 与 `ledger` 共用的例子分堆规则、一份生成第三方许可清单的 `make-third-party.mjs`
+tools-site/           五个自写检查脚本（`check`、`ledger`、`rhythm`、`typography`、`names`）、一份给 `check` 与 `ledger` 共用的例子分堆规则、一份生成第三方许可清单的 `make-third-party.mjs`
 .vitepress/           站点配置与主题（config.mts、theme/）
 public/               favicon、logo、`third-party-licenses.txt`、`inter-font-license.txt` 等原样拷进产物的文件
 ```

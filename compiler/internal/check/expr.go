@@ -2315,7 +2315,7 @@ func takesIntoCell(t Type) bool {
 // putInCell is the ledger of "place a value into a position", shared by container literals
 // and the field initialisers of `new`: a reference type counts as handed over - the original
 // name is voided on the spot, which is why `[a, a]` is an error and why `b` may not be written
-// again after `new C(f: b)`. A VALUE TYPE IS NOT a handover - the position receives a copy
+// again after `new C(f: b)`. A value type is not a handover: the position receives a copy
 // (listLit, mapLit, setLit and newObject all go through cellValue in lower.go), and the name on
 // the other side is still the holder of its own block. This file used to record a "handed over"
 // note for value types too, which made the backend's claim skip registering that name, leaving

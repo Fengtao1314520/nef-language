@@ -46,7 +46,7 @@ console.print(show("甲"))   // 报：show does not return a value, so there is 
 | 值类型 | 整份拷贝。函数里怎么修改都不影响调用方，修改也写不回调用方的变量 |
 | 引用类型（`class`、容器、`Json`、`bytes`、`object`） | 只读借用，参数前面不写任何记号。调用方的名称不失效；被调方可以读取、调用它的方法、就地修改、顺着装箱拆箱，但不能把它 `return`、写进字段、装进容器的一个位置、交进一个会接手的位置，也不能把装出来的那一份收进一个名字。 |
 | `string` | 共用。那一个位置与调用方手里的是同一块，两边都不作废、都不释放。 |
-| 四种系统句柄（`Socket`、`Listener`、`Process`、`Thread`）与 `thread.start` 的第二个入参 | 交出。名称交给参数之后调用方那个名称当场失效；句柄由接住它的那一侧在作用域尽头关闭，交进另一条线程的那一块由那条线程跑到尽头归还 |
+| 五种系统句柄（`Socket`、`Listener`、`Process`、`Thread`、`HttpStream`）与 `thread.start` 的第二个入参 | 交出。名称交给参数之后调用方那个名称当场失效；句柄由接住它的那一侧在作用域尽头关闭，交进另一条线程的那一块由那条线程跑到尽头归还 |
 
 ```nf
 struct Point {
@@ -89,7 +89,7 @@ console.print(length(items))         // 2
 - 标了返回类型的函数，函数体每条路径都必须 `return`，少一条就是编译错误，编译器不会补默认值。
 - `return` 返回引用类型的值同样是交出，函数里新建的对象就这样交给接收返回值的名称。
 - 没有返回值时，可以写一条不带值的 `return` 提前返回，也可以直接执行到右花括号。
-- 没有返回类型的调用不是一个值，所以不能放在需要值的位置上。`console.print(show())`、`console.print(length(xs.slice(0, 1).sort()))` 这类写法在检查阶段就会被拒绝，报的是被调用的函数名加一句“不返回值”；标注了类型的参数位置报的是 `这里要的是 int，给的是 无返回值；类型之间不自动转换`。
+- 没有返回类型的调用不是一个值，所以不能放在需要值的位置上。`console.print(show())`、`console.print(length(xs.slice(0, 1).sort()))` 这类写法在检查阶段就会被拒绝，报的是被调用的函数名加一句“不返回值”；标注了类型的参数位置报的是 `expected int, got void; types do not convert automatically`。
 - 一个函数只返回一个值。要一次返回几个数就 `return` 一个 `struct`，调用方按字段名取值。
 
 ```nf-bad

@@ -383,15 +383,25 @@ func (s *server) evaluate(seq int, args map[string]any) {
 }
 
 // readMemory copies a run of bytes for the memory view. The address is the hex string the
-// editor handed back, plus the offset it supplies.
+// editor handed back plus the offset it supplies; the reply reports the first byte actually
+// returned, so paging in the memory view keeps its position.
 func (s *server) readMemory(seq int, args map[string]any) {
 	ref, _ := args["memoryReference"].(string)
-	addr, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(ref, "0x"), "0X"), 16, 64)
+	base, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimPrefix(ref, "0x"), "0X"), 16, 64)
 	if err != nil {
 		s.reply(seq, "readMemory", false, map[string]any{"message": "cannot parse memory address: " + ref})
 		return
 	}
-	addr += uint64(intOf(args["offset"]))
+	off := int64(intOf(args["offset"]))
+	if off < 0 && uint64(-off) > base {
+		s.reply(seq, "readMemory", false, map[string]any{"message": "the offset moves the address before zero"})
+		return
+	}
+	if off > 0 && uint64(off) > ^uint64(0)-base {
+		s.reply(seq, "readMemory", false, map[string]any{"message": "the offset moves the address past the end of the address space"})
+		return
+	}
+	addr := base + uint64(off)
 	count := intOf(args["count"])
 	if count <= 0 {
 		count = 256
@@ -401,7 +411,7 @@ func (s *server) readMemory(seq int, args map[string]any) {
 		s.reply(seq, "readMemory", false, map[string]any{"message": "cannot read that memory range"})
 		return
 	}
-	s.reply(seq, "readMemory", true, map[string]any{"data": reply.Data, "address": ref})
+	s.reply(seq, "readMemory", true, map[string]any{"data": reply.Data, "address": fmt.Sprintf("0x%x", addr)})
 }
 
 func baseName(p string) string {

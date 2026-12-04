@@ -283,8 +283,12 @@ func jsonBuildRenderList(l *L) {
 	vals := j.ld(node, jsonVals)
 	n := j.ld(vals, runtime.CellLen)
 	data := j.ld(vals, runtime.CellData)
-	// Allocate only the selected opening delimiter to avoid leaking an unused string copy.
-	head := j.t()
+	// Collect the pieces in a list and join them once. Concatenating into an accumulator copied
+	// the whole prefix per element: rendering an n-element array was O(n²) in time and in bytes
+	// allocated. The pieces are either static literals or freshly allocated text, so the list is
+	// their only owner and @list_free_strings can release the element strings, the data block and
+	// the list itself after the join.
+	pieces := j.call("@list_new", j.zero(), j.num(tagStr))
 	open := j.t()
 	j.br("==", wantObj, j.zero(), isArr)
 	j.mov(open, j.str("{"))
@@ -292,33 +296,26 @@ func jsonBuildRenderList(l *L) {
 	j.at(isArr)
 	j.mov(open, j.str("["))
 	j.at(headOf)
-	j.mov(head, j.freshText(open))
-	acc := j.t()
-	j.mov(acc, head)
+	j.void("@list_add", pieces, open)
 	i := j.t()
 	j.mov(i, j.zero())
 	j.at(top)
 	j.br(">=", i, n, end)
 	j.br("==", i, j.zero(), notFirst)
-	j.mov(acc, j.catFree(acc, j.str(",")))
+	j.void("@list_add", pieces, j.str(","))
 	j.at(notFirst)
 	j.br("==", wantObj, j.zero(), noKey)
 	// Object member: emit `"key":` before the value.
 	keys := j.ld(node, jsonKeys)
 	keyTxt := j.ld(j.idx(j.ld(keys, runtime.CellData), i, 8), 0)
-	piece := j.call(fnJSONQuote, keyTxt)
-	j.mov(acc, j.catFree(acc, piece))
-	j.free(piece)
-	j.mov(acc, j.catFree(acc, j.str(":")))
+	j.void("@list_add", pieces, j.call(fnJSONQuote, keyTxt))
+	j.void("@list_add", pieces, j.str(":"))
 	j.at(noKey)
 	child := j.ld(j.idx(data, i, 8), 0)
-	piece = j.call(fnJSONRender, child)
-	j.mov(acc, j.catFree(acc, piece))
-	j.free(piece)
+	j.void("@list_add", pieces, j.call(fnJSONRender, child))
 	j.addOne(i)
 	j.jmp(top)
 	j.at(end)
-	tail := j.t()
 	closer := j.t()
 	j.br("==", wantObj, j.zero(), tailArr)
 	j.mov(closer, j.str("}"))
@@ -326,10 +323,10 @@ func jsonBuildRenderList(l *L) {
 	j.at(tailArr)
 	j.mov(closer, j.str("]"))
 	j.at(tailOf)
-	j.mov(tail, j.freshText(closer))
-	j.mov(acc, j.catFree(acc, tail))
-	j.free(tail)
-	j.ret(acc)
+	j.void("@list_add", pieces, closer)
+	out := j.call("@list_join", pieces, j.str(""))
+	j.void("@list_free_strings", pieces)
+	j.ret(out)
 }
 
 // ---- JSON query and conversion routines ----

@@ -185,6 +185,31 @@ try {
 	}
 }
 
+// TestRegexFailedCompileLeavesNoStaleBlocks pins the failure path of @rx_ensure. A pattern too
+// large for the instruction block throws 10091; the three cells and the recorded capacity must
+// be empty afterwards. Otherwise the next small pattern skips the allocation, writes into the
+// freed blocks, and the free list is corrupted - the old code crashed with 0xC0000005 on the
+// allocation after the catch.
+func TestRegexFailedCompileLeavesNoStaleBlocks(t *testing.T) {
+	got, code := run(t, `console.print(regular_expression.matches("abc", "a"))
+let big:string = "a".repeat(13000000)
+try {
+    console.print(regular_expression.matches("abc", big))
+} catch (c, m, at) {
+    console.print("caught", c)
+}
+console.print("same", regular_expression.matches("abc", "b"))
+let s1:string = "x".repeat(1200)
+let s2:string = "y".repeat(1200)
+console.print(length(s1), length(s2))
+console.print("done")
+`)
+	want := "true\ncaught 10091\nsame true\n1200 1200\ndone\n"
+	if got != want || code != 0 {
+		t.Fatalf("编译失败后的格子没有清空：\n got %q 码 %d\nwant %q", got, code, want)
+	}
+}
+
 // TestRegexAnchorsAndCodepoints checks the "all code points" rule: `.` and `[^x]` each match one code point,
 // and a Han character is never counted as three bytes; `\w` covers ASCII only and excludes Han characters.
 func TestRegexAnchorsAndCodepoints(t *testing.T) {

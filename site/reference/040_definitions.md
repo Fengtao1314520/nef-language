@@ -44,7 +44,7 @@
 - `base` 后面只跟一个 `interface`。`interface` 自身可以再 `base` 另一个接口，字段与方法声明一并继承过来。
 - 继承下来的字段自动拥有，实现者体内不再重写。
 - 声明的每个方法都必须写出实现，漏一个是编译错误；参数名、参数类型、参数个数与返回类型这四项都要与声明完全一致。接口声明 `add(v:float):float`，实现写成 `add(value:float):float`，参数名与声明不一致，同样是编译错误。这样只看接口声明就能确定调用怎么写，不必查看实现。
-- 接口名不能当类型写：变量、参数、返回值、容器元素的位置上只能出现 `struct`、`class` 和基础类型的名称。接口只在定义处起作用，运行时不需要判断对象属于哪个接口，因此每个堆上的对象不必额外携带类型标识。需要把一组实现同一接口的对象放在一起时，用 `list<object>` 存入，用 `is` 判断，用 `as` 取出。
+- 接口名不能当类型写：变量、参数、返回值、容器元素的位置上只能出现 `struct`、`class` 和基础类型的名称。接口只在定义处起作用，运行期不需要判断对象属于哪个接口，因此每个堆上的对象不必额外携带类型标识。需要把一组实现同一接口的对象放在一起时，用 `list<object>` 存入，用 `is` 判断，用 `as` 取出。
 
 ## enum
 
@@ -76,8 +76,8 @@ console.print(xs[1], length(xs))   // 乙 2
 
 - 别名能写的位置与完整类型名相同：变量、参数、返回值的标注，参数的默认值，字段，容器尖括号里，`as` 与 `is` 的右边，`base` 后面，构造值（`Row2 { x: 1 }`、`new Box2()`），取枚举成员（`Choice.b`）。
 - 别名不带类型参数：`Names<int>` 是编译错误，`Names` 本身已经是一个完整的类型。需要更换元素类型时，再写一条别名。
-- 别名是一个类型名，不是值：`console.print(Names)` 报 `Names 是类型名，不是值（list）`。
-- 同一个名称在类型定义里只允许出现一次。与 `struct`、`class`、`interface`、`enum` 或另一条别名重名，报 `P 已经定义过了`。
+- 别名是一个类型名，不是值：`console.print(Names)` 报 `Names is a type name, not a value (list)`。
+- 同一个名称在类型定义里只允许出现一次。与 `struct`、`class`、`interface`、`enum` 或另一条别名重名，报 `'P' is already defined`。
 - 相互引用成环时在定义处就报错：`type A = A`、`type A = B` 配 `type B = A` 都返回 `类型别名 A 绕回了自己`，与有没有代码用到它无关。
 - `interface` 本来就不能当类型使用（见 interface 一节），指向接口的别名在定义处就被拒绝。
 - `export type` 声明的别名可以让别的文件引入使用。引入的名称即使在别名右侧只用上一次，也算使用过，不会报“import 了却没用到”。
@@ -139,7 +139,7 @@ console.print(p.left, p.right, twice(21), twice<string>("丙"))    // 1 乙 21 �
 
 | 事项 | 规则 |
 | --- | --- |
-| 类型标注 | 写全名称：`let x:Basket<int> = ...`。`Basket` 自己不是一种类型，写在类型的位置上报 `Basket 需要 1 个尖括号参数，实际 0 个` |
+| 类型标注 | 写全名称：`let x:Basket<int> = ...`。`Basket` 自己不是一种类型，写在类型的位置上报 `'Basket' expects 1 type argument(s), got 0` |
 | 造值 | `class` 写 `new Basket<int>(v: 3, count: 1)`，`struct` 写 `Pair<int, string>{left: 1, right: "乙"}`；字段仍然必须列全 |
 | 调用 | 尖括号可以省：`twice(21)` 由实参推出 `Element` 是 `int`。参数位置上出现不了的那个类型参数才必须写出来 |
 | 判等与转换 | `Basket<int>` 与 `Basket<string>` 是两个类型，之间不自动转换；`is` 与 `as` 认的也是写全的名称 |

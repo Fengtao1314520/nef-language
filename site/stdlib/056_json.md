@@ -13,7 +13,7 @@
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
 | `json.parse(text)` | `Json` | 不抛 | 解析成功时返回树根，解析失败时返回 `null`。想知道失败原因，紧接着用同一段文本调用 `json.explain` |
-| `json.explain(text)` | `string` | 不抛 | 返回一句说明，带行与列，例如 `第 1 行第 15 列：这里该是一个值`。文本本身没有问题时返回空文本 |
+| `json.explain(text)` | `string` | 不抛 | 返回一句说明，带行与列，例如 `line 1, column 15: expected a value here`。文本本身没有问题时返回空文本 |
 | `j.kind()` | `string` | 10092 | 判断一个值是哪一类：`null`、`boolean`、`number`、`string`、`array`、`object` 六个词之一 |
 | `length(value)` | `int` | 不抛 | 数组有多少个元素、对象有多少个成员；其他种类返回 `0` |
 | `j.keys()` | `list<string>` | 10092 | 返回对象的全部键，顺序依照原文。不是对象时返回空列表。返回的是拷贝，树里的键还在原来的位置 |
@@ -100,7 +100,9 @@ line 1, column 15: expected a value here
 
 最后一次的输出是空的：这段文本没有问题。
 
-行与列都从 1 开始计数，列按字符（码点）计数，所以一个汉字不占三个位置。说明文字写的是解析时看到的具体问题，一共十七种，例如 `文本少了收尾的那一个引号`、`键的后面该有一个冒号`、`值的尾巴上多出来了东西`。
+行与列都从 1 开始计数，列按字符（码点）计数，所以一个汉字不占三个位置。
+
+说明文字写的是解析时看到的具体问题，一共十七种，例如 `input is truncated: the value is not finished`、`expected a colon after the key`、`trailing garbage after the value`。
 
 ## 键的顺序、重复的键与整棵树的输出
 
@@ -216,7 +218,7 @@ console.print(row.to_json(), last.to_int(0))
 [1,2] 3
 ```
 
-数组的动作打在对象上、对象的动作打在数组上，当场抛 10114 号，报的是 `这一棵 Json 不是那一种形状`。
+数组的动作打在对象上、对象的动作打在数组上，当场抛 10114 号，报的是 `invalid operation on JSON value: expected object or array`。
 
 位置越界回到容器的 10031 号。
 

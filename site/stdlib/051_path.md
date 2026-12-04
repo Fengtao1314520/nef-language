@@ -21,7 +21,7 @@ let full:string = path.join("docs", "notes.md")
 console.print(path.file_name(full), path.extension(full))   // notes.md md
 ```
 
-`path.join` 一次只接受两个参数，三个以上的路径段要连着调用多次。四个参数的写法在编译期就被拒绝，报的是 `join 收 2 个参数，这里给了 4 个`。
+`path.join` 一次只接受两个参数，三个以上的路径段要连着调用多次。四个参数的写法在编译期就被拒绝，报的是 `join takes 2 argument(s), got 4`。
 
 ```nf
 let a:string = path.join("docs", "notes.md")

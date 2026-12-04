@@ -24,8 +24,8 @@
 // the language defines). Its shape aligns word for word with the internal/rtre reference
 // implementation: Thompson's NFA plus a priority-ordered thread list (Pike's VM without
 // captures), no recursive backtracking - at most as many threads as the pattern has states,
-// linear time. Only two things were rewritten for machine code, semantics untouched: POSITIONS
-// ARE BYTE OFFSETS and one step is one code point (its width decoded from the lead byte) -
+// linear time. Only two things were rewritten for machine code, semantics untouched: positions
+// are byte offsets, and one step is one code point (its width decoded from the lead byte) -
 // splitting the text into a code point array first would demand two extra tables as long as the
 // text, while matching only ever needs "which code point is here and how many bytes does it
 // take"; every token still consumes one code point, `.` is still one character (newline
@@ -165,6 +165,15 @@ func rxEnsure(b *rt) {
 		b.get(x64.RCX, slot)
 		b.call("@free")
 	}
+	// The old handles are dead now. Empty the cells and the recorded capacity before the
+	// first @alloc: an allocation failure throws 10091, and a later pattern would otherwise
+	// see the stale capacity, skip this routine, and write its instructions into the freed
+	// blocks - corrupting the free list. With the cells empty, the next call allocates again.
+	a.Xor(x64.RAX, x64.RAX)
+	b.storeCell(x64.RAX, "rxProg")
+	b.storeCell(x64.RAX, "rxScr")
+	b.storeCell(x64.RAX, "rxPar")
+	b.storeCell(x64.RAX, "rxProgCap")
 
 	// Instruction block
 	b.get(x64.RCX, eNeed)

@@ -91,7 +91,7 @@ console.print(short, length(names))   // 2 3
 
 `length(name)` 计算的是码点个数，一个汉字算一个。三个名字里 `阿明` 与 `小云` 都是两个字，`老张三点` 是四个字，因此满足条件的有两个。
 
-循环变量标注的 `string` 必须与 `names` 中的元素类型一致：`list<T>` 交出 `T`，`dict<K,V>` 只交出键 `K`，文本交出 `unicode`。标注成其他类型是编译错误，错误信息仍是“类型之间不自动转换”。
+循环变量标注的 `string` 必须与 `names` 中的元素类型一致：`list<T>` 交出 `T`，`dict<K,V>` 只交出键 `K`，文本交出 `unicode`。标注成其他类型是编译错误，错误信息仍是 `types do not convert automatically`。
 
 遍历交出的 `name` 是**只读借用**：可以读取它，也可以调用它的方法，但不能交给其他名称或函数，本轮结束就失效。循环结束后，`names` 中的元素一个也不少。
 

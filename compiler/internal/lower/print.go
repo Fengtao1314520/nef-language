@@ -192,6 +192,32 @@ func (b *pb) free(v ir.Val) {
 	b.emit(&ir.Call{Fn: "@free_guarded", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
 }
 
+// stringList starts an empty list<string> that collects formatted pieces. Building printed
+// text through a list and joining once keeps container formatting linear: the previous
+// accumulator appended with catFree and copied the whole prefix for every element.
+func (b *pb) stringList() ir.Val {
+	d := b.t()
+	b.emit(&ir.Call{D: d, HasD: true, Fn: "@list_new", Args: []ir.Val{b.zero(), b.num(tagStr)},
+		FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+	return d
+}
+
+// addPiece appends one already-owned piece to the list. @list_add stores the handle as it is,
+// so the list takes over the piece; static literals stay valid and are no-ops to release.
+func (b *pb) addPiece(list, piece ir.Val) {
+	b.emit(&ir.Call{Fn: "@list_add", Args: []ir.Val{list, piece}, FT: []ir.T{ir.TInt, ir.TInt}})
+}
+
+// joinPieces joins the collected pieces with no separator and releases the list and every
+// piece it owns. The returned text is a fresh block.
+func (b *pb) joinPieces(list ir.Val) ir.Val {
+	d := b.t()
+	b.emit(&ir.Call{D: d, HasD: true, Fn: "@list_join", Args: []ir.Val{list, b.str("")},
+		FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+	b.emit(&ir.Call{Fn: "@list_free_strings", Args: []ir.Val{list}, FT: []ir.T{ir.TInt}})
+	return d
+}
+
 // orNull evaluates to `"null"` when `v` is a null handle, or runs `body` otherwise.
 // Null handles must be checked before reading headers or lengths to avoid null dereferences.
 func (b *pb) orNull(v ir.Val, body func() ir.Val) ir.Val {
@@ -359,63 +385,62 @@ func buildPrint(l *L) {
 
 // walkList formats the 8-byte elements of a list separated by `", "` (without outer brackets).
 func (b *pb) walkList(n, data, ed ir.Val) ir.Val {
-	acc := b.t()
-	b.emit(&ir.Mov{D: acc, S: b.str(""), T: ir.TInt})
+	pieces := b.stringList()
 	i := b.t()
 	b.emit(&ir.Mov{D: i, S: b.zero(), T: ir.TInt})
 	top, end, notFirst := b.fresh(), b.fresh(), b.fresh()
 	b.at(top)
 	b.ge(i, n, end)
 	b.eq(i, b.zero(), notFirst)
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, b.str(", ")), T: ir.TInt})
+	b.addPiece(pieces, b.str(", "))
 	b.at(notFirst)
-	item := b.self(b.ld(b.idx(data, i, 8), 0), ed)
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, item), T: ir.TInt})
-	b.free(item)
+	b.addPiece(pieces, b.self(b.ld(b.idx(data, i, 8), 0), ed))
 	b.emit(&ir.Bin{Op: "+", D: i, A: i, B: b.num(1), T: ir.TInt})
 	b.jmp(top)
 	b.at(end)
-	return acc
+	return b.joinPieces(pieces)
 }
 
 // walkBytes formats the 1-byte elements of a `bytes` buffer in decimal separated by `", "`.
 func (b *pb) walkBytes(n, h ir.Val) ir.Val {
-	acc := b.t()
-	b.emit(&ir.Mov{D: acc, S: b.str(""), T: ir.TInt})
+	pieces := b.stringList()
 	i := b.t()
 	b.emit(&ir.Mov{D: i, S: b.zero(), T: ir.TInt})
 	top, end, notFirst := b.fresh(), b.fresh(), b.fresh()
 	b.at(top)
 	b.ge(i, n, end)
 	b.eq(i, b.zero(), notFirst)
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, b.str(", ")), T: ir.TInt})
+	b.addPiece(pieces, b.str(", "))
 	b.at(notFirst)
-	item := b.call1("@int_str", b.ldSz(b.add(h, i), runtime.BytesBody, 1))
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, item), T: ir.TInt})
-	b.free(item)
+	b.addPiece(pieces, b.call1("@int_str", b.ldSz(b.add(h, i), runtime.BytesBody, 1)))
 	b.emit(&ir.Bin{Op: "+", D: i, A: i, B: b.num(1), T: ir.TInt})
 	b.jmp(top)
 	b.at(end)
-	return acc
+	return b.joinPieces(pieces)
 }
 
 // walkTable formats occupied hash-table buckets as keys (`hashset`) or `key: value`
 // pairs (`dict`, when `vd != nil`), skipping empty and tombstone buckets via @map_next.
 func (b *pb) walkTable(h, kd, vd ir.Val) ir.Val {
-	acc := b.t()
-	empty := b.str("")
-	b.emit(&ir.Mov{D: acc, S: empty, T: ir.TInt})
+	pieces := b.stringList()
 	cur := b.ld(h, runtime.CellData)
+	first := b.t()
+	b.emit(&ir.Mov{D: first, S: b.num(1), T: ir.TInt})
 	top, end, sep := b.fresh(), b.fresh(), b.fresh()
+	notFirst := b.fresh()
 	b.at(top)
 	bk := b.t()
 	b.emit(&ir.Call{D: bk, HasD: true, Fn: "@map_next", Args: []ir.Val{h, cur},
 		FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
 	b.jz(bk, end)
 	b.emit(&ir.Bin{Op: "+", D: cur, A: bk, B: b.num(runtime.BucketPad), T: ir.TInt})
-	// Compare `acc` against the initial empty-string literal to detect the first visited bucket.
-	b.eq(acc, empty, sep)
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, b.str(", ")), T: ir.TInt})
+	// The first visited bucket takes no separator. The flag is cleared on that first pass so
+	// every later bucket takes one.
+	b.jz(first, notFirst)
+	b.emit(&ir.Mov{D: first, S: b.zero(), T: ir.TInt})
+	b.jmp(sep)
+	b.at(notFirst)
+	b.addPiece(pieces, b.str(", "))
 	b.at(sep)
 	one := b.self(b.ld(bk, runtime.BucketKey), kd)
 	if vd != nil {
@@ -424,11 +449,10 @@ func (b *pb) walkTable(h, kd, vd ir.Val) ir.Val {
 		one = b.catFree(head, val)
 		b.free(val)
 	}
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, one), T: ir.TInt})
-	b.free(one)
+	b.addPiece(pieces, one)
 	b.jmp(top)
 	b.at(end)
-	return acc
+	return b.joinPieces(pieces)
 }
 
 // strOf resolves a descriptor-relative string offset into a static string handle (`base + *(base + off)`).
@@ -438,7 +462,9 @@ func (b *pb) strOf(base ir.Val, off int) ir.Val {
 
 // shape formats a struct or class instance as `Name { f1: v1, f2: v2 }` (or `Name { }` when empty).
 func (b *pb) shape(v, desc ir.Val) ir.Val {
-	acc := b.cat(b.strOf(desc, pdName), b.str(" {"))
+	pieces := b.stringList()
+	b.addPiece(pieces, b.strOf(desc, pdName))
+	b.addPiece(pieces, b.str(" {"))
 	n := b.ld(desc, pdNField)
 	arr := b.bin("+", desc, b.ld(desc, pdFields))
 	i := b.t()
@@ -448,25 +474,22 @@ func (b *pb) shape(v, desc ir.Val) ir.Val {
 	b.ge(i, n, end)
 	b.ne(i, b.zero(), notFirst)
 	// Prepend a single space before the first field so empty structs format as `Name { }`.
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, b.str(" ")), T: ir.TInt})
+	b.addPiece(pieces, b.str(" "))
 	b.jmp(sep)
 	b.at(notFirst)
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, b.str(", ")), T: ir.TInt})
+	b.addPiece(pieces, b.str(", "))
 	b.at(sep)
 	e := b.idx(arr, i, pFieldSz)
 	foff := b.ld(e, pfOff)
 	fdesc := b.bin("+", desc, b.ld(e, pfType))
 	// Field names reside in static read-only data (relative to `desc`), so join with `cat` rather than `catFree`.
-	name := b.cat(b.bin("+", desc, b.ld(e, pfName)), b.str(": "))
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, name), T: ir.TInt})
-	b.free(name)
-	fv := b.self(b.fieldVal(v, foff, fdesc), fdesc)
-	b.emit(&ir.Mov{D: acc, S: b.catFree(acc, fv), T: ir.TInt})
-	b.free(fv)
+	b.addPiece(pieces, b.cat(b.bin("+", desc, b.ld(e, pfName)), b.str(": ")))
+	b.addPiece(pieces, b.self(b.fieldVal(v, foff, fdesc), fdesc))
 	b.emit(&ir.Bin{Op: "+", D: i, A: i, B: b.num(1), T: ir.TInt})
 	b.jmp(top)
 	b.at(end)
-	return b.catFree(acc, b.str(" }"))
+	b.addPiece(pieces, b.str(" }"))
+	return b.joinPieces(pieces)
 }
 
 // fieldVal loads a struct or class field at its exact storage width (1 byte for bool/byte,

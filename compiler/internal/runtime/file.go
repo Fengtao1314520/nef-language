@@ -97,6 +97,12 @@ func toWide(b *rt) {
 	a.ShrImm(x64.R10, 1)
 	a.MovStore(x64.RBP, arg6, x64.R10)
 	b.impCall("MultiByteToWideChar")
+	// Windows caps a path or command line at 32767 wide characters including the terminator.
+	// Returning 0 makes every caller report the path as unusable (10051 / this group's code)
+	// instead of handing the system a string it silently rejects.
+	a.CmpImm(x64.RAX, 32767)
+	tooLong := b.label()
+	a.Jcc(x64.AE, tooLong)
 	// The trailing 0: a wide character is two bytes, written one at a time to avoid crossing the buffer bound
 	b.get(x64.RDI, xDst)
 	a.ShlImm(x64.RAX, 1)
@@ -104,6 +110,10 @@ func toWide(b *rt) {
 	a.Xor(x64.RDX, x64.RDX)
 	a.MovStore8(x64.RDI, 0, x64.RDX)
 	a.MovStore8(x64.RDI, 1, x64.RDX)
+	b.epilogue()
+
+	a.Mark(tooLong)
+	a.Xor(x64.RAX, x64.RAX)
 	b.epilogue()
 }
 
@@ -304,16 +314,24 @@ func fileRead(b *rt) {
 	noFile := b.label()
 	a.Jcc(x64.E, noFile)
 	openFail := b.label()
+	tooBig := b.label()
 	b.put(xHandle, x64.RAX)
 
-	// GetFileSizeEx(handle, &destination): ignore the returned Boolean; on failure the destination is -1
+	// GetFileSizeEx(handle, &destination) must return true: the destination is undefined on
+	// failure, and reading it as a size would allocate and read a garbage length.
 	b.get(x64.RCX, xHandle)
 	a.LeaMem(x64.RDX, x64.RBP, -8*(xSize+1))
 	b.impCall("GetFileSizeEx")
-	b.get(x64.RAX, xSize)
-	a.MovImm(x64.R8, -1)
-	a.Cmp(x64.RAX, x64.R8)
+	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, openFail)
+
+	// Refuse a file whose block the header size field cannot record before allocating. @alloc
+	// would throw 10091 here anyway, but this exit still holds an open handle and must close it.
+	b.get(x64.RAX, xSize)
+	// @alloc rounds the data size up to 8, so leave that margin as well.
+	a.MovImm(x64.R8, headerDataMax-strHead-8)
+	a.Cmp(x64.RAX, x64.R8)
+	a.Jcc(x64.A, tooBig)
 
 	// object = 16-byte header + whole content, tagged as text
 	a.AddImm(x64.RAX, strHead)
@@ -403,6 +421,15 @@ func fileRead(b *rt) {
 	b.get(x64.RAX, xObj)
 	b.epilogue()
 
+	a.Mark(tooBig)
+	// The size is past what a block header can record: close the handle before the same
+	// out-of-memory code @alloc would have thrown.
+	b.get(x64.RCX, xHandle)
+	b.impCall("CloseHandle")
+	b.get(x64.RCX, xObj)
+	b.call("@free")
+	b.throwWith(codeNoRoom, "sOOM")
+
 	a.Mark(openFail)
 	// Reached only after the handle is open: both the system handle and the block already allocated must be returned on this path.
 	b.get(x64.RCX, xHandle)
@@ -443,6 +470,7 @@ func fileReadBytes(b *rt) {
 		badPath = b.label()
 		noFile  = b.label()
 		noRead  = b.label()
+		tooBig  = b.label()
 	)
 	a := b.a
 	b.prologue()
@@ -476,10 +504,16 @@ func fileReadBytes(b *rt) {
 	b.get(x64.RCX, xHandle)
 	a.LeaMem(x64.RDX, x64.RBP, -8*(xSize+1))
 	b.impCall("GetFileSizeEx")
-	b.get(x64.RAX, xSize)
-	a.MovImm(x64.R8, -1)
-	a.Cmp(x64.RAX, x64.R8)
+	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, noRead)
+
+	// @bytes_new asks for size + bytesHead; refuse a size the header cannot record while the
+	// handle is still in hand, and close it before throwing 10091.
+	b.get(x64.RAX, xSize)
+	// @bytes_new adds its header and @alloc rounds the data size up to 8; leave both margins.
+	a.MovImm(x64.R8, headerDataMax-bytesHead-8)
+	a.Cmp(x64.RAX, x64.R8)
+	a.Jcc(x64.A, tooBig)
 
 	// One block exactly fits the file's bytes: @bytes_new sets the "byte count" position, and the body follows it.
 	b.get(x64.RCX, xSize)
@@ -512,6 +546,13 @@ func fileReadBytes(b *rt) {
 	b.impCall("CloseHandle")
 	b.get(x64.RAX, xObj)
 	b.epilogue()
+
+	a.Mark(tooBig)
+	b.get(x64.RCX, xHandle)
+	b.impCall("CloseHandle")
+	b.get(x64.RCX, xObj)
+	b.call("@free")
+	b.throwWith(codeNoRoom, "sOOM")
 
 	a.Mark(noRead)
 	// The handle is already open: whichever branch fails, both the system handle and the block built here are returned here.

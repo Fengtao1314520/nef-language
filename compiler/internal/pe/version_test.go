@@ -222,8 +222,9 @@ func TestVersionResourceTreeAndFields(t *testing.T) {
 				t.Fatalf("resource language id is %#x", got)
 			}
 			entry := at + rsrcDataOff
-			if got := binary.LittleEndian.Uint32(exe[entry:]); got != rsrcBlobOff {
-				t.Fatalf("resource data offset is %#x, want %#x", got, rsrcBlobOff)
+			wantRVA := p.resourceRVA + rsrcBlobOff
+			if got := binary.LittleEndian.Uint32(exe[entry:]); got != wantRVA {
+				t.Fatalf("resource data offset is %#x, want RVA %#x", got, wantRVA)
 			}
 			if got := rsrcBlobOff + int(binary.LittleEndian.Uint32(exe[entry+4:])); got != int(p.resourceSize) {
 				t.Fatalf("resource data ends at %#x, directory size is %#x", got, p.resourceSize)

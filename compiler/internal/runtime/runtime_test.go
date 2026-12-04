@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -1306,6 +1307,113 @@ func TestWaitPathsReleaseStateBlock(t *testing.T) {
 		if hits != 1 {
 			t.Errorf("%s 归还状态块那一句出现 %d 次，要正好一次：两次就是把同一块还两遍，零次就是漏", name, hits)
 		}
+	}
+}
+
+// heapLineValues parses all eight columns of the NEF_HEAP line: bump, on-chain,
+// live blocks/payload, then scratch blocks/bytes and oversize blocks/bytes.
+func heapLineValues(t *testing.T, out string) [8]int64 {
+	t.Helper()
+	re := regexp.MustCompile(`(?m)^heap (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)\r?\n$`)
+	m := re.FindStringSubmatchIndex(out)
+	if m == nil {
+		t.Fatalf("did not see the eight-column heap line: %q", out)
+	}
+	var nums [8]int64
+	for i := range nums {
+		n, err := strconv.ParseInt(out[m[2+2*i]:m[3+2*i]], 10, 64)
+		if err != nil {
+			t.Fatalf("heap line cannot be read as numbers: %q", out[m[0]:])
+		}
+		nums[i] = n
+	}
+	return nums
+}
+
+// TestHeapReportScratchColumns drives @buf_ensure itself: two cells, then a growth
+// of the first one (which frees the old VirtualAlloc block), with no heapLock and no
+// @alloc involved. The report's scratch pair must track the atomic counters exactly,
+// and a later @buf_release of both cells must bring it back to 0/0.
+func TestHeapReportScratchColumns(t *testing.T) {
+	t.Setenv("NEF_HEAP", "1")
+	build := func(release bool) []byte {
+		d := newDrv(t)
+		c1 := len(d.data)
+		d.data = append(d.data, make([]byte, 8)...)
+		c2 := len(d.data)
+		d.data = append(d.data, make([]byte, 8)...)
+		grow := func(cell, req int) {
+			d.lea(cell, x64.RCX)
+			d.a.MovImm(x64.RDX, int64(req))
+			d.call("@buf_ensure")
+		}
+		grow(c1, 4096)
+		grow(c2, 8192)
+		grow(c1, 16384) // cancel 4104, charge 16392
+		if release {
+			for _, cell := range []int{c1, c2} {
+				d.lea(cell, x64.RCX)
+				d.call("@buf_release")
+			}
+		}
+		return d.finish(t, 0)
+	}
+	got, code := run(t, build(false))
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, got)
+	}
+	nums := heapLineValues(t, got)
+	const wantBytes = int64(16392 + 8200) // full VirtualAlloc sizes: capacity slot + data
+	if nums[4] != 2 || nums[5] != wantBytes {
+		t.Fatalf("scratch 列应为 2 blocks / %d bytes，实得 %d / %d:\n%s", wantBytes, nums[4], nums[5], got)
+	}
+	if nums[2] != 0 || nums[3] != 0 {
+		t.Fatalf("scratch 块不该进 live 列：%d / %d", nums[2], nums[3])
+	}
+
+	got, code = run(t, build(true))
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, got)
+	}
+	nums = heapLineValues(t, got)
+	if nums[4] != 0 || nums[5] != 0 {
+		t.Fatalf("@buf_release 之后 scratch 列应归零，实得 %d / %d:\n%s", nums[4], nums[5], got)
+	}
+}
+
+// TestHeapReportOversizeColumns pins the two ends of the oversize lens: a block
+// larger than freeMaxTotal is charged when @alloc skips freeHeads, and @free cancels
+// that charge without chaining the block (so it stays live by the original rule).
+func TestHeapReportOversizeColumns(t *testing.T) {
+	t.Setenv("NEF_HEAP", "1")
+	build := func(freeIt bool) []byte {
+		d := newDrv(t)
+		d.alloc(600<<10, 0)
+		d.save(0)
+		if freeIt {
+			d.free(0)
+		}
+		return d.finish(t, 0)
+	}
+	got, code := run(t, build(false))
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, got)
+	}
+	nums := heapLineValues(t, got)
+	if nums[6] != 1 || nums[7] != 600<<10 {
+		t.Fatalf("超大块应记 1 block / %d bytes，实得 %d / %d:\n%s", int64(600<<10), nums[6], nums[7], got)
+	}
+
+	got, code = run(t, build(true))
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, got)
+	}
+	nums = heapLineValues(t, got)
+	if nums[6] != 0 || nums[7] != 0 {
+		t.Fatalf("释放后 oversize 列应归零，实得 %d / %d:\n%s", nums[6], nums[7], got)
+	}
+	if nums[2] != 1 || nums[3] != 600<<10 {
+		t.Fatalf("未归还口径下 live 列不该被 oversize 的释放改动：%d / %d", nums[2], nums[3])
 	}
 }
 

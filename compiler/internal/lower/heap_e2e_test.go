@@ -40,17 +40,23 @@ func heapLine(t *testing.T, out string) (string, int64) {
 	return strings.TrimSuffix(strings.Replace(out, out[m[0]:m[1]], "", 1), "\n"), n
 }
 
-// heapGates reads all four columns of one heap line: the two legacy numbers followed by
-// Gate-1's exact live-block and live-payload counters. It removes the line like heapLine does.
-func heapGates(t *testing.T, out string) (string, int64, int64, int64, int64) {
+// heapColumns reads one heap line with all eight columns: the two legacy numbers,
+// Gate-1's live-block/live-payload pair, then the two independent lenses
+// (scratchBlocks/scratchBytes and oversizeBlocks/oversizeBytes). It removes the line
+// like heapLine does. The trailing four groups are optional so that a build with the
+// old four-column report still parses here.
+func heapColumns(t *testing.T, out string) (string, [8]int64) {
 	t.Helper()
-	re := regexp.MustCompile(`(?m)^heap (\d+) (\d+) (\d+) (\d+)\r?\n$`)
+	re := regexp.MustCompile(`(?m)^heap (\d+) (\d+) (\d+) (\d+)(?: (\d+) (\d+) (\d+) (\d+))?\r?\n$`)
 	m := re.FindStringSubmatchIndex(out)
 	if m == nil {
-		t.Fatalf("did not see the four-column heap line: %q", out)
+		t.Fatalf("did not see a heap line with at least four columns: %q", out)
 	}
-	var nums [4]int64
+	var nums [8]int64
 	for i := range nums {
+		if m[2+2*i] < 0 {
+			break
+		}
 		n, err := strconv.ParseInt(out[m[2+2*i]:m[3+2*i]], 10, 64)
 		if err != nil {
 			t.Fatalf("heap usage line cannot be read as numbers: %q", out[m[0]:])
@@ -58,6 +64,15 @@ func heapGates(t *testing.T, out string) (string, int64, int64, int64, int64) {
 		nums[i] = n
 	}
 	body := strings.TrimSuffix(strings.Replace(out, out[m[0]:m[1]], "", 1), "\n")
+	return body, nums
+}
+
+// heapGates keeps the original four-column view for older call sites: they only
+// care about the ownership gate, while heapColumns is used by tests that pin the
+// appended scratch/oversize columns.
+func heapGates(t *testing.T, out string) (string, int64, int64, int64, int64) {
+	t.Helper()
+	body, nums := heapColumns(t, out)
 	return body, nums[0], nums[1], nums[2], nums[3]
 }
 
@@ -143,6 +158,68 @@ console.print(total)
 	}
 	if blocks != 0 || payload != 0 {
 		t.Fatalf("all blocks were returned, but Gate-1 still reports %d live blocks / %d live payload bytes:\n%s", blocks, payload, out)
+	}
+}
+
+// TestHeapScratchColumnsCoverBorrowGrowth pushes the borrow table past its initial
+// 64 slots with 81 nested frames (each borrows its list parameter), which goes through
+// @buf_ensure. Scratch buffers are VirtualAlloc blocks and must never enter the four
+// heap columns; they get their own pair at the end of the line instead.
+func TestHeapScratchColumnsCoverBorrowGrowth(t *testing.T) {
+	t.Setenv("NEF_HEAP", "1")
+	out, code := run(t, `
+method deep(n:int, xs:list<int>):int {
+    if (n == 0) {
+        return length(xs)
+    }
+    return deep(n - 1, xs) + 1
+}
+console.print(deep(80, [1]))
+`)
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, out)
+	}
+	body, nums := heapColumns(t, out)
+	if strings.TrimSpace(body) != "81" {
+		t.Fatalf("递归层数不对：%q", body)
+	}
+	if nums[4] < 1 || nums[5] < 8 {
+		t.Fatalf("借用表经过了 @buf_ensure，但 scratch 列仍是 %d blocks / %d bytes:\n%s", nums[4], nums[5], out)
+	}
+	// Scratch is not heap: the zero-leak gate must stay at zero even with a live
+	// scratch block at exit.
+	if nums[2] != 0 || nums[3] != 0 {
+		t.Fatalf("scratch 块混进了 live 列：%d / %d", nums[2], nums[3])
+	}
+}
+
+// TestHeapOversizeColumnsReturnToZero allocates two blocks beyond the largest
+// freeHeads bin (512 KiB) and lets them go out of scope. The oversize lens must
+// cancel on release while the live pair keeps the "not returned" definition, so
+// the appended oversize columns are 0/0 at exit and the block is visible there.
+func TestHeapOversizeColumnsReturnToZero(t *testing.T) {
+	t.Setenv("NEF_HEAP", "1")
+	out, code := run(t, `
+let total:int = 0
+for (i:int from 0 until 2) {
+    let b:Bytes = bytes.allocate(600000)
+    total = total + length(b)
+}
+console.print(total)
+`)
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, out)
+	}
+	body, nums := heapColumns(t, out)
+	if strings.TrimSpace(body) != "1200000" {
+		t.Fatalf("数不对：%q", body)
+	}
+	if nums[6] != 0 || nums[7] != 0 {
+		t.Fatalf("超大块已释放，oversize 列却还留着 %d blocks / %d bytes:\n%s", nums[6], nums[7], out)
+	}
+	// The block is deliberately not chained, so the original live gate still counts it.
+	if nums[2] == 0 || nums[3] == 0 {
+		t.Fatalf("超大块按未归还口径仍该留在 live 列：%d / %d", nums[2], nums[3])
 	}
 }
 

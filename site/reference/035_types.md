@@ -25,8 +25,10 @@
 | `Socket` | 引用（内建句柄） | 操作系统分配的编号，不是堆上的一块内存 | `null`（未连接或者已关闭） | `net.connect(host, port, timeout_ms)`、`listener.accept()`（[TCP 套接字](/stdlib/057_net)） |
 | `Listener` | 引用（内建句柄） | 同上 | `null`（已关闭） | `net.listen(port)`（[TCP 套接字](/stdlib/057_net)） |
 | `Process` | 引用（内建句柄） | 同上 | `null`（启动失败或者已经回收） | `process.start(command_line)`（[进程](/stdlib/053_process)） |
+| `ProcessResult` | 值（内建 `struct`） | 8 字节的句柄；堆上的数据块 24 字节 | 三个字段都是默认值 | 只能由 `process.run(command_line, working_dir)` 得到（[进程](/stdlib/053_process)） |
 | `Thread<T>` | 引用（内建句柄） | 同上 | `null`（已经等过一次，或者没起成） | `thread.start(worker, argument)`（[线程](/stdlib/067_thread)） |
 | `Response` | 值（内建 `struct`） | 8 字节的句柄；堆上的数据块 24 字节 | 三个字段都是默认值 | 只能由 `http.request` 与它的两条封装 `http.get`、`http.post` 得到（[HTTP 客户端](/stdlib/058_http)） |
+| `HttpStream` | 引用（内建句柄） | 操作系统句柄加表里的一格，不是堆上的一块内存 | `null`（未打开、已关闭或者已读完回收） | 只能由 `http.stream(url, headers, timeout_ms)` 得到（[HTTP 客户端](/stdlib/058_http)） |
 | `fn(参数类型):返回类型` | 值 | 8 字节（一个入口地址） | 没有空值可取；`new C()` 没填过的那个位置是 0，照着它调用会抛出 10092 号 | 把顶层函数的名字交进一个 `fn` 位置（[函数与调用](/reference/039_functions)） |
 | `null` | 特殊值 | — | — | `null` |
 
@@ -147,7 +149,7 @@ console.print(1 << 4, -16 >> 2)
 
 拦住的是接手这一步：`let one:T = box[0] as T`、`return box[0] as T`、`box2.add(one as T)` 都报同一句。
 
-编译器原话是 `读出来的那一份是只读借用，不能收到名字里、写进字段或者交给调用方：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来`。
+编译器原话是 `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take`。
 
 要把那一份留下来，就先用 `box.remove_at(0)` 摘出来，再对摘出来的那一个用 `as`。
 

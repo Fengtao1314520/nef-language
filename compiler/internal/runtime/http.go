@@ -1173,7 +1173,7 @@ func httpHeaders(b *rt) {
 	// 4) Create the list first, then set the element count. The element runtime type tag follows the same rule as file.list_names_dir and regular_expression.split.
 	a.Mark(mkList)
 	a.Xor(x64.RCX, x64.RCX)
-	a.MovImm(x64.RDX, tagStringRC)
+	a.MovImm(x64.RDX, tagString) // a text list: tagString also selects content comparison for its elements
 	b.call("@list_new")
 	b.put(hList, x64.RAX)
 	b.get(x64.RAX, hText)

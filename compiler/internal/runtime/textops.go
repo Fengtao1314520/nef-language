@@ -1305,20 +1305,34 @@ func strRepeat(b *rt) {
 	b.put(pK, x64.RAX) // remaining copies reduced by what this round added
 	a.Jmp(loop)
 	a.Mark(single)
+	// pK < pN: the base already holds pN copies, so its first pK copies are exactly the
+	// ones still missing. Append that prefix in one allocation. Appending one copy per
+	// round made a non-power-of-two count quadratic: repeat(100000) allocated gigabytes
+	// and repeat(600000) ran out of memory.
+	b.get(x64.R8, pK)
+	b.get(x64.R9, pSrc)
+	a.MovLoad(x64.R9, x64.R9, StrBytes)
+	a.Imul(x64.R8, x64.R9) // bytes in the missing prefix
 	b.get(x64.RCX, pAcc)
-	b.get(x64.RDX, pSrc)
+	a.Xor(x64.RDX, x64.RDX)
+	b.call("@str_sub")
+	b.put(pNew, x64.RAX) // the missing prefix as its own block
+	b.get(x64.RCX, pAcc)
+	b.get(x64.RDX, pNew)
 	b.call("@str_cat")
-	b.put(pNew, x64.RAX)
+	b.put(pOld, x64.RAX) // the enlarged base
 	b.get(x64.RCX, pAcc)
 	b.call("@free")
-	b.get(x64.RAX, pNew)
+	b.get(x64.RCX, pNew)
+	b.call("@free")
+	b.get(x64.RAX, pOld)
 	b.put(pAcc, x64.RAX)
-	b.get(x64.RAX, pN)
-	a.AddImm(x64.RAX, 1)
-	b.put(pN, x64.RAX)
+	b.get(x64.RDX, pN)
 	b.get(x64.RAX, pK)
-	a.AddImm(x64.RAX, -1)
-	b.put(pK, x64.RAX)
+	a.Add(x64.RDX, x64.RAX)
+	b.put(pN, x64.RDX)
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(pK, x64.RAX) // nothing left
 	a.Jmp(loop)
 
 	a.Mark(done)

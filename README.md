@@ -122,6 +122,7 @@ write `xs.remove_at(0)` (a dict has `d.take(key)`, a JSON tree has
 | `nf file.nf [args...]` | Compile in memory and run; no intermediate files |
 | `nf build file.nf [-o out.exe]` | Emit a standalone executable |
 | `nf pack facade.nf [-o pkg.nfpack]` | Pack a package's sources into a `.nfpack` container for other projects |
+| `nf inspect pkg.nfpack` | Read-only audit of a package: metadata, the full dependency tree and the checksum state of every entry; nothing is unpacked or written |
 | `nf check file.nf` | Lex, parse and type-check; diagnostics carry file, line and column |
 | `nf tokens file.nf` | Print the token stream (`kind:text`, one per line) - the site highlighter is checked against it |
 | `nf ir file.nf` | Print the lowered intermediate code, without emitting machine code |

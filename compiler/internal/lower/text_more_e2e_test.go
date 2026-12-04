@@ -139,6 +139,23 @@ for (i:int from 0 until 20000) {
 	}
 }
 
+// TestRepeatLargeNonPowerOfTwo pins the append-chunk path: the old code appended one copy
+// per round once the doubling base passed the remaining count, which made a 100000-character
+// repeat allocate gigabytes (and 600000 run out of memory).
+func TestRepeatLargeNonPowerOfTwo(t *testing.T) {
+	got, code := run(t, `
+let a:string = "x".repeat(65537)
+let b:string = "ab".repeat(99999)
+console.print(length(a), length(b))
+`)
+	if code != 0 {
+		t.Fatalf("exit code %d: %q", code, got)
+	}
+	if strings.TrimSpace(got) != "65537 199998" {
+		t.Fatalf("got %q, want 65537 199998", got)
+	}
+}
+
 func TestRadix(t *testing.T) {
 	got, code := run(t, `
 console.print(text.to_int_in_base("ff", 16), text.to_int_in_base("FF", 16), text.to_int_in_base("-1a", 16))

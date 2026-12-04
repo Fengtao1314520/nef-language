@@ -526,20 +526,33 @@ func fileReadBytes(b *rt) {
 }
 
 // @read_line(): waits for one line and returns rax = a text object (without the line
-// ending). Bytes are requested one at a time: ReadFile on a console already delivers line by
-// line, the length is unknown beforehand, and only this way can it stop at the moment a newline
-// arrives. When there is nothing further to read and not one byte was received, it returns
-// null; an empty line returns a zero-length text instead, so the two are distinct. The line
-// buffer grows on demand, so a line is no longer cut at lineCap.
+// ending). Input is read in 4 KiB chunks and scanned for a newline; bytes after the newline
+// wait in rdPending for the next call. Reading one byte at a time made a redirected file or a
+// pipe one system call per byte, and the line buffer grew by one byte per read, so a 100 KB
+// line took seconds. When there is nothing further to read and not one byte was received, it
+// returns null; an empty line returns a zero-length text instead, so the two are distinct.
+// The line buffer grows on demand (doubling), so a line is not cut at lineCap.
 func readLine(b *rt) {
 	const (
-		xN   = 0
-		xGot = 1
+		xN        = 0
+		xGot      = 1
+		xScan     = 2
+		xK        = 3
+		xRest     = 4
+		xI        = 5
+		xOut      = 6
+		readChunk = 4096
 	)
 	a := b.a
 	b.prologue()
-	a.MovImm(x64.RAX, 0)
+	a.Xor(x64.RAX, x64.RAX)
 	b.put(xN, x64.RAX)
+	b.put(xScan, x64.RAX)
+	// Bytes left over from the previous chunk are already at the front of rdBuf.
+	b.loadCell(x64.RAX, "rdPending")
+	b.put(xN, x64.RAX)
+	a.Xor(x64.RDX, x64.RDX)
+	b.storeCell(x64.RDX, "rdPending")
 
 	// fetch and cache the standard input handle once
 	b.loadCell(x64.RAX, "hstdin")
@@ -552,74 +565,160 @@ func readLine(b *rt) {
 	a.Mark(have)
 
 	top := b.label()
-	out := b.label()
-	nl := b.label()
-	done := b.label()
+	scan := b.label()
+	found := b.label()
+	scanDone := b.label()
+	move := b.label()
+	moveDone := b.label()
+	eof := b.label()
+	finish := b.label()
+	retBuild := b.label()
+	ret := b.label()
 	a.Mark(top)
-	// Grow the line buffer before each byte so the read can never cross the block. Two spare
-	// bytes cover the byte just read and the zeroed tail used by @str_sub.
+	// Scan what the buffer already holds (the leftovers of the previous chunk, or bytes
+	// appended by an earlier round of this call).
+	b.get(x64.RDX, xScan)
+	b.get(x64.RCX, xN)
+	a.Mark(scan)
+	a.Cmp(x64.RDX, x64.RCX)
+	a.Jcc(x64.AE, scanDone)
+	b.leaCell(x64.RAX, "rdBuf")
+	a.AddImm(x64.RAX, strHead)
+	a.Add(x64.RAX, x64.RDX)
+	a.MovZX8(x64.R8, x64.RAX, 0)
+	a.CmpImm(x64.R8, '\n')
+	a.Jcc(x64.E, found)
+	a.AddImm(x64.RDX, 1)
+	a.Jmp(scan)
+
+	a.Mark(found)
+	b.put(xK, x64.RDX)
+	// Line length is k, minus one when a carriage return sits before the newline.
+	b.put(xRest, x64.RDX)
+	noCR := b.label()
+	a.Test(x64.RDX, x64.RDX)
+	a.Jcc(x64.E, noCR)
+	b.leaCell(x64.RCX, "rdBuf")
+	a.AddImm(x64.RCX, strHead)
+	a.Add(x64.RCX, x64.RDX)
+	a.AddImm(x64.RCX, -1)
+	a.MovZX8(x64.R8, x64.RCX, 0)
+	a.CmpImm(x64.R8, '\r')
+	a.Jcc(x64.NE, noCR)
+	b.get(x64.RAX, xRest)
+	a.AddImm(x64.RAX, -1)
+	b.put(xRest, x64.RAX)
+	a.Mark(noCR)
+	// Build the line before moving the leftover down: the move overwrites the front of rdBuf.
+	b.leaCell(x64.RCX, "rdBuf")
+	a.Xor(x64.RDX, x64.RDX)
+	b.get(x64.R8, xRest)
+	b.call("@str_sub")
+	b.put(xOut, x64.RAX)
+	// Keep everything after the newline for the next call. The destination starts at 0,
+	// so a forward copy cannot overwrite a byte it has not read yet.
+	b.get(x64.RDX, xK)
+	b.get(x64.RAX, xN)
+	a.Sub(x64.RAX, x64.RDX)
+	a.AddImm(x64.RAX, -1)
+	b.put(xRest, x64.RAX)
+	b.storeCell(x64.RAX, "rdPending")
+	a.Xor(x64.RCX, x64.RCX)
+	b.put(xI, x64.RCX)
+	a.Mark(move)
+	b.get(x64.RCX, xI)
+	b.get(x64.RDX, xRest)
+	a.Cmp(x64.RCX, x64.RDX)
+	a.Jcc(x64.AE, moveDone)
+	b.leaCell(x64.RAX, "rdBuf")
+	a.AddImm(x64.RAX, strHead)
+	b.get(x64.RDX, xK)
+	a.Add(x64.RDX, x64.RCX)
+	a.AddImm(x64.RDX, 1)
+	a.Add(x64.RAX, x64.RDX)
+	a.MovLoad8(x64.R8, x64.RAX, 0)
+	b.leaCell(x64.RDX, "rdBuf")
+	a.AddImm(x64.RDX, strHead)
+	a.Add(x64.RDX, x64.RCX)
+	a.MovStore8(x64.RDX, 0, x64.R8)
+	a.AddImm(x64.RCX, 1)
+	b.put(xI, x64.RCX)
+	a.Jmp(move)
+	a.Mark(moveDone)
+	b.get(x64.RAX, xOut)
+	a.Jmp(ret)
+
+	a.Mark(scanDone)
+	b.put(xScan, x64.RCX) // no newline in what we have; append after it
+	// Make room for one more chunk. Capacity is the eight bytes in front of the data;
+	// doubling keeps a long line linear instead of one reallocation per byte.
 	b.get(x64.RDX, xN)
-	a.AddImm(x64.RDX, strHead+2)
+	a.AddImm(x64.RDX, readChunk)
+	b.leaCell(x64.RAX, "rdBuf")
+	enough := b.label()
+	grow := b.label()
+	req := b.label()
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, grow)
+	a.MovLoad(x64.RCX, x64.RAX, -8)
+	a.Cmp(x64.RCX, x64.RDX)
+	a.Jcc(x64.AE, enough)
+	a.Mov(x64.R8, x64.RCX)
+	a.Add(x64.R8, x64.R8)
+	a.Cmp(x64.R8, x64.RDX)
+	a.Jcc(x64.AE, req)
+	a.Mov(x64.R8, x64.RDX)
+	a.Mark(req)
+	a.Mov(x64.RDX, x64.R8)
+	a.Mark(grow)
 	b.storageCell(x64.RCX, "rdBuf")
 	b.call("@buf_ensure")
+	a.Mark(enough)
+
 	b.leaCell(x64.RCX, "hstdin")
 	a.MovLoad(x64.RCX, x64.RCX, 0)
 	b.leaCell(x64.RDX, "rdBuf")
 	a.AddImm(x64.RDX, strHead)
 	b.get(x64.R8, xN)
 	a.Add(x64.RDX, x64.R8)
-	a.MovImm(x64.R8, 1)
+	a.MovImm(x64.R8, readChunk)
 	a.LeaMem(x64.R9, x64.RBP, -8*(xGot+1))
 	a.Xor(x64.RAX, x64.RAX)
 	a.MovStore(x64.RBP, arg5, x64.RAX)
 	b.impCall("ReadFile")
 	a.MovZX32(x64.RAX, x64.RBP, -8*(xGot+1)) // bytes read: DWORD, the other half is stale stack data
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.E, out) // not a single byte read: nothing left to read
-	b.get(x64.RAX, xN)
-	a.AddImm(x64.RAX, 1)
-	b.put(xN, x64.RAX)
-	// Stop at a newline; the newline itself is not part of the result
-	b.leaCell(x64.RAX, "rdBuf")
-	a.AddImm(x64.RAX, strHead)
-	b.get(x64.RDX, xN)
-	a.AddImm(x64.RDX, -1)
-	a.Add(x64.RAX, x64.RDX)
-	a.MovZX8(x64.RCX, x64.RAX, 0)
-	a.CmpImm(x64.RCX, '\n')
-	a.Jcc(x64.E, nl)
+	a.Jcc(x64.E, eof)
+	b.get(x64.RCX, xN)
+	a.Add(x64.RCX, x64.RAX)
+	b.put(xN, x64.RCX)
 	a.Jmp(top)
 
-	a.Mark(nl) // drop the newline; if preceded by a carriage return, drop that too
-	b.get(x64.RAX, xN)
-	a.AddImm(x64.RAX, -1)
-	b.put(xN, x64.RAX)
-	b.leaCell(x64.RAX, "rdBuf")
-	a.AddImm(x64.RAX, strHead)
-	b.get(x64.RDX, xN)
-	a.AddImm(x64.RDX, -1)
-	a.CmpImm(x64.RDX, 0)
-	a.Jcc(x64.B, done)
-	a.Add(x64.RAX, x64.RDX)
-	a.MovZX8(x64.RCX, x64.RAX, 0)
-	a.CmpImm(x64.RCX, '\r')
-	a.Jcc(x64.NE, done)
-	b.get(x64.RAX, xN)
-	a.AddImm(x64.RAX, -1)
-	b.put(xN, x64.RAX)
-	a.Jmp(done)
-
-	a.Mark(out)
-	// Only one reason to get here: "not a single byte was received". That means nothing more to read, and returns null;
-	// an empty line never gets here - it did receive the newline
-	// and comes from the nl branch, with zero length but an object present. The two are distinct: `== null` tests end of input, `== ""` tests an empty line.
+	a.Mark(eof)
+	// Nothing more to read. A partial line (no newline at the end) is still a line;
+	// no bytes at all means the input ended, which is null and not an empty line.
 	b.get(x64.RAX, xN)
 	a.Test(x64.RAX, x64.RAX)
-	a.Jcc(x64.NE, done)
+	a.Jcc(x64.NE, finish)
 	a.Xor(x64.RAX, x64.RAX)
-	ret := b.label()
 	a.Jmp(ret)
-	a.Mark(done)
+
+	a.Mark(finish)
+	// Drop a carriage return before the newline (or before the end of the input).
+	b.get(x64.RAX, xN)
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, retBuild)
+	b.leaCell(x64.RCX, "rdBuf")
+	a.AddImm(x64.RCX, strHead)
+	a.Add(x64.RCX, x64.RAX)
+	a.AddImm(x64.RCX, -1)
+	a.MovZX8(x64.RDX, x64.RCX, 0)
+	a.CmpImm(x64.RDX, '\r')
+	a.Jcc(x64.NE, retBuild)
+	b.get(x64.RAX, xN)
+	a.AddImm(x64.RAX, -1)
+	b.put(xN, x64.RAX)
+	a.Mark(retBuild)
 	b.leaCell(x64.RCX, "rdBuf")
 	a.Xor(x64.RDX, x64.RDX)
 	b.get(x64.R8, xN)
@@ -653,7 +752,7 @@ func args(b *rt) {
 	a := b.a
 	b.prologue()
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagStringRC)
+	a.MovImm(x64.RDX, tagString) // a text list: tagString also selects content comparison for its elements
 	b.call("@list_new")
 	b.put(xOut, x64.RAX)
 	// When run directly in memory the host has already placed the arguments as wide characters in the cmdW slot:

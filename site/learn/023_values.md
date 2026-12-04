@@ -27,7 +27,7 @@ console.print(name, count, limit)
 
 ## 类型标注的必要性
 
-类型写在名称后面，用冒号分隔，例如 `let count:int = 0`。省略类型标注就是编译错误，编译器的原文是 `声明 count 必须标类型`。
+类型写在名称后面，用冒号分隔，例如 `let count:int = 0`。省略类型标注就是编译错误，编译器的原文是 `declaration of count requires an explicit type annotation`。
 
 编译器不从右侧的值推断类型。一开始会觉得每个声明都写上类型太重复；读到别人写的函数时，每个参数的类型就写在同一行上，不用跳到定义处查找。变量、参数、返回值和字段这四个位置遵守同一条规则。
 
@@ -93,7 +93,7 @@ if (maybe != null) {
 
 上面这个判空检查是给读代码的人看的，运行期避开 10092 号错误同样依靠它。编译器不跟踪空值状态。
 
-`let m:string = null` 之后直接读取 `length(m)`，检查阶段会通过，运行到读取它的那一步才抛出 10092 号错误（`对着空句柄取成员或调用方法`）。先判空、再把 `null` 赋回去、然后继续读取，检查阶段同样会通过。
+`let m:string = null` 之后直接读取 `length(m)`，检查阶段会通过，运行到读取它的那一步才抛出 10092 号错误（`accessing a member or calling a method on an empty handle`）。先判空、再把 `null` 赋回去、然后继续读取，检查阶段同样会通过。
 
 > 注意：判空是运行期避开 10092 号错误的唯一手段，不是编译期保证。编译器只看类型，不看某一个时刻句柄中是否还存着值。
 
@@ -110,7 +110,7 @@ let ok:boolean = 1        // 报：expected boolean, got int; types do not conve
 
 ## 条件表达式必须为 boolean
 
-换成别的语言，我们很可能写过 `if (items)`，意思是容器里有元素就算真。这里的条件位置只接受 `boolean`：
+别的语言里，`if (items)` 通常表示容器里有元素就算真。这里的条件位置只接受 `boolean`：
 
 ```nf
 let items:list<string> = ["书包"]

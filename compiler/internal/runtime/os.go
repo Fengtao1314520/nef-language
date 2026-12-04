@@ -84,7 +84,7 @@ func envNames(b *rt) {
 	a := b.a
 	b.prologue()
 	a.MovImm(x64.RCX, 0)
-	a.MovImm(x64.RDX, tagStringRC)
+	a.MovImm(x64.RDX, tagString) // a text list: tagString also selects content comparison for its elements
 	b.call("@list_new")
 	b.put(nOut, x64.RAX)
 

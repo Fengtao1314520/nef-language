@@ -381,3 +381,15 @@ console.print(c.get())
 		}
 	}
 }
+
+// TestGenericRecursionIsStopped pins the depth limit. A body that passes a larger type to
+// itself (f<T> calling f<list<T>>) is valid at every single step, so the pending queue would
+// grow until the checker ran out of memory; the limit reports a sentence instead.
+func TestGenericRecursionIsStopped(t *testing.T) {
+	expectErr(t, `method f<T>(x:T):int {
+    return f<list<T>>([x])
+}
+
+console.print(f<int>(1))
+`, "generic instantiation nests type arguments more than 32 levels deep")
+}

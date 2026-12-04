@@ -80,6 +80,24 @@ console.print(a == "hello", b == "带中文的一行", c == null)
 	}
 }
 
+// TestConsoleReadChunkBoundary feeds a line longer than the 4 KiB read chunk, an empty line,
+// and a last line with no newline. The reader must carry the bytes after a newline into the next
+// call and must not treat a chunk boundary as end of line.
+func TestConsoleReadChunkBoundary(t *testing.T) {
+	input := strings.Repeat("x", 4094) + "\n" + strings.Repeat("y", 5000) + "\n\n" + "z"
+	got, code := runStdin(t, `
+let a:string = console.read()
+let b:string = console.read()
+let c:string = console.read()
+let d:string = console.read()
+console.print(length(a), length(b), length(c), length(d))
+`, input)
+	want := "4094 5000 0 1\n"
+	if got != want || code != 0 {
+		t.Fatalf("got %q code %d, want %q", got, code, want)
+	}
+}
+
 // TestSampleLineCount: runs linecount.nf: args, file.read, split, dict, try/catch are all in this
 // sample.
 // dict's iteration order is not guaranteed, so what is checked is "did all expected lines appear",

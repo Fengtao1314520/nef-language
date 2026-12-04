@@ -281,8 +281,16 @@ func TestGzipBadInput(t *testing.T) {
 	p2 := writeCase(t, dir, "badcrc.gz", badCRC)
 	p3 := writeCase(t, dir, "badsize.gz", badSize)
 	p4 := writeCase(t, dir, "short.gz", []byte{0x1F, 0x8B})
+	// Valid header, one reserved deflate block type, zero trailer: the header checks pass and
+	// the inflate step fails. The failure exit used to free the output slot before it was
+	// written, handing @free a stale stack value.
+	p5 := writeCase(t, dir, "badbody.gz", []byte{
+		0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF,
+		0x07,
+		0, 0, 0, 0, 0, 0, 0, 0,
+	})
 
-	for _, p := range []string{p1, p2, p3, p4} {
+	for _, p := range []string{p1, p2, p3, p4, p5} {
 		got, code := run(t, fmt.Sprintf(`
 try {
     let x: bytes = bytes.gzip_decompress(file.read_bytes("%s"))

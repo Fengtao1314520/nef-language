@@ -170,17 +170,19 @@ console.print(
 
 中文只出现在文本和注释里，不用于名称。
 
+`.nf` 文件开头允许一个 UTF-8 BOM（Windows 上的编辑器常写）。词法器跳过这三个字节，列号仍按字节算：首行第一个字符的列号是 4。BOM 出现在第一行之后按非法字符报错。
+
 ## 保留名字
 
-35 个关键字，加上 36 个内建名称，一共 71 个词不能用作变量名、字段名、函数名和类型名：
+35 个关键字，加上 38 个内建名称，一共 73 个词不能用作变量名、字段名、函数名和类型名：
 
 | 类别 | 名单 |
 | --- | --- |
 | 关键字 | `let` `const` `method` `struct` `class` `interface` `enum` `type` `fn` `import` `export` `shared` `base` `this` `new` `return` `as` `is` `throw` `try` `catch` `finally` `if` `else` `while` `for` `in` `until` `switch` `default` `break` `continue` `true` `false` `null` |
 | 内建类型 | `boolean` `int` `float` `byte` `unicode` `string` `object` |
 | 容器 | `list` `dict` `hashset` |
-| 内建 `struct` | `Calendar` `Response` |
-| 内建引用类型 | `Json` `Bytes` `Socket` `Listener` `Process` `Thread` |
+| 内建 `struct` | `Calendar` `Response` `ProcessResult` |
+| 内建引用类型 | `Json` `Bytes` `Socket` `Listener` `Process` `Thread` `HttpStream` |
 | 内建函数 | `length` `exit` |
 | 标准库组名 | `console` `text` `number` `math` `time` `file` `path` `environment` `regular_expression` `json` `bytes` `net` `http` `process` `thread` |
 | 入口预置 | `args` |

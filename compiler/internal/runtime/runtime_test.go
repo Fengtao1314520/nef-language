@@ -1412,8 +1412,78 @@ func TestHeapReportOversizeColumns(t *testing.T) {
 	if nums[6] != 0 || nums[7] != 0 {
 		t.Fatalf("释放后 oversize 列应归零，实得 %d / %d:\n%s", nums[6], nums[7], got)
 	}
+	if nums[2] != 0 || nums[3] != 0 {
+		t.Fatalf("释放后大块挂到 bigFree，live 列应归零：%d / %d", nums[2], nums[3])
+	}
+}
+
+// A released block over 512 KiB goes on bigFree, not into the arena forever: the next large
+// request must reuse it instead of asking the system for another chunk.
+func TestOversizeBlockReused(t *testing.T) {
+	t.Setenv("NEF_HEAP", "1")
+	d := newDrv(t)
+	d.alloc(600<<10, 0)
+	d.save(0)
+	d.free(0)
+	d.alloc(600<<10, 0)
+	d.save(1)
+	got, code := run(t, d.finish(t, 0))
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, got)
+	}
+	nums := heapLineValues(t, got)
 	if nums[2] != 1 || nums[3] != 600<<10 {
-		t.Fatalf("未归还口径下 live 列不该被 oversize 的释放改动：%d / %d", nums[2], nums[3])
+		t.Fatalf("复用后应只有一块在用：live %d / %d", nums[2], nums[3])
+	}
+	if nums[6] != 1 || nums[7] != 600<<10 {
+		t.Fatalf("复用后 oversize 列应为 1 / %d，实得 %d / %d", int64(600<<10), nums[6], nums[7])
+	}
+	if nums[0] >= 1<<20 {
+		t.Fatalf("第二次 600 KiB 没有复用第一块：heap 累计 %d 字节", nums[0])
+	}
+}
+
+// A list header must never carry tagStringRC: @alloc would stamp it RefTag and write the
+// reference count over cData, so a direct @free would take the atomic-decrement path and the
+// container would never come back. Text lists use tagString; @list_new also folds the producer
+// tag to it, so a caller that passes the wrong one cannot create such a block.
+func TestListHeaderNeverBecomesRCString(t *testing.T) {
+	t.Setenv("NEF_HEAP", "1")
+	d := newDrv(t)
+	d.listNew(2, runtime.TagStringRC)
+	d.save(0)
+	d.a.MovLoad(x64.RCX, x64.RAX, 16) // cData
+	d.call("@free")
+	d.free(0)
+	got, code := run(t, d.finish(t, 0))
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, got)
+	}
+	nums := heapLineValues(t, got)
+	if nums[2] != 0 || nums[3] != 0 {
+		t.Fatalf("列表头被当成引用计数字符串，释放后仍计 live：%d / %d", nums[2], nums[3])
+	}
+}
+
+// Cutting a block taken from a bin must charge the used half, not the block it came from.
+// The old code stored the whole block's size before splitting and charged that; @free then
+// subtracted only the new header size, so liveBytes drifted upward on every split.
+func TestSplitChargesOnlyTheUsedHalf(t *testing.T) {
+	t.Setenv("NEF_HEAP", "1")
+	d := newDrv(t)
+	d.alloc(1024, 0)
+	d.save(0)
+	d.free(0)
+	d.alloc(16, 0)
+	d.save(1)
+	d.free(1)
+	got, code := run(t, d.finish(t, 0))
+	if code != 0 {
+		t.Fatalf("exit code %d, want 0:\n%s", code, got)
+	}
+	nums := heapLineValues(t, got)
+	if nums[2] != 0 || nums[3] != 0 {
+		t.Fatalf("切分后记账没有回到零：live %d / %d", nums[2], nums[3])
 	}
 }
 

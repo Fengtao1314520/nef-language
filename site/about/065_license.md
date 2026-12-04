@@ -80,7 +80,7 @@ Nef 分三档授权：实现用 Apache-2.0 加一份输出例外，文档用 CC 
 
 新增源码文件的注释头照 `nef-licensing/templates/FILE_HEADER.txt` 写。例外条款的名称以仓库根的 `LICENSE-EXCEPTION` 为准。
 
-`compiler/` 里 185 份 `.go` 文件已经按这一份加了注释头，运行期那 22 份另外带上例外条款那一句。
+`compiler/` 里 285 份 `.go` 文件已经按这一份加了注释头，运行期那 24 份另外带上例外条款那一句。
 
 ## 参见
 

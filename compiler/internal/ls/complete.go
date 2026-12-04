@@ -239,10 +239,10 @@ func nameCompletion(path, text string) []CompletionItem {
 		add(g, "standard library group", kindModule)
 	}
 	for name := range lexer.Keywords {
-		add(name, "关键字", kindKeyw)
+		add(name, "keyword", kindKeyw)
 	}
 	for name := range lexer.Reserved {
-		add(name, "内建名字", kindKeyw)
+		add(name, "built-in name", kindKeyw)
 	}
 	out := make([]CompletionItem, 0, len(byName))
 	for _, it := range byName {

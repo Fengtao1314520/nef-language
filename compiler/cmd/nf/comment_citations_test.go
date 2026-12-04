@@ -31,8 +31,8 @@ import (
 	"testing"
 )
 
-// citationPatterns are the spellings rejected in comments: both Chinese and English sides must
-// be listed, comments are bilingual.
+// citationPatterns are the spellings rejected in comments. Both the Chinese and English
+// forms are listed so legacy sources are still caught.
 var citationPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`§`),
 	regexp.MustCompile(`\bSPEC\b`),

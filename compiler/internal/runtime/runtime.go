@@ -3133,7 +3133,7 @@ func releaseBegin(b *rt) {
 // The borrow table is included: it is a heap block too, and after this point no frame of
 // this thread can still be holding a borrow.
 func releaseThreadBuffers(b *rt) {
-	for _, name := range []string{"wPath", "rdBuf", "aWide", "aBuf", "enumPat", "cvBuf", "borrowTable", "emergStack"} {
+	for _, name := range []string{"wPath", "rdBuf", "aWide", "aBuf", "enumPat", "cvBuf", "procDir", "borrowTable", "emergStack"} {
 		b.storageCell(x64.RCX, name)
 		b.call("@buf_release")
 	}
@@ -3639,7 +3639,6 @@ func borrowAdd(b *rt) {
 	a := b.a
 	b.prologue()
 	done := b.label()
-	haveCap := b.label()
 	sized := b.label()
 	a.Test(x64.RCX, x64.RCX)
 	a.Jcc(x64.E, done)
@@ -3648,19 +3647,21 @@ func borrowAdd(b *rt) {
 	b.put(xFrom, x64.RAX)
 	b.loadCell(x64.RAX, "borrowTop")
 	b.put(xTop, x64.RAX)
-	// Required bytes: one more 16-byte slot. @buf_ensure copies every live borrow forward when
-	// it has to move the table, and keeps the old records next to their positions.
+	// @buf_ensure grows only when the request exceeds the recorded capacity, and it
+	// stores the request as the new capacity. So ask for the exact size of one more
+	// slot when the current capacity already covers it (no growth), and for twice the
+	// capacity when the new slot would overflow it. Asking for the doubled size even
+	// when the slot fits makes every borrow reallocate and copy the whole table.
 	a.Mov(x64.RDX, x64.RAX)
 	a.AddImm(x64.RDX, 1)
-	a.ShlImm(x64.RDX, 4)
+	a.ShlImm(x64.RDX, 4) // (top + 1) * 16: bytes needed for the new slot
 	b.loadCell(x64.R8, "borrowCap")
 	a.Test(x64.R8, x64.R8)
-	a.Jcc(x64.NE, haveCap)
-	a.MovImm(x64.R8, borrowInitialSlots)
-	a.Mark(haveCap)
-	a.ShlImm(x64.R8, 4) // current capacity in bytes
-	a.Cmp(x64.RDX, x64.R8)
-	a.Jcc(x64.B, sized)
+	a.Jcc(x64.E, sized)    // no table yet: the needed size is the first request
+	a.ShlImm(x64.R8, 4)    // current capacity in bytes
+	a.Cmp(x64.R8, x64.RDX) // current capacity vs needed
+	a.Jcc(x64.AE, sized)   // capacity covers the slot: keep the exact request, no growth
+	a.ShlImm(x64.R8, 1)    // slot does not fit: double the capacity
 	a.Mov(x64.RDX, x64.R8)
 	a.Mark(sized)
 	b.storageCell(x64.RCX, "borrowTable")

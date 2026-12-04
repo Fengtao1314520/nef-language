@@ -611,7 +611,7 @@ try {
 
 ### 内置错误码
 
-`10000` 往上属于语言，程序自己使用的码写在 `0` 到 `9999`。两段分开之后，读代码的人不必再猜某个数是程序自定义的还是语言规定的。每组占一个百位段（`10010`、`20`…），该段末尾为整百的错误号是该组的默认码。
+`10000` 往上属于语言，程序自己使用的码写在 `0` 到 `9999`。两段分开之后，读代码的人不必再猜某个数是程序自定义的还是语言规定的。十一组各占一个百位段，该段末尾为整百的错误号是该组的默认码；`json`、`deflate` 与 `HttpStream` 三组共用已有段位。
 
 | 错误号 | 触发情况 | 能否 `catch` |
 | --- | --- | --- |
@@ -666,6 +666,15 @@ try {
 | 10112 | 同时运行的子进程太多，表里一百二十八个位置全部占满（还有结束后没有回收句柄的子进程） | 能 |
 | 10113 | 应答的压缩正文解不开：`Content-Encoding` 说是 `deflate`，正文却不是合法的 deflate 流 | 能 |
 | 10114 | 这一棵 `Json` 不是那一种形状：数组的动作（`add`、`insert_at`、`remove_at`）打在对象上，或者对象的动作（`set`、`remove`）打在数组上 | 能 |
+| 10115 | `json.to_value` 取到的树不是所请求的类型：缺字段，或者那个字段里是另一种值。消息里带 JSON Path，例如 `$.items[2].name` | 能 |
+| 10116 | `process.run` 建输出管道失败：`CreatePipe` 或 `SetHandleInformation` 不成功，消息同 10111 | 能 |
+| 10117 | `process.run` 的输出读取线程起不来：`CreateThread` 不成功，消息同 10096 | 能 |
+| 10118 | `process.run` 的输出捕获缓冲申请不到内存，消息同 10091 | 能 |
+| 10119 | 自研 deflate 或 gzip 流损坏，或校验和不符：消息是 `invalid or corrupted compressed data` | 能 |
+| 10120 | `HttpStream` 句柄是空的、过期的或已经关闭，消息是 `this HTTP stream is closed or no longer valid` | 能 |
+| 10121 | `HttpStream` 读取响应正文时 `WinHttpReadData` 失败，消息是 `cannot read the HTTP response body` | 能 |
+| 10122 | `HttpStream` 句柄表扩容失败，消息是 `too many open HTTP streams` | 能 |
+| 10123 | 流上头部查询失败（`cannot read the HTTP response headers`）：源码里只有号码与消息的定义，没有抛出的路径 | 不抛出 |
 
 10100 段前十行里，`10100` 到 `10105` 这六行的消息一律带上系统返回的原始号码，形如 `error (10101): cannot connect to this address (system code 10061)`。
 
@@ -675,11 +684,17 @@ try {
 
 `10114` 排在 `10113` 之后，是 `Json` 那一族的号：句子是写死的，不带数，也不带系统号码。
 
+`10115` 来自 `json.to_value`，消息里带 JSON Path；`10119` 来自压缩流；`10120` 到 `10122` 来自 `HttpStream`。这三族都不占独立的百位段。
+
 winsock 与 winhttp 各有上千个错误号，逐个分配编号会让这张表过长；一个系统号码都不带，读者又只能靠猜测定位原因。折算表与段位表的内容相同，改一处要同步改另一处。
 
 10110 与 10111 这两行的消息同样带系统号码（`error (10111): failed to start process (system code 2)`）。10112 的消息由语言自行统计得出，系统没有给号码。
 
 线程这一档的 10096 走的是同一条拼装：`cannot start this thread (system code N)`。10095 与 10112 一样由语言自己数出来。
+
+`10116` 用 `failed to start process`，`10117` 用 `cannot start this thread`，`10118` 用 `cannot get memory from the operating system`。
+
+三句分别与 10111、10096、10091 相同。
 
 表里只有 10093 无法被捕获。栈耗尽之后，释放已经建好的值和跳回 `catch` 都还要使用栈，而耗尽的正是栈本身。
 
@@ -691,7 +706,7 @@ winsock 与 winhttp 各有上千个错误号，逐个分配编号会让这张表
 
 `throw` 与 `try` / `catch` 的规则在[错误处理](/learn/031_errors)，各组的错误码归属在[标准库](/stdlib/044_index)各页里逐个标注。
 
-错误号 10021 只覆盖算出来的加减乘除。移位量越界只在写成常量时报编译错误；算出来的移位量按机器码的规则处理，不抛出 10021，这条规则写在[数字与小数](/learn/024_numbers)。
+移位量的规则也写在[数字与小数](/learn/024_numbers)：写成常量时越界在编译期报错，算出来的值越界在运行时抛 10021。
 
 ### 未捕获时
 

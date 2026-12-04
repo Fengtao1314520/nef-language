@@ -41,9 +41,9 @@ type VersionInfo struct {
 }
 
 // Resource layout: three directory levels (type, name, language), followed by one
-// IMAGE_RESOURCE_DATA_ENTRY and the VS_VERSIONINFO blob. Every offset in a resource
-// directory entry is relative to the start of .rsrc; the data entry's OffsetToData
-// is relative to the same place, not an image-wide RVA.
+// IMAGE_RESOURCE_DATA_ENTRY and the VS_VERSIONINFO blob. Offsets inside the resource
+// directory are relative to the start of .rsrc; the data entry's OffsetToData is an
+// image-wide RVA, which is what the Windows loader and the version APIs expect.
 const (
 	rsrcDirSize       = 16
 	rsrcDirEntrySize  = 8
@@ -116,13 +116,13 @@ func versionNumbers(raw string) [4]uint16 {
 // buildVersionResource emits the complete .rsrc blob with a single RT_VERSION
 // resource in en-US. VS_FIXEDFILEINFO and the StringFileInfo/VarFileInfo trees
 // use the UTF-16 and DWORD alignment rules the Windows loader expects.
-func buildVersionResource(info VersionInfo) []byte {
+func buildVersionResource(info VersionInfo, rsrcRVA uint32) []byte {
 	blob := buildVSVersionInfo(normalizeVersionInfo(info))
 	out := make([]byte, rsrcBlobOff+len(blob))
 	writeResourceDir(out, rsrcTypeDirOffset, rtVersion, rsrcNameDirOffset|0x80000000)
 	writeResourceDir(out, rsrcNameDirOffset, resourceNameID, rsrcLangDirOffset|0x80000000)
 	writeResourceDir(out, rsrcLangDirOffset, resourceLangID, rsrcDataOff)
-	writeResourceDataEntry(out[rsrcDataOff:], rsrcBlobOff, uint32(len(blob)))
+	writeResourceDataEntry(out[rsrcDataOff:], rsrcRVA+rsrcBlobOff, uint32(len(blob)))
 	copy(out[rsrcBlobOff:], blob)
 	return out
 }
@@ -301,9 +301,12 @@ func ParseVersionResource(exe []byte) (VersionInfo, error) {
 	if dataEntry < 0 {
 		return zero, fmt.Errorf("version resource data entry is missing")
 	}
-	offset := int(binary.LittleEndian.Uint32(exe[dataEntry:]))
+	offset := binary.LittleEndian.Uint32(exe[dataEntry:])
 	size := int(binary.LittleEndian.Uint32(exe[dataEntry+4:]))
-	blobOff := base + offset
+	if offset < section.VirtualAddress || offset-section.VirtualAddress >= uint32(len(sectionData)) {
+		return zero, fmt.Errorf("version resource RVA %#x is outside .rsrc", offset)
+	}
+	blobOff := base + int(offset-section.VirtualAddress)
 	if err := requireRange(exe, blobOff, size); err != nil {
 		return zero, err
 	}

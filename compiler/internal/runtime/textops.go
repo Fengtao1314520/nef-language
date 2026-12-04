@@ -827,6 +827,54 @@ func listJoin(b *rt) {
 	b.epilogue()
 }
 
+// @list_free_strings (rcx = list<string>): returns every element (a static literal is a no-op
+// through @free_guarded), then the backing data block and the list header. The compiler uses it
+// for the temporary piece lists that build printed containers and JSON text in one pass; those
+// pieces are either freshly allocated or static, so none is shared with another owner.
+func listFreeStrings(b *rt) {
+	const (
+		fLst  = 0
+		fN    = 1
+		fData = 2
+		fI    = 3
+	)
+	a := b.a
+	b.prologue()
+	b.put(fLst, x64.RCX)
+	b.get(x64.RAX, fLst)
+	a.MovLoad(x64.RAX, x64.RAX, CellLen)
+	b.put(fN, x64.RAX)
+	b.get(x64.RAX, fLst)
+	a.MovLoad(x64.RAX, x64.RAX, CellData)
+	b.put(fData, x64.RAX)
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(fI, x64.RAX)
+
+	top, done := b.label(), b.label()
+	a.Mark(top)
+	b.get(x64.RAX, fI)
+	b.get(x64.RDX, fN)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.AE, done)
+	b.get(x64.RSI, fData)
+	b.get(x64.RDX, fI)
+	a.ShlImm(x64.RDX, 3)
+	a.Add(x64.RSI, x64.RDX)
+	a.MovLoad(x64.RCX, x64.RSI, 0)
+	b.call("@free_guarded")
+	b.get(x64.RAX, fI)
+	a.AddImm(x64.RAX, 1)
+	b.put(fI, x64.RAX)
+	a.Jmp(top)
+
+	a.Mark(done)
+	b.get(x64.RCX, fData)
+	b.call("@free")
+	b.get(x64.RCX, fLst)
+	b.call("@free")
+	b.epilogue()
+}
+
 // @str_index_of (rcx = text, rdx = the needle): returns rax = the CODE POINT index of the
 // first occurrence, -1 when there is none. The base is @str_index, which counts bytes; this
 // index has to use the same scale as s[i] and length(s), so "how many code points are

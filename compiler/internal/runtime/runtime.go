@@ -54,10 +54,9 @@ const (
 	codeNoRoom     = 10091 // cannot get memory from the operating system
 	codeStack      = 10093 // call stack too deep, stack exhausted
 	// The two borrow-table codes: a block that has been lent out cannot be reclaimed on the spot.
-	codeBorrowed       = 10097 // the block being reclaimed is currently borrowed
-	codeBorrowFull     = 10098 // retained for message compatibility; the table now grows instead of filling
-	borrowSlotBytes    = 16    // one borrowed handle (8) plus the caller's position text (8)
-	borrowInitialSlots = 64    // first heap allocation, in slots
+	codeBorrowed    = 10097 // the block being reclaimed is currently borrowed
+	codeBorrowFull  = 10098 // retained for message compatibility; the table now grows instead of filling
+	borrowSlotBytes = 16    // one borrowed handle (8) plus the caller's position text (8)
 
 	// Writing to a Json tree: an array operation applied to an object, or an object operation applied to an array.
 	codeJsonShape = 10114 // this Json tree is not the expected shape
@@ -375,6 +374,7 @@ func Build() Blob {
 	b.routine("@str_replace", strReplace)
 	b.routine("@str_to_list", strToList)
 	b.routine("@list_join", listJoin)
+	b.routine("@list_free_strings", listFreeStrings)
 	// The three for containers and text: the comparison side reuses the three existing checks from @str_eq/@str_cmp/@f_order.
 	b.routine("@str_index_of", strIndexOf)
 	b.routine("@str_edges", strEdges)
@@ -627,8 +627,9 @@ const (
 // The free-list shape.
 //
 // Bands: band k holds blocks whose total size (the 8-byte header included) falls in (8<<k, 8<<(k+1)],
-// and the largest band caps at 8<<16 = 512 KiB. Anything bigger never enters the chain - releasing one
-// is treated as losing it, because a second splitting-and-coalescing scheme for enormous blocks is not wanted.
+// and the largest band caps at 8<<16 = 512 KiB. Anything bigger never enters freeHeads; releasing
+// one hangs it on bigFree, a single first-fit list, so a loop that keeps asking for a large block
+// reuses it instead of growing the arena.
 //
 // What hangs on the chain is the DATA POINTER rather than the block start, so the next pointer is written into
 // the first 8 bytes of the data area and the header's two slots (runtime type tag and size) stay intact:
@@ -3165,10 +3166,21 @@ func releaseBegin(b *rt) {
 // The borrow table is included: it is a heap block too, and after this point no frame of
 // this thread can still be holding a borrow.
 func releaseThreadBuffers(b *rt) {
+	a := b.a
 	for _, name := range []string{"wPath", "rdBuf", "aWide", "aBuf", "enumPat", "cvBuf", "procDir", "borrowTable", "emergStack"} {
 		b.storageCell(x64.RCX, name)
 		b.call("@buf_release")
 	}
+	// The regular-expression blocks come from @alloc, not @buf_ensure, so they need @free.
+	// Leaving them out leaked the three blocks of every short-lived thread that ran a match.
+	for _, name := range []string{"rxProg", "rxScr", "rxPar"} {
+		b.loadCell(x64.RCX, name)
+		b.call("@free")
+		a.Xor(x64.RAX, x64.RAX)
+		b.storeCell(x64.RAX, name)
+	}
+	a.Xor(x64.RAX, x64.RAX)
+	b.storeCell(x64.RAX, "rxProgCap")
 }
 
 // @thread_exit (rcx = exit code, rdx = this thread's own error number) ends this thread.

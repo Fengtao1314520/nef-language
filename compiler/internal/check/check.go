@@ -237,8 +237,8 @@ func (t Type) Key() string {
 }
 
 // IsSystemHandle reports whether k is an OS/runtime resource handle (`Socket`, `Listener`,
-// `Process`, `Thread`) with single-owner release semantics that cannot be boxed, hashed,
-// or stored in containers.
+// `Process`, `Thread`, `HttpStream`) with single-owner release semantics that cannot be boxed,
+// hashed, or stored in containers.
 func IsSystemHandle(k Kind) bool {
 	switch k {
 	case Socket, Listener, Process, Thread, HttpStream:

@@ -835,7 +835,10 @@ func (d StdDoc) raw() string {
 		parts = append(parts, "Throws "+throws+".")
 	}
 	if d.Eg != "" {
-		parts = append(parts, "例：\n"+d.Eg+"\n```")
+		// The marker lets the hover layer separate prose from the example; it wraps the
+		// example in its own nf fence. A second fence here used to leak through and leave an
+		// empty code block at the end of every built-in action's card.
+		parts = append(parts, "例：\n"+d.Eg)
 	}
 	return strings.Join(parts, "\n\n")
 }

@@ -86,6 +86,9 @@ func (l *Loader) rootMeta(root string) (pkgfmt.Meta, bool) {
 	text, ok := l.ReadSource(root + "/" + pkgfmt.Manifest)
 	var m pkgfmt.Meta
 	if ok {
+		// Notepad and several editors put a UTF-8 BOM in front of a freshly saved nf.json;
+		// the encoding marker is not part of the JSON text.
+		text = strings.TrimPrefix(text, "\uFEFF")
 		if json.Unmarshal([]byte(text), &m) != nil {
 			ok = false
 		}

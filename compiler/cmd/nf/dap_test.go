@@ -291,8 +291,8 @@ func TestDebugSessionEndToEnd(t *testing.T) {
 
 	st := c.request("stackTrace", map[string]any{"threadId": 1})
 	frames, _ := bodyOf(st)["stackFrames"].([]any)
-	if len(frames) < 1 {
-		t.Fatalf("调用栈是空的：%v", bodyOf(st))
+	if len(frames) != 2 {
+		t.Fatalf("这一份程序该有两帧（twice 与顶层），得到 %d：%v", len(frames), bodyOf(st))
 	}
 	top, _ := frames[0].(map[string]any)
 	if num(top["line"]) != 3 || top["name"] != "twice" {
@@ -358,6 +358,18 @@ func TestDebugSessionEndToEnd(t *testing.T) {
 	raw, err := base64.StdEncoding.DecodeString(fmt.Sprint(bodyOf(mem)["data"]))
 	if err != nil || len(raw) != 8 || binary.LittleEndian.Uint64(raw) != 42 {
 		t.Errorf("抄 m 那一格得到 %x（err %v），要 42 的小端八字节", raw, err)
+	}
+	// The reply's address is the first byte of the returned data, so an offset must move it.
+	base, err := strconv.ParseUint(strings.TrimPrefix(refs["m"], "0x"), 16, 64)
+	if err != nil {
+		t.Fatalf("变量地址 %q 解析不了：%v", refs["m"], err)
+	}
+	shifted := c.request("readMemory", map[string]any{"memoryReference": refs["m"], "offset": 8, "count": 8})
+	if got := fmt.Sprint(bodyOf(shifted)["address"]); got != fmt.Sprintf("0x%x", base+8) {
+		t.Errorf("偏移 8 之后回的地址是 %s，要 0x%x", got, base+8)
+	}
+	if body, ok := c.requestFail("readMemory", map[string]any{"memoryReference": "0x0", "offset": -1, "count": 8}); ok {
+		t.Errorf("负偏移越过零该回失败，实际回了成功：%v", body)
 	}
 
 	// Step once: from the callee's return back into the caller; the reason should be step.

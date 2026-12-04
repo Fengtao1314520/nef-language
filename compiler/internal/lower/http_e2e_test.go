@@ -246,3 +246,20 @@ console.print(r.status)
 		t.Fatalf("空网址要先挡下来：%q 码 %d", got, code)
 	}
 }
+
+// TestHTTPRequestOptionalArguments pins the trailing defaults of http.request. The checker
+// fills them in, but lowering indexes the call-site slice: omitting body, headers or the
+// switches used to panic the compiler instead of producing a program. Build only - running
+// would need a server.
+func TestHTTPRequestOptionalArguments(t *testing.T) {
+	for _, call := range []string{
+		`let r: Response = http.request("GET", "http://127.0.0.1:1/")`,
+		`let r: Response = http.request("GET", "http://127.0.0.1:1/", null)`,
+		`let r: Response = http.request("GET", "http://127.0.0.1:1/", null, [])`,
+		`let r: Response = http.request("GET", "http://127.0.0.1:1/", null, [], 1000)`,
+		`let r: Response = http.request("GET", "http://127.0.0.1:1/", null, [], 1000, false)`,
+		`let r: Response = http.request("GET", "http://127.0.0.1:1/", null, [], 1000, false, 0)`,
+	} {
+		build(t, call+"\nconsole.print(r.status)\n")
+	}
+}

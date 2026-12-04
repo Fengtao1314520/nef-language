@@ -94,8 +94,8 @@ func Build(l Layout) ([]byte, error) {
 
 	codeRVA := uint32(textRVA)
 	dataRVA := uint32(align(uint64(textRVA)+uint64(len(l.Code)), memAlign))
-	rsrc := buildVersionResource(l.VersionInfo)
 	rsrcRVA := uint32(align(uint64(dataRVA)+uint64(len(data)), memAlign))
+	rsrc := buildVersionResource(l.VersionInfo, rsrcRVA)
 	sizeOfImage := uint32(align(uint64(rsrcRVA)+uint64(len(rsrc)), memAlign))
 	iatRVA := dataRVA + uint32(len(l.Data))
 

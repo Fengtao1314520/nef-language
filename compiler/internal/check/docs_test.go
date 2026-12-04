@@ -150,6 +150,9 @@ func TestStdDocCardLayout(t *testing.T) {
 	if !strings.Contains(body, "例：\n") {
 		t.Errorf("the third segment should start with 例：, and the next line is the example: %q", body)
 	}
+	if strings.HasSuffix(body, "```") {
+		t.Errorf("the example must not close a fence the hover layer owns: %q", body)
+	}
 	if !strings.Contains(StdDocCard("text.to_int"), "Throws `10012`") {
 		t.Errorf("error-code contract is missing from text.to_int: %q", StdDocCard("text.to_int"))
 	}

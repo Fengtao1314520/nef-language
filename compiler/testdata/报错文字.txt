@@ -426,6 +426,7 @@
 "unterminated UTF-16 string at %#x"
 "value out of range for int"
 "version mismatch for package %s: required %s, found %s in %s"
+"version resource RVA %#x is outside .rsrc"
 "version resource data entry is missing"
 "version resource name directory is missing"
 "void function '%s' cannot return a value"

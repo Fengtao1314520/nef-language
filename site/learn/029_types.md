@@ -43,7 +43,7 @@ console.print(a.x, b.x)       // 1 9
 
 `struct` 的字段只能放值类型、`string` 或另一个 `struct`。
 
-`class` 名称、`object`、`list`、`dict`、`hashset` 出现在字段位置上会被编译期拒绝，提示是 `struct 的字段只能放值类型、string 或另一个 struct，这里是 Note`。
+`class` 名称、`object`、`list`、`dict`、`hashset` 出现在字段位置上会被编译期拒绝，提示是 `struct field must be a value type, string, or struct, got Note`。
 
 因为这些类型在内存中的值就是一个句柄。`struct` 的整份拷贝复制的正是这 8 个字节，拷贝完成后两个名称指向同一个对象，修改其中一个会影响另一个，得到的不是两个独立的值。需要组合若干对象时，改用 `class`。
 
@@ -147,7 +147,7 @@ console.print(length(box))    // 2
 
 值类型装入的本来就是一份拷贝，因此 `s` 仍然可用，访问 `s.w` 不受影响。
 
-取出要用 `as`，没有其他方式。若装箱值中装的不是所请求的类型，运行时会抛出 10011 号错误（`type mismatch on unbox`），可以被 `catch`。没有“拆不开就返回 `null`”的版本：`null` 不会停在取出这一行，它会继续向下传递，等到下一次解引用才暴露，之后已经查不出是哪一次取出出错。
+取出要用 `as`，没有其他方式。若装箱值中装的不是所请求的类型，运行期会抛出 10011 号错误（`type mismatch on unbox`），可以被 `catch`。没有“拆不开就返回 `null`”的版本：`null` 不会停在取出这一行，它会继续向下传递，等到下一次解引用才暴露，之后已经查不出是哪一次取出出错。
 
 抛出错误则当场带上错误码和消息，在 `catch` 里就能决定怎么处理。
 
@@ -205,7 +205,7 @@ console.print(length(box))
 
 从容器里读一个位置不拿走值，所以 `(box[i] as Note).body` 这样当场读当场拆就行。要把那个对象留下来自己拿着，先摘出来再拆：`let one:object = box.remove_at(i)`，然后 `one as Note`。
 
-> 注意：拆出来那一份要接手时才拦。`let one:Note = box[i] as Note` 不合法——读一个位置交出的是只读借用，借用不能收进一个名字，报 `读出来的那一份是只读借用，不能收到名字里、写进字段或者交给调用方：能摘出来的位置用 remove_at、d.take 或 j.take 摘出来`；`for (o:object in box)` 交出的 `o` 也是只读借用，写 `let one:Note = o as Note` 报同一句。顺着读不受这条限制，上面那种 `(box[i] as Note).body` 与 `(o as Note).body` 都能通过检查。
+> 注意：拆出来那一份要接手时才拦。`let one:Note = box[i] as Note` 不合法——读一个位置交出的是只读借用，借用不能收进一个名字，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`；`for (o:object in box)` 交出的 `o` 也是只读借用，写 `let one:Note = o as Note` 报同一句。顺着读不受这条限制，上面那种 `(box[i] as Note).body` 与 `(o as Note).body` 都能通过检查。
 
 `is` 的右侧需要是具名类型（`class`、`struct`、基础类型），不能是 `interface` 的名称。
 

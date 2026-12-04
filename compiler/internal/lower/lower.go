@@ -3564,8 +3564,9 @@ func (c *fc) args(list []ast.Expr) ([]ir.Val, []ir.T, error) {
 	return vals, kinds, nil
 }
 
-// argsOf is the argument list at a call site: what was written stays as written, and WHAT
-// WAS NOT IS FILLED FROM THE CALLEE'S DEFAULTS. Where the filling happens matters: defaults are
+// argsOf is the argument list at a call site: arguments written at the call site stay as
+// written, and the ones left out are filled from the callee's defaults. Where the filling
+// happens matters: defaults are
 // computed on the call side, not patched up by the callee on entry - the callee's parameter
 // slots must already hold a value on entry and it cannot tell an argument from a stand-in. A
 // literal default is the cheapest and safest: it reads nothing, so there is no case of "this
@@ -4355,7 +4356,7 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		bodySlot = 2
 	}
 	var sentBody ir.Val
-	if bodySlot >= 0 && kinds[bodySlot].Kind == check.Json {
+	if bodySlot >= 0 && bodySlot < len(kinds) && kinds[bodySlot].Kind == check.Json {
 		ensureJSON(c.l)
 		txt := c.f.Temp()
 		c.f.Emit(&ir.Call{D: txt, HasD: true, Fn: fnJSONRender, Args: []ir.Val{vals[bodySlot]},
@@ -4406,13 +4407,25 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		if !kinds[1].ByValue() {
 			c.guardNotNull(send)
 		}
-	default: // http.request: (method, url, body, headers, timeout_ms, ignore_cert, response_limit)
-		method, url, send, headers, ms = vals[0], vals[1], vals[2], vals[3], vals[4]
+	default: // http.request: (method, url, body = null, headers = [], timeout_ms = 30000, ignore_cert, response_limit)
+		method, url = vals[0], vals[1]
 		if !kinds[0].ByValue() {
 			c.guardNotNull(method)
 		}
 		if !kinds[1].ByValue() {
 			c.guardNotNull(url)
+		}
+		// The trailing positions are optional: the checker fills the defaults, but lowering
+		// must not index past what the call site wrote.
+		if len(vals) > 2 {
+			// `null` is the default body and means "send nothing", so no null guard here.
+			send = vals[2]
+		}
+		if len(vals) > 3 {
+			headers = vals[3]
+		}
+		if len(vals) > 4 {
+			ms = vals[4]
 		}
 		if len(vals) > 5 {
 			ignoreV = vals[5]

@@ -369,6 +369,16 @@ func stackOf(tgt *debug.Target, sess *debug.Session) []debug.FrameInfo {
 	for _, f := range tgt.Stack(sess.RBP, top) {
 		out = append(out, debug.FrameInfo{ID: f.Number, Name: f.Name, File: f.File, Line: f.Line, Col: f.Col})
 	}
+	// The frame above the top-level statements' `nef.top.<path>` belongs to the runtime
+	// trampoline: its return address still lands in user code, so the walk cannot reject it
+	// and it shows up as an empty frame or a repeat of the top. Trim it for display only;
+	// Depth() keeps the full walk so step-over's depth comparison is unchanged.
+	for i, f := range out {
+		if strings.HasPrefix(f.Name, "nef.top.") {
+			out = out[:i+1]
+			break
+		}
+	}
 	return out
 }
 

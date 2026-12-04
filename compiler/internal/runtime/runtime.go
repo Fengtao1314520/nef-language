@@ -944,6 +944,22 @@ func dataBytes() ([]byte, map[string]int) {
 	// allocation, the remainder goes straight back on the chain as a free block.
 	put("liveBlocks", make([]byte, 8))
 	put("liveBytes", make([]byte, 8))
+	// The two independent lenses added on top of Gate-1. Neither is part of the heap's
+	// ownership accounting: both are reported in their own columns at the end of the
+	// heap line, so the four original columns keep their meaning and order.
+	// scratchBlocks/scratchBytes count the VirtualAlloc blocks owned by @buf_ensure and
+	// released through @buf_release. They are program-wide but touched from any thread,
+	// and the growth path must not take heapLock, so every change is an atomic xadd.
+	// Bytes are the full VirtualAlloc request ("capacity header + data"), not just data.
+	// oversizeBlocks/oversizeBytes count @alloc blocks whose total size (header included)
+	// exceeds freeMaxTotal and therefore never join freeHeads. They follow liveBlocks/
+	// liveBytes' lock discipline: charged under heapLock in @alloc, cancelled under the
+	// same lock in @free. Unlike live, an oversize block that is "not returned" is still
+	// visible here even though @free deliberately does not chain it.
+	put("scratchBlocks", make([]byte, 8))
+	put("scratchBytes", make([]byte, 8))
+	put("oversizeBlocks", make([]byte, 8))
+	put("oversizeBytes", make([]byte, 8))
 	// The 73 bin heads of the free list (freeClasses). Two ranges: total size (including the 8-byte header) <= 512
 	// is binned by 8 bytes, 63 bins, **only one size per bin**; above that, 1024...512 KiB in ten power-of-two bins,
 	// bin k holds blocks falling in (8<<k, 8<<(k+1)]. The low range is binned exactly because in power-of-two bins a pair of sizes differing by only
@@ -1612,10 +1628,13 @@ func putNL(b *rt) {
 // @exit (rcx = exit code) hands it straight to ExitProcess: values already built have been
 // released by the caller at the semantic level before arriving here. @heap_report():
 // only when the NEF_HEAP environment variable is set does it print one line
-// "heap <bump> <on-chain payload> <live blocks> <live payload>\n"; otherwise it does nothing.
-// The first two columns are kept in their original order and meaning, so existing readers
-// that only look at the first number still work. The last two come from Gate-1's exact
+// "heap <bump> <on-chain payload> <live blocks> <live payload> <scratch blocks> <scratch bytes> <oversize blocks> <oversize bytes>\n";
+// otherwise it does nothing. The first two columns are kept in their original order and meaning, so existing readers
+// that only look at the first number still work. The next two come from Gate-1's exact
 // counters and are the zero-leak gate: after every block has been returned they are 0/0.
+// The last four are the two independent lenses: scratch buffers (atomic, no heapLock) and
+// oversized blocks that never enter freeHeads (updated under heapLock, like live). They are
+// appended only, so a reader that stops at four columns still sees the original shape.
 // What is reported in the first column is heapCur - heapFrom: the total ever asked from
 // the heap. Returning a block to the free list does not return it to the operating system, so
 // after reuse is wired up this figure reads "what the peak needed", which is exactly what the
@@ -1690,6 +1709,21 @@ func heapReport(b *rt) {
 	b.call("@put_int")
 	b.call("@put_space")
 	b.loadCell(x64.RCX, "liveBytes")
+	b.call("@put_int")
+	// The two independent lenses, appended at the end only. scratch counters are atomic and
+	// may change on any thread; @heap_report runs after user code, at the same point where
+	// live is read, so a plain load is enough for the line.
+	b.call("@put_space")
+	b.loadCell(x64.RCX, "scratchBlocks")
+	b.call("@put_int")
+	b.call("@put_space")
+	b.loadCell(x64.RCX, "scratchBytes")
+	b.call("@put_int")
+	b.call("@put_space")
+	b.loadCell(x64.RCX, "oversizeBlocks")
+	b.call("@put_int")
+	b.call("@put_space")
+	b.loadCell(x64.RCX, "oversizeBytes")
 	b.call("@put_int")
 	b.call("@put_nl")
 	a.Mark(off)
@@ -3173,13 +3207,18 @@ func alloc(b *rt) {
 	a.MovStore(x64.RBP, -8, x64.RAX)
 	a.AddImm(x64.RAX, 8) // the 8-byte header is needed in addition to the data
 	a.MovStore(x64.RBP, -24, x64.RAX)
+	// -64 records whether this request is too large for freeHeads. It is cleared on every
+	// entry so that the common tail can charge the oversize counters only for those blocks.
+	a.Xor(x64.R8, x64.R8)
+	a.MovStore(x64.RBP, -64, x64.R8)
 
 	// Ask the list's bin first. Anything too big for the largest bin (over 512 KiB) goes straight down the bump path.
 	a.MovLoad(x64.RAX, x64.RBP, -24)
 	a.CmpImm(x64.RAX, freeMaxTotal)
 	room := b.label()
-	a.Jcc(x64.A, room) // unsigned greater: this request is too large, do not touch the list
-	b.heapClass()      // r9 = which bin, r8 = that bin's upper bound
+	tooBig := b.label()
+	a.Jcc(x64.A, tooBig) // unsigned greater: this request is too large, do not touch the list
+	b.heapClass()        // r9 = which bin, r8 = that bin's upper bound
 	a.ShlImm(x64.R9, 3)
 	b.leaCell(x64.RDI, "freeHeads")
 	a.Add(x64.RDI, x64.R9)
@@ -3288,6 +3327,11 @@ func alloc(b *rt) {
 	a.MovLoad(x64.RAX, x64.RBP, -48)
 	b.epilogue()
 
+	a.Mark(tooBig)
+	a.MovImm(x64.R8, 1)
+	a.MovStore(x64.RBP, -64, x64.R8)
+	a.Jmp(room)
+
 	a.Mark(room)
 	b.loadCell(x64.RSI, "heapCur")
 	b.loadCell(x64.RDX, "heapEnd")
@@ -3372,6 +3416,21 @@ func alloc(b *rt) {
 	a.MovLoad(x64.RCX, x64.RBP, -8)
 	a.Add(x64.RAX, x64.RCX)
 	b.storeCell(x64.RAX, "liveBytes")
+	// The oversize lens is charged only for requests that skipped freeHeads. It stays under
+	// heapLock, exactly like the live pair above; the request's data size is the same one
+	// already charged to liveBytes.
+	a.MovLoad(x64.RDX, x64.RBP, -64)
+	a.Test(x64.RDX, x64.RDX)
+	notOversize := b.label()
+	a.Jcc(x64.E, notOversize)
+	b.loadCell(x64.RAX, "oversizeBlocks")
+	a.AddImm(x64.RAX, 1)
+	b.storeCell(x64.RAX, "oversizeBlocks")
+	b.loadCell(x64.RAX, "oversizeBytes")
+	a.MovLoad(x64.RCX, x64.RBP, -8)
+	a.Add(x64.RAX, x64.RCX)
+	b.storeCell(x64.RAX, "oversizeBytes")
+	a.Mark(notOversize)
 	b.srwGive("heapLock") // rsi is callee-saved, so computing the return address after the release works just as well
 	a.LeaMem(x64.RAX, x64.RSI, 8)
 	b.epilogue()
@@ -3466,7 +3525,8 @@ func free(b *rt) {
 	b.heapClass()
 	a.Cmp(x64.R8, x64.RAX)
 	give := b.label()
-	a.Jcc(x64.B, give) // too-large bin: no list
+	overFree := b.label()
+	a.Jcc(x64.B, overFree) // too-large bin: no list, cancel only the oversize lens
 	a.ShlImm(x64.R9, 3)
 	b.leaCell(x64.RDI, "freeHeads")
 	a.Add(x64.RDI, x64.R9)
@@ -3479,8 +3539,10 @@ func free(b *rt) {
 	// The early exits all leave the counters alone on purpose:
 	//   null / size 0 (literal) / FreeSentinel (already chained, so the first free already
 	//   cancelled it) / SharedTag (never owned by this allocator) / RC count > 0 (other
-	//   holders remain) / too-large (jumps to `give`: the block is intentionally lost rather
-	//   than chained, so by the "not returned" definition it is still live).
+	//   holders remain) / too-large (jumps to `overFree`: the block is intentionally lost rather
+	//   than chained, so by the "not returned" definition it is still live). The oversize
+	//   lens is different on purpose: it is a visibility counter, so the same release does
+	//   cancel it even though the block is not chained and live stays charged.
 	// rdx/r10/r11 are the caller's values carried across this routine (see
 	// TestAllocFreeKeepLockRegisters), so only rax/rcx - both dead here - are used.
 	b.loadCell(x64.RAX, "liveBlocks")
@@ -3490,6 +3552,17 @@ func free(b *rt) {
 	a.MovLoad(x64.RCX, x64.RBP, -24)
 	a.Sub(x64.RAX, x64.RCX)
 	b.storeCell(x64.RAX, "liveBytes")
+	// `give` is the common tail: the chained path falls through here too. Only the
+	// dedicated overFree branch is allowed to touch the oversize counters.
+	a.Jmp(give)
+	a.Mark(overFree)
+	b.loadCell(x64.RAX, "oversizeBlocks")
+	a.AddImm(x64.RAX, -1)
+	b.storeCell(x64.RAX, "oversizeBlocks")
+	b.loadCell(x64.RAX, "oversizeBytes")
+	a.MovLoad(x64.RCX, x64.RBP, -24)
+	a.Sub(x64.RAX, x64.RCX)
+	b.storeCell(x64.RAX, "oversizeBytes")
 	a.Mark(give)
 	b.srwGive("heapLock")
 	a.Mark(done)
@@ -3835,6 +3908,16 @@ func bufEnsure(b *rt) {
 	noMem := b.label()
 	a.Jcc(x64.E, noMem)
 	b.put(xBase, x64.RAX)
+	// Independent scratch accounting: atomic, no heapLock. The growth path must never
+	// reach for the allocator's lock, or a thread already holding it would deadlock.
+	// The byte charge is the exact VirtualAlloc size: the 8-byte capacity slot plus data.
+	b.get(x64.R9, xReq)
+	a.AddImm(x64.R9, 8)
+	b.leaCell(x64.RCX, "scratchBytes")
+	a.LockXadd(x64.RCX, 0, x64.R9)
+	a.MovImm(x64.R9, 1)
+	b.leaCell(x64.RCX, "scratchBlocks")
+	a.LockXadd(x64.RCX, 0, x64.R9)
 	b.get(x64.RCX, xReq)
 	a.MovStore(x64.RAX, 0, x64.RCX)
 	a.AddImm(x64.RAX, 8)
@@ -3871,6 +3954,16 @@ func bufEnsure(b *rt) {
 	a.Xor(x64.RDX, x64.RDX)
 	a.MovImm(x64.R8, memRelease)
 	b.impCall("VirtualFree")
+	// Cancel the old block's charge with the same atomic discipline; the growth path
+	// still holds no heap lock here.
+	b.get(x64.R9, xCap)
+	a.AddImm(x64.R9, 8)
+	a.Neg(x64.R9)
+	b.leaCell(x64.RCX, "scratchBytes")
+	a.LockXadd(x64.RCX, 0, x64.R9)
+	a.MovImm(x64.R9, -1)
+	b.leaCell(x64.RCX, "scratchBlocks")
+	a.LockXadd(x64.RCX, 0, x64.R9)
 	a.Mark(freeOld)
 	b.get(x64.RAX, xDst)
 
@@ -3895,6 +3988,13 @@ func bufRelease(b *rt) {
 	done := b.label()
 	a.Test(x64.RDX, x64.RDX)
 	a.Jcc(x64.E, done)
+	// Recover the byte charge before VirtualFree wipes the registers. The emergency
+	// stack uses the same capacity-header layout but was allocated by @state_init,
+	// not @buf_ensure, so it was never charged and is skipped below by cell address.
+	a.MovLoad(x64.R8, x64.RDX, -8)
+	a.AddImm(x64.R8, 8)
+	a.Neg(x64.R8)
+	b.put(1, x64.R8)      // negative xadd delta for scratchBytes
 	a.AddImm(x64.RDX, -8) // the VirtualAlloc base is just before the data pointer
 	a.Xor(x64.R8, x64.R8)
 	a.MovImm(x64.R9, memRelease)
@@ -3904,6 +4004,18 @@ func bufRelease(b *rt) {
 	b.get(x64.RCX, 0)
 	a.Xor(x64.RDX, x64.RDX)
 	a.MovStore(x64.RCX, 0, x64.RDX)
+	b.leaState(x64.R9, int32(stateBlock.at["emergStack"]))
+	a.Cmp(x64.RCX, x64.R9)
+	uncounted := b.label()
+	a.Jcc(x64.E, uncounted)
+	// Atomic cancellation, no heapLock; pairs with the xadd in @buf_ensure.
+	b.get(x64.R8, 1)
+	b.leaCell(x64.R9, "scratchBytes")
+	a.LockXadd(x64.R9, 0, x64.R8)
+	a.MovImm(x64.R8, -1)
+	b.leaCell(x64.R9, "scratchBlocks")
+	a.LockXadd(x64.R9, 0, x64.R8)
+	a.Mark(uncounted)
 	a.Mark(done)
 	b.epilogue()
 }

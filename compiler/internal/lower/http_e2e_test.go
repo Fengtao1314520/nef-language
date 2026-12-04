@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"neflang.org/nf/internal/ir"
 )
 
 // http_e2e_test.go covers the `http` group members: the HTTP client goes through winhttp.
@@ -251,6 +253,27 @@ console.print(r.status)
 // fills them in, but lowering indexes the call-site slice: omitting body, headers or the
 // switches used to panic the compiler instead of producing a program. Build only - running
 // would need a server.
+// TestHTTPDefaultTimeout pins the documented 30000 ms default at the IR level: the runtime
+// reads 0 as "no timeout", so passing 0 for an omitted argument silently removed the limit.
+func TestHTTPDefaultTimeout(t *testing.T) {
+	for _, call := range []string{
+		`let r: Response = http.get("http://127.0.0.1:1/")`,
+		`let r: Response = http.post("http://127.0.0.1:1/", null)`,
+		`let r: Response = http.request("GET", "http://127.0.0.1:1/")`,
+	} {
+		dump := ir.Dump(progOf(t, call+"\nconsole.print(r.status)\n"))
+		found := false
+		for _, line := range strings.Split(dump, "\n") {
+			if strings.Contains(line, "@http_begin") && strings.Contains(line, "30000") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("省略超时的 %s 没有传 30000：\n%s", call, dump)
+		}
+	}
+}
+
 func TestHTTPRequestOptionalArguments(t *testing.T) {
 	for _, call := range []string{
 		`let r: Response = http.request("GET", "http://127.0.0.1:1/")`,

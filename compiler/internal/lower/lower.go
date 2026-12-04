@@ -4380,7 +4380,10 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 	// whether there is a body - the same route as before this member was added. The header slot
 	// also defaults to 0 ("append no headers"); only when the third (get) or fourth (post)
 	// argument is given is the caller's `list<string>` handed down.
-	var url, send, ms, method, headers, ignoreV, maxV ir.Val = ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0)
+	// 30000 ms is the documented default for the timeout position; 0 keeps its runtime
+	// meaning of "no timeout" when the caller writes it explicitly.
+	var url, send, method, headers, ignoreV, maxV ir.Val = ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0)
+	var ms ir.Val = ir.K(30000)
 	switch ref.Std {
 	case "http.get": // (url, headers, timeout_ms)
 		url = vals[0]
@@ -4466,7 +4469,8 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 // but stops before reading the body, then transfers the three system handles into a
 // generational table slot. The returned value owns that slot until close() or scope exit.
 func (c *fc) httpStreamAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
-	var url, headers, ms ir.Val = ir.K(0), ir.K(0), ir.K(0)
+	var url, headers ir.Val = ir.K(0), ir.K(0)
+	var ms ir.Val = ir.K(30000)
 	for i, ax := range x.Args {
 		v, vt, err := c.expr(ax)
 		if err != nil {

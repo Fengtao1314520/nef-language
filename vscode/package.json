@@ -1,9 +1,9 @@
 {
   "name": "nef",
-  "displayName": "nf",
+  "displayName": "nf — Nef Language",
   "description": "nf 语言支持：语法高亮、编译期错误提示、代码补全、悬停说明、转到定义、找引用、重命名与格式化文档，加上断点、单步、变量与内存视图的调试。",
   "version": "1.0.0",
-  "publisher": "neflang",
+  "publisher": "Nef-Language",
   "license": "Apache-2.0",
   "engines": {
     "vscode": "^1.90.0"
@@ -128,7 +128,7 @@
     "license": "node tools/make-license.mjs",
     "license:clean": "node tools/make-license.mjs --clean",
     "vscode:prepublish": "npm run compile && npm run icon && npm run license",
-    "package": "vsce package && npm run license:clean"
+    "package": "vsce package --out release && npm run license:clean"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

@@ -3,6 +3,7 @@
 /compiler/nf.exe
 /release/
 vscode/*.vsix
+vscode/release/
 
 # 打包时 make-server.mjs 现编的编译器副本与 make-license.mjs 拷进扩展目录的许可副本，
 # 全文与产物都只有仓库根那几份

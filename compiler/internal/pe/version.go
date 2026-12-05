@@ -61,6 +61,13 @@ const (
 	resourceCodePage = 0x04B0
 )
 
+// VersionBlob returns the VS_VERSIONINFO payload for one VersionInfo, without the .rsrc
+// directory around it. The release tool uses it to attach a version resource to the Go-built
+// nf.exe; the compiler's own PE writer uses buildVersionResource, which wraps this blob.
+func VersionBlob(info VersionInfo) []byte {
+	return buildVSVersionInfo(normalizeVersionInfo(info))
+}
+
 // normalizeVersionInfo fills the defaults and derives the two numeric version
 // tuples from the readable version string. Anything that is not exactly four
 // decimal segments (each fitting in 16 bits) degrades to 0.0.0.0; the original
@@ -96,6 +103,10 @@ func versionNumbers(raw string) [4]uint16 {
 		s = s[1:]
 	}
 	parts := strings.Split(s, ".")
+	// The language versions are three parts (v1.0.0); the fourth numeric field is zero.
+	if len(parts) == 3 {
+		parts = append(parts, "0")
+	}
 	if len(parts) != 4 {
 		return [4]uint16{}
 	}

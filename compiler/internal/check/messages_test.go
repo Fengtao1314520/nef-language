@@ -207,6 +207,11 @@ func goFiles(t *testing.T, root string) []goFile {
 			if name == "testdata" || name == ".git" || name == "dist" || name == "node_modules" {
 				return filepath.SkipDir
 			}
+			// internal/tools holds maintainer programs (release resource injection), not
+			// sentences the compiler says to a user; its error strings are not in the list.
+			if rel, err := filepath.Rel(root, path); err == nil && filepath.ToSlash(rel) == "internal/tools" {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {

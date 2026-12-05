@@ -29,9 +29,9 @@ npm run build
 npm run preview -- --port 5200 --host 127.0.0.1
 ```
 
-`npm run build` 输出到 `.vitepress/dist`，是纯静态文件。部署走 GitHub Pages：仓库里的 `.github/workflows/deploy.yml` 在 `main` 有推送时构建并发布，站点挂在仓库名那一段路径下。
+`npm run build` 输出到 `.vitepress/dist`，是纯静态文件。部署走 GitHub Pages：仓库里的 `.github/workflows/deploy.yml` 在 `main` 有推送时构建并发布，站点部署在仓库名那一段路径下。
 
-路径前缀由环境变量 `BASE_PATH` 决定（`config.mts` 读它）：工作流按仓库名算出 `/仓库名/`；换成自己的域名时不设这个变量，就落在根路径。本地想看子路径的效果，跑 `BASE_PATH=/nef/ npm run build`。
+路径前缀由环境变量 `BASE_PATH` 决定（`config.mts` 读它）：工作流按仓库名算出 `/仓库名/`；换成自己的域名时不设这个变量，就部署在根路径。本地想看子路径的效果，跑 `BASE_PATH=/nef/ npm run build`。
 
 `npm run preview` 在本地预览这份构建产物。
 

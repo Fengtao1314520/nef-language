@@ -43,7 +43,7 @@ hello.nf:7:10: error: bag is an 'export shared' name and can only be used in pla
 | `text.to_int_in_base radix must be written as a number literal, not a computed expression` | 进制参数给了变量或算式 | 直接写 `2`、`8`、`10`、`16` 中的一个数（`number.to_string_in_base` 规则相同） |
 | `number.to_string_in_base radix must be 2, 8, 10, or 16, got 12` | 进制写了这四个之外的数 | 换成 2、8、10、16，可用的进制只有这四个 |
 | `cannot assign to index of immutable string` | 想原地改字符 | 拼接出新文本 |
-| `cannot mutate nested reference through borrowed container element; extract it first` | 连续下标往下写或自增：`xs[0][0] = 7`、`a[0].v = 7`、`xs[0][0]++` | 先用 `remove_at` 把中间那一条摘出来，改完再放回去 |
+| `cannot mutate nested reference through borrowed container element; extract it first` | 连续下标往下写或自增：`xs[0][0] = 7`、`a[0].v = 7`、`xs[0][0]++` | 先用 `remove_at` 把中间那一条取出，改完再放回去 |
 | `'x' is already declared in this scope` | 同层重名 | 换个名字 |
 | `'x' shadows an outer declaration` | 块内遮蔽外层名称 | 改用一个含义明确的新名字 |
 | `duplicate member 'x' (previously declared at line 2)` | 字段与方法重名 | 二者改一个 |
@@ -61,19 +61,19 @@ hello.nf:7:10: error: bag is an 'export shared' name and can only be used in pla
 | `relative import "./util.nf" requires braces (use 'import { name } from ...')` | 不带花括号去引入本地文件 | 工程里的文件用花括号列出名字 |
 | `named import path 'libs/greet' must start with './' or '../'; use 'import <alias> from "..."' to import a package` | 花括号后面写了不带前缀的裸路径 | 引入本地文件时补上 `./`；引入包时改用整块引入的写法 |
 | `a has already been handed out, this name cannot be written again` | 引用类型的值已交出又用原名（`class`、容器、句柄） | 这类没有现成拷贝：重新读取，或在交出前把要留的内容抄进别的字段或变量 |
-| `s is a read-only borrow from iteration and cannot be passed as an argument` | 把遍历交出的那一个元素交给五种系统句柄的参数，或 `thread.start` 的第二个入参 | 遍历给的名字只在这一轮里借用一次；要交出去就 `items.remove_at(位置)` 摘出来再交，或者自己写一个函数去处理这一轮 |
-| `o handed out by iteration is a read-only borrow; its contents cannot be handed out` | 把遍历交出的那个对象里的可变字段读出来带走（`cs2.add(o.item)`、`return o.item`） | 逐层读取可以（`o.item.n`）；要带走那一份，由字段所属的那个类型自己的方法摘，或者在调用处把整个对象交出来 |
-| `o handed out by iteration is a read-only borrow and cannot be handed out` | `return o`、`let x:Bag = o` | 遍历给的名字只借这一轮那一个元素；要留就 `cs.remove_at(位置)` 摘出来 |
+| `s is a read-only borrow from iteration and cannot be passed as an argument` | 把遍历交出的那一个元素交给五种系统句柄的参数，或 `thread.start` 的第二个入参 | 遍历给的名字只在这一轮里借用一次；要交出去就 `items.remove_at(位置)` 取出再交，或者自己写一个函数去处理这一轮 |
+| `o handed out by iteration is a read-only borrow; its contents cannot be handed out` | 把遍历交出的那个对象里的可变字段读出来带走（`cs2.add(o.item)`、`return o.item`） | 逐层读取可以（`o.item.n`）；要带走那个值，由字段所属的那个类型自己的方法摘，或者在调用处把整个对象交出来 |
+| `o handed out by iteration is a read-only borrow and cannot be handed out` | `return o`、`let x:Bag = o` | 遍历给的名字只借这一轮那一个元素；要留就 `cs.remove_at(位置)` 取出 |
 | `'this' is a read-only borrow of the method receiver and cannot be handed out` | `return this` | 在方法里 `new` 一个新对象返回 |
 | `'this' is a read-only borrow of the method receiver and cannot be passed as an argument` | 把 `this` 当实参传出 | 交出需要的字段即可 |
 | `bag is an 'export shared' name and can only be used in place, not passed as an argument` | 交出了共享名称 | 就地读写，或写一个函数去操作它 |
-| `parameter s is a read-only borrow and cannot be handed out` | 把参数 `return` 给调用方，或者把它接给另一个名称 | 实参一律是只读借用，那一个位置不接手；要留一份就当场造一个新的，或者由调用方自己把它写进一个位置 |
+| `parameter s is a read-only borrow and cannot be handed out` | 把参数 `return` 给调用方，或者把它赋给另一个名称 | 实参一律是只读借用，那一个位置不接手；要留一份就立即造一个新的，或者由调用方自己把它写进一个位置 |
 | `parameter s is a read-only borrow and cannot be passed to a parameter that takes ownership` | 把借来的值交进一个会接手的位置：五种系统句柄的参数、`thread.start` 的第二个入参、标准库那个收值的成员 | 被调方只读一遍的话不用改写法；真要交出去，由原来那个持有者在调用处写 |
-| `parameter s is a read-only borrow; its contents cannot be handed out` | 把借来的对象里那个可变字段读出来带走（`return s.item`） | 逐层读取可以（`s.item.n`）；要带走那一份，由字段所属的那个类型自己的方法写 `return item`，或者在调用处把整个对象交出来 |
-| `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at` | 把 `let one:Bag = xs[0]`、`return d[键]` 这一类写出来：读容器的一个位置读到的是借来的那一份 | 从容器里摘出来（`xs.remove_at(0)`、`d.take(键)`、`doc.take("a")`）；元素是文本时直接接给一个名字就行，那一块是共用的 |
-| `cannot pass read-only borrow to another thread; extract ownership with remove_at, take, or take_at` | 把 `xs[0]`、`d[键]` 这一类读出来的值当 `thread.start` 的第二个入参交出去 | 先摘出来（`xs.remove_at(0)`、`d.take(键)`）再交，或者由持有它的那一个名字直接交出去 |
-| `cannot store read-only borrow into container; extract ownership with remove_at, take, or take_at` | `dst.add(xs[0])`、`d[ks[0]] = 7`、`new C(f: xs[0])` 这一类把一个从容器里读出来的可变值交进另一个位置 | 从原来的容器里摘出来再放（`dst.add(xs.remove_at(0))`）；元素是文本时照旧直接放 |
-| `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take` | 把 `xs[0]` 交给五种系统句柄的参数、`thread.start` 的第二个入参，或标准库那个收值的成员 | 交出去的是那一个位置，就先用摘出来的写法（`xs.remove_at(0)`）把它取到手 |
+| `parameter s is a read-only borrow; its contents cannot be handed out` | 把借来的对象里那个可变字段读出来带走（`return s.item`） | 逐层读取可以（`s.item.n`）；要带走那个值，由字段所属的那个类型自己的方法写 `return item`，或者在调用处把整个对象交出来 |
+| `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at` | 把 `let one:Bag = xs[0]`、`return d[键]` 这一类写出来：读容器的一个位置读到的是借来的那个值 | 从容器里取出（`xs.remove_at(0)`、`d.take(键)`、`doc.take("a")`）；元素是文本时直接赋给一个名字就行，那块内存是共用的 |
+| `cannot pass read-only borrow to another thread; extract ownership with remove_at, take, or take_at` | 把 `xs[0]`、`d[键]` 这一类读出来的值当 `thread.start` 的第二个入参交出去 | 先取出（`xs.remove_at(0)`、`d.take(键)`）再交，或者由持有它的那一个名字直接交出去 |
+| `cannot store read-only borrow into container; extract ownership with remove_at, take, or take_at` | `dst.add(xs[0])`、`d[ks[0]] = 7`、`new C(f: xs[0])` 这一类把一个从容器里读出来的可变值交进另一个位置 | 从原来的容器里取出再放（`dst.add(xs.remove_at(0))`）；元素是文本时照旧直接放 |
+| `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take` | 把 `xs[0]` 交给五种系统句柄的参数、`thread.start` 的第二个入参，或标准库那个收值的成员 | 交出去的是那一个位置，就先用取出的写法（`xs.remove_at(0)`）把它取到手 |
 | `missing return in 'g' (expected int)` | 存在未返回值的路径 | 补齐分支，或加结尾 `return` |
 | `a bare null cannot be passed as an argument: null has no type and the parameter has no declared type. test for null with x == null; to print a null handle, give it a type first (let none: Bag = null)` | `console.print(null)` | 先声明一个带类型的空句柄再传 |
 | `null can only be compared with a reference type, got int` | 拿 `null` 比数值 | 与引用类型比较 |
@@ -310,11 +310,11 @@ console.print(1)
 
 打包时同样按这条规则判断：`nf pack` 只把整块引入的写法当作依赖收下。
 
-包里用花括号指向 `libs/` 的写法当场报回 `package dependency requires import <name> from "libs/<name>"; brace-form imports refer to local project files only`。
+包里用花括号指向 `libs/` 的写法立即报回 `package dependency requires import <name> from "libs/<name>"; brace-form imports refer to local project files only`。
 
 这样的容器放进使用者的工程之后编译不过，所以这个错误报在打包这一步。
 
-## 归属与借用
+## 所有权与借用
 
 ```nf-bad
 class Note {
@@ -325,7 +325,7 @@ let items:list<Note> = [new Note(body: "甲")]
 let one:Note = items[0]    // 报：cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at
 ```
 
-元素是文本时这一句写得出来：`let one:string = items[0]` 共用的是同一块，容器那个位置不动。元素是可变的那一种就必须摘出来：`let one:Note = items.remove_at(0)`。
+元素是文本时这一句写得出来：`let one:string = items[0]` 共用的是同一块，容器那个位置不动。元素是可变的那一种就必须取出：`let one:Note = items.remove_at(0)`。
 
 字段跟着可变这一侧走：`let a:Inner = o.i` 那一次读就是交出，`o.i` 从此返回 `null`。
 
@@ -347,7 +347,7 @@ console.print(h.item.n)      // 顺着字段读一次，那个位置不动
 
 把 `h.item` 交给自己写的函数这一句现在写得出来，也不再清空那个字段：参数是只读借用，那一次读不产生新持有者。
 
-会清空字段的是那五处写进位置的动作：接给一个名字、写进字段或容器的一个位置、装箱、`return` 给接住它的那个位置。字段里装的是文本时不走这一条，那一读是共用同一块。
+会清空字段的是那五处写进位置的动作：赋给一个名字、写进字段或容器的一个位置、装箱、`return` 给接收它的那个位置。字段里装的是文本时不走这一条，那一读是共用同一块。
 
 要把别人对象里的字段带走，由那个类型自己写一个方法交出这个字段，或者在调用处把整个对象交出去。
 
@@ -385,11 +385,11 @@ method total(n:int) {
 total(7)
 ```
 
-借来的那一份可以顺着读，包括装箱与拆箱：`for (o:object in box)` 里写 `(o as Note).body` 能通过检查，盒子与容器那个位置都不改动。
+借来的值可以顺着读，包括装箱与拆箱：`for (o:object in box)` 里写 `(o as Note).body` 能通过检查，盒子与容器那个位置都不改动。
 
 要把它收进一个名字、写进字段、`return` 出去或者放进容器的一个位置，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`。
 
-真要接手那一份就先把它从容器里摘出来：`let one:object = box.remove_at(i)`，再对 `one` 用 `as`。文本只要读一份留下来，接给一个名字就行：`let name:string = box[i]`，两处共用同一块。
+真要接手那个值就先把它从容器里取出：`let one:object = box.remove_at(i)`，再对 `one` 用 `as`。文本只要读一份留下来，赋给一个名字就行：`let name:string = box[i]`，两处共用同一块。
 
 从借来的对象里把引用类型字段读走，同样是交出只读借用（见[值与存放](/reference/038_memory)的“从字段里读出来的值”）：
 
@@ -423,7 +423,7 @@ class Bag {
 
 `this as object` 顺着读可以（`return (this as object) is Bag` 这一种能通过检查）。
 
-把装出来的那一份收进名字或 `return` 出去，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`。
+把装出来的值收进名字或 `return` 出去，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`。
 
 把 `this` 当参数交出去报 `'this' is a read-only borrow of the method receiver and cannot be passed as an argument`。要交出一个对象，就用 `new` 新建一个再返回。
 
@@ -603,12 +603,12 @@ try {
     let content:string = load("")
     console.print(length(content))
 } catch (code, msg, at) {
-    console.print("接住了:", code, msg)
+    console.print("捕获到:", code, msg)
 }
 ```
 
 ```text
-接住了: 100 路径不能是空的
+捕获到: 100 路径不能是空的
 ```
 
 ### 内置错误码
@@ -650,10 +650,10 @@ try {
 | 10091 | 向操作系统申请内存失败 | 能 |
 | 10092 | 用 `null` 句柄访问成员；已关闭的套接字、已回收的进程句柄再拿来访问成员，也是同一个错误号 | 能 |
 | 10093 | 调用套得太深，栈用完了 | 不能：打印一行后程序结束 |
-| 10094 | 等一条线程时读到它是出错结束的：它里面的抛出没人接住。那一条线程自己那一句 `error (…)` 与它的调用链已经由它自己先打印过 | 能 |
+| 10094 | 等一条线程时读到它是出错结束的：它里面的抛出没人捕获。那一条线程自己那一句 `error (…)` 与它的调用链已经由它自己先打印过 | 能 |
 | 10095 | 线程太多，线程表扩容失败（内存不够；还没等过的句柄都算挂着） | 能 |
 | 10096 | 起不出那条线程：`CreateThread` 不接受，消息里带上系统返回的原始号码 | 能 |
-| 10097 | 要收回的这一块正被借用：覆盖一个容器位置、覆盖一个字段、`clear`、`remove` 都会当场析构换下来的旧值，而那一块正被某个还在跑的帧借着（它的实参、方法接收者或遍历元素）。等那一次调用回来再改这一处。`f(a, a[0])` 直接写法，以及 `probe(box, box.xs[0])` 这种同文件字段写法，都在检查阶段就拒绝；这一号留给跨包、方法与改名等摘要看不到的写法 | 能 |
+| 10097 | 要收回的内存正被借用：覆盖一个容器位置、覆盖一个字段、`clear`、`remove` 都会立即析构换下来的旧值，而那部分内存正被某个还在跑的帧借着（它的实参、方法接收者或遍历元素）。等那一次调用回来再改这一处。`f(a, a[0])` 直接写法，以及 `probe(box, box.xs[0])` 这种同文件字段写法，都在检查阶段就拒绝；这一号留给跨包、方法与改名等摘要看不到的写法 | 能 |
 | 10098 | 旧消息兼容号：借用表已按需扩容，当前不会抛出 | — |
 | 10100 | 网络类的默认码：折算表里没有对应的系统号码（`internal/runtime/net.go` 的 `netCodeOf`） | 能 |
 | 10101 | 连不上这个地址：连接被拒绝、没有路由、主机或网络不可达、TLS 与证书校验失败 | 能 |
@@ -699,7 +699,7 @@ winsock 与 winhttp 各有上千个错误号，逐个分配编号会让这张表
 
 三句分别与 10111、10096、10091 相同。
 
-表里只有 10093 无法被接住。栈耗尽之后，释放已经建好的值和跳回 `catch` 都还要使用栈，而耗尽的正是栈本身。
+表里只有 10093 无法被捕获。栈耗尽之后，释放已经建好的值和跳回 `catch` 都还要使用栈，而耗尽的正是栈本身。
 
 所以这个错误不做清理，也不交给 `catch`：屏幕上打印 `error (10093): call nesting too deep, stack exhausted`，返回操作系统的数是 `1`。
 
@@ -707,7 +707,7 @@ winsock 与 winhttp 各有上千个错误号，逐个分配编号会让这张表
 
 一个递归程序实测：递归 5 千层能正常执行完并打印结果，递归 20 万层会在执行过程中耗尽栈。
 
-`throw` 与 `try` / `catch` 的规则在[错误处理](/learn/031_errors)，各组的错误码归属在[标准库](/stdlib/044_index)各页里逐个标注。
+`throw` 与 `try` / `catch` 的规则在[错误处理](/learn/031_errors)，各组的错误码在[标准库](/stdlib/044_index)各页里逐个标注。
 
 移位量的规则也写在[数字与小数](/learn/024_numbers)：写成常量时越界在编译期报错，算出来的值越界在运行期抛 10021。
 

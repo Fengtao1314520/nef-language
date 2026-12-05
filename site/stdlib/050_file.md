@@ -117,7 +117,7 @@ for (n:string in file.list_names(environment.current_directory())) {
 }
 ```
 
-分块读写的位置按**字节**计数，不按码点：`file.read_bytes_from(p, 0, 9)` 读取的是前九个字节。末尾凑不满一个码点的几个字节不计入返回值，所以返回的永远是完整的码点序列，长度可能比请求的少一两个字节。
+分块读写的位置按**字节**计数，不按码点：`file.read_bytes_from(p, 0, 9)` 读取的是前九个字节。末尾不足一个码点的几个字节不计入返回值，所以返回的永远是完整的码点序列，长度可能比请求的少一两个字节。
 
 ```nf
 let p:string = "分块.txt"

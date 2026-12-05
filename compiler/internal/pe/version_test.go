@@ -198,7 +198,8 @@ func TestVersionResourceTreeAndFields(t *testing.T) {
 	}{
 		{"1.2.3.4", [4]uint16{1, 2, 3, 4}},
 		{"dev", [4]uint16{}},
-		{"v0.4.0", [4]uint16{}},
+		{"v0.4.0", [4]uint16{0, 4, 0, 0}},
+		{"v1.0.0", [4]uint16{1, 0, 0, 0}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.version, func(t *testing.T) {
@@ -253,14 +254,20 @@ func TestVersionResourceTreeAndFields(t *testing.T) {
 	}
 }
 
-func TestVersionNumbersRejectNonFourPartValues(t *testing.T) {
-	for _, raw := range []string{"dev", "v0.4.0", "1.2.3", "1.2.3.4.5", "1.2.3.x", "65536.0.0.0"} {
+func TestVersionNumbersFillThreePartValues(t *testing.T) {
+	for _, raw := range []string{"dev", "1.2.3.4.5", "1.2.3.x", "65536.0.0.0"} {
 		if got := versionNumbers(raw); got != [4]uint16{} {
 			t.Errorf("versionNumbers(%q) = %v, want 0.0.0.0", raw, got)
 		}
 	}
-	if got := versionNumbers("4.3.2.1"); got != [4]uint16{4, 3, 2, 1} {
-		t.Errorf("versionNumbers(4.3.2.1) = %v", got)
+	for raw, want := range map[string][4]uint16{
+		"1.2.3":   {1, 2, 3, 0},
+		"v1.0.0":  {1, 0, 0, 0},
+		"4.3.2.1": {4, 3, 2, 1},
+	} {
+		if got := versionNumbers(raw); got != want {
+			t.Errorf("versionNumbers(%q) = %v, want %v", raw, got, want)
+		}
 	}
 }
 

@@ -1,12 +1,12 @@
 # 更新记录
 
-这个文件按版本记录 Nef 工具链的改动。版本号的三位数各自什么时候变、`0.x` 阶段承诺什么，写在[版本与兼容](site/about/066_versions.md)。
+这个文件按版本记录 Nef 工具链的改动。版本号的三位数各自什么时候变、`1.x` 承诺什么，写在[版本与兼容](site/about/066_versions.md)。
 
 下面每一版指的是仓库里打上该版本号的构建。网站已经上线；每个版本的产物归档在 `release/` 下一个同名目录里（`nf.exe`、`nef-x.y.z.vsix`、`说明.md`、`RELEASE.md`），GitHub Release 的附件由手工上传，不进包管理器。
 
-## v1.0.0 - 2026-12-03（研发中：Phase 3 十五项已完成；正式发版待外部采用）
+## v1.0.0 - 2026-12-05
 
-这一节记录 Phase 3 的 **P0 七项、P1 四项、P2 四项**完成情况，对应审查计划 1.0.0 任务清单十五项全部完成。发版前的交叉审查又修掉一批缺陷，见下面“发版前交叉审查”一节。版本仍标为研发中：仓库内没有 `release/v1.0.0` 归档与 tag，站点版本页还把“至少一个不是本工具链自己写的程序在其上运行”列为升 1.0.0 的第三个条件，这条要对外发布之后才拿得到。P0 七项合计改动 68 个文件、新增约 3374 行。
+这一节记录 Phase 3 的 **P0 七项、P1 四项、P2 四项**完成情况，对应审查计划 1.0.0 任务清单十五项全部完成。发版前的交叉审查又修掉一批缺陷，见下面“发版前交叉审查”一节。`release/v1.0.0` 归档包含带 Nef 图标与文件版本资源的 `nf.exe`、`nef-1.0.0.vsix` 与两份发版说明；tag 与 GitHub Release 由发布流程单独完成。P0 七项合计改动 68 个文件、新增约 3374 行。
 
 ### 修复
 
@@ -88,6 +88,13 @@
 
 **第四轮验收（2026-12-04，串行，主代理亲看日志）**：`gofmt -l .` 空、`go build ./...` 通过、`go vet ./...` 通过、`go test -p 1 ./... -count=1` 全 20 包通过（cmd/nf 与 lower 各约 110 秒，rtfloat 约 93 秒）。五个 Fuzz 目标各短跑 3 秒全部 PASS（lexer 655,189 次、parser 581,007 次、checker 364,334 次、JSON 439,762 次、inflate 135 次）。站点 `npm run verify` 七项全绿，含 build（4.13 秒）。VS Code 的 `npm run check` 与 `npm run compile` 通过。根目录 `nf.exe` 已按 HEAD 重编。
 
+### 1.0.0 发版准备（2026-12-05）
+
+- **版本号**：编译器构建注入 `-X main.version=v1.0.0`；VS Code 扩展到 `1.0.0`（`package.json` 与锁文件同步）；站点版本页、两份 README 徽章与插件安装命令一起改成 `1.0.0`。`nf build` 的版本资源现在接受三段数字并补 0，发布编译器编出的产物文件版本是 `1.0.0.0`，可读版本串仍是 `v1.0.0`。
+- **exe 图标**：`vscode/tools/make-icon.mjs` 从 `site/public/favicon.svg` 切出 16/24/32/48/64/128/256 七档 `images/icon.ico`；新增 `compiler/internal/tools/winres`，用 Windows 资源 API 把图标、`RT_GROUP_ICON` 与 `VS_VERSIONINFO` 写进发布用的 `nf.exe`（Go 链接器本身不带资源支持）。资源管理器能看到图标，属性里文件版本与产品版本都是 `1.0.0.0`，说明是 `Nef compiler`。
+- **归档**：`release/v1.0.0/` 放 `nf.exe`、`nef-1.0.0.vsix`、`RELEASE.md`、`说明.md`、`SHA256SUMS.txt`。`nf.exe` 13,833,216 字节、sha256 `a9690d1a49e5d6b90f9dc5e0bee875126d881773d562f3da732eafeb8df6aaba`；`nef-1.0.0.vsix` 335,953 字节、215 个文件、sha256 `c7ec36e220ae2693845f9941dd4fb56c37445984f918641ab42236c2be8c9365`。
+- **验收**：`FileVersionInfo` 与 `ExtractIconEx` 能读出发布 `nf.exe` 的 `1.0.0.0` 与图标；该 `nf.exe` 能自检、编译并运行示例；扩展 `npm run check`、`npm run package` 通过。tag 与 GitHub Release 仍留待发布流程。
+
 ### P1 批次（已完成四项）
 
 - **站点规范一致性（Fix-3）**：站点报错断言与 `041_errors.md` / `060_errors.md` 错误码表同步到真实的英文编译器报错，教程正文继续保留中文；移除 `json.to_value` 与 `process.run` 的文档覆盖豁免，标准库页的表格行、悬停说明与参数名逐项对齐。
@@ -102,7 +109,7 @@ P1 四项各自的验收均为 `go build ./...` 通过、`gofmt -l` 干净、`go
 - **词法器 BOM 兼容（Fix-4）**：`.nf` 源文件开头允许 UTF-8 BOM；词法器跳过标记但保留三字节列偏移，因此首行 token 的字节列、格式化器的原文切片与 LSP 的 UTF-16 坐标都不错位。BOM 出现在第一行之后仍按非法字符拒绝。
 - **只读制品审计（Add-5）**：新增 `nf inspect package.nfpack`，只读打印清单元数据、完整嵌套依赖树与逐条 SHA-256 校验状态；校验从“遇错即停”改为全量收集 `OK` / `MISMATCH` / `MISSING` / `UNLISTED` / `CORRUPT` / `DUPLICATE`，最后统一汇总失败数。包加载器的大小写探测改为首次真正需要时才执行，导入包不再产生写盘副作用。
 - **进程句柄即时回收（Opt-3）**：`Process` 改为 `(generation << 32) | slot` 复合句柄，表项扩为 16 字节保存 OS 句柄与代际号；`wait()` 成功后立即释放表槽并关闭系统句柄，`close()` 对过期句柄幂等空操作。槽位被新进程复用后，旧变量或旧字段里的句柄既不能等待也不能误杀新进程。
-- **PE 版本资源（Opt-4）**：`nf build` 在 `.text` RX 与 `.data` RW 之外新增第三个 `.rsrc` 节，写入标准 `VS_VERSIONINFO` / `StringFileInfo` / `VarFileInfo` 资源树，资源数据目录指向该节。版本号由构建流程注入，文件与产品版本用四段数字，非数字版本降级为 `0.0.0.0` 但保留可读版本串；未引入 ASLR 或 `.reloc`。
+- **PE 版本资源（Opt-4）**：`nf build` 在 `.text` RX 与 `.data` RW 之外新增第三个 `.rsrc` 节，写入标准 `VS_VERSIONINFO` / `StringFileInfo` / `VarFileInfo` 资源树，资源数据目录指向该节。版本号由构建流程注入，文件与产品版本用三段或四段数字（三段补 0），无法解析的版本降级为 `0.0.0.0` 但保留可读版本串；未引入 ASLR 或 `.reloc`。
 
 P2 四项验收与主代理复验：`go build ./...` 通过、全仓 `gofmt -l` 干净、`go test -p 1 ./... -count=1` 全 20 包通过。新增测试覆盖 BOM 首行列坐标与格式化、包审计的篡改 / 缺条目 / 多条目 / 嵌套依赖 / 只读性、进程代际槽复用与字段中的过期句柄、以及 PE 节表权限与版本资源解析。报错原文清单随新增消息重新生成并逐句比对通过。
 

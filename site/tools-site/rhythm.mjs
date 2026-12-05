@@ -28,6 +28,11 @@ const banned = [
   // Four terms fixed after entries 109 and 110 settled the wording: the opposite of boxing is
   // always "unboxing", exporting is always "export", and "hand over" is reserved for ownership transfer. Compiler messages are inline code and outside this check.
   '拆盒', '包交出来', '对外交出', '挂 export', '挂过包',
+  // Teaching-voice wording that was replaced by standard terms: "take out" is 取出 (take / remove_at),
+  // "hand to a name" is 赋给 (assignment), "on the spot" is 立即. Pinned so the old wording cannot return.
+  '摘出来', '摘下来', '接给', '当场',
+  // "catch" is 捕获 (Rust 捕获), "receiving a value" is 接收, "take away" is 取走. The old wording is pinned here.
+  '拿走', '接住',
   // A batch of internet jargon (none appears on the site; pinned here to prevent a comeback).
   // Alignment, layout, matrix, ecosystem, and system have real technical meanings on this page (stack alignment, memory layout), so they are not in the table and are judged case by case.
   '沉淀', '拉通', '打通', '协同', '联动', '洞察', '赛道', '心智', '调性', '战役', '链路', '势能',

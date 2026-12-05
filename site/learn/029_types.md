@@ -149,7 +149,7 @@ console.print(length(box))    // 2
 
 取出要用 `as`，没有其他方式。若装箱值中装的不是所请求的类型，运行期会抛出 10011 号错误（`type mismatch on unbox`），可以被 `catch`。没有“拆不开就返回 `null`”的版本：`null` 不会停在取出这一行，它会继续向下传递，等到下一次解引用才暴露，之后已经查不出是哪一次取出出错。
 
-抛出错误则当场带上错误码和消息，在 `catch` 里就能决定怎么处理。
+抛出错误则立即带上错误码和消息，在 `catch` 里就能决定怎么处理。
 
 ```nf
 struct Size {
@@ -197,15 +197,15 @@ console.print(length(box))
 2
 ```
 
-读一个位置不拿走那个位置上的值，所以 `box` 走完一圈还是满的。要把它接给一个名字由这个名字拿着，写 `let one:object = box.remove_at(i)`：那个位置交出来，后面的位置依次前移。
+读一个位置不取走那个位置上的值，所以 `box` 走完一圈还是满的。要把它赋给一个名字由这个名字拿着，写 `let one:object = box.remove_at(i)`：那个位置交出来，后面的位置依次前移。
 
 `is` 在 `if (o is C)` 那一支里把 `o` 收窄成 `C`：本体里直接写 `o.field` 就行，不必再 `as C`。
 收窄只活在这一支里，`else` 与 `||` 右边都不继承；`&&` 的右半边继承左边的结论。
 被问的不是一个名字（`box[i] is Note`）时不收窄，取值仍然要写 `as`。
 
-从容器里读一个位置不拿走值，所以 `(box[i] as Note).body` 这样当场读当场拆就行。要把那个对象留下来自己拿着，先摘出来再拆：`let one:object = box.remove_at(i)`，然后 `one as Note`。
+从容器里读一个位置不取走值，所以 `(box[i] as Note).body` 这样在同一条语句里读取并拆箱就行。要把那个对象留下来自己拿着，先取出再拆：`let one:object = box.remove_at(i)`，然后 `one as Note`。
 
-> 注意：拆出来那一份要接手时才拦。`let one:Note = box[i] as Note` 不合法——读一个位置交出的是只读借用，借用不能收进一个名字，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`；`for (o:object in box)` 交出的 `o` 也是只读借用，写 `let one:Note = o as Note` 报同一句。顺着读不受这条限制，上面那种 `(box[i] as Note).body` 与 `(o as Note).body` 都能通过检查。
+> 注意：拆出来的值要接手时才拦。`let one:Note = box[i] as Note` 不合法——读一个位置交出的是只读借用，借用不能收进一个名字，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`；`for (o:object in box)` 交出的 `o` 也是只读借用，写 `let one:Note = o as Note` 报同一句。顺着读不受这条限制，上面那种 `(box[i] as Note).body` 与 `(o as Note).body` 都能通过检查。
 
 `is` 的右侧需要是具名类型（`class`、`struct`、基础类型），不能是 `interface` 的名称。
 

@@ -95,7 +95,7 @@ browser.close()
 - `start(exe, profile, port_wait = 8000, io_wait = 5000)`：启动浏览器进程，连接它的调试端口，返回一个 `Browser`。
 - `wrap_socket(sock)`：把一个已经建立的套接字包装成 `Browser`，供本库的自测自己监听、自己连接时使用。
 - `page_at(index)`：按页号取得一个 `Page` 的句柄，`libs/test_run` 就靠它把页面交给脚本。
-- `current_browser()`：需要浏览器句柄时当场取一个，不必一直持有 `start` 返回的那个浏览器句柄。
+- `current_browser()`：需要浏览器句柄时立即取一个，不必一直持有 `start` 返回的那个浏览器句柄。
 - 再往后，包把底层能力也开放出来：`build_frame` 与 `read_frame` 负责一帧协议文本的编码与解码；`handshake_text`、`reply_field`、`png_from_reply`、`first_chars` 负责握手文本的拼接、从答复里取出一个字段的值、把截图答复解码成字节、按长度截取一段文本的开头。
 - 包同时导出本库的十个错误号（200 到 209），脚本里可以直接用名字判断捕获到的是哪一种错误。
 

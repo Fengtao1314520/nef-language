@@ -52,7 +52,7 @@
 | 与外部世界交互 | `file.read(p)`、`path.join(a, b)`、`environment.get("PATH")`、`time.now()`、`console.print(...)` |
 | 计算并返回一个值 | `math.absolute_value(n)`、`math.power_int(2, 10)`、`regular_expression.matches(text, pattern)`、`json.parse(text)` |
 
-## 归属分两种情况
+## 所有权分两种情况
 
 **被操作的对象一律按只读借用处理。** `items.add(9)`、`length(items)`、`console.print(txt)` 调用之后，`items`、`txt` 的持有者没有变化。
 

@@ -16,7 +16,7 @@ console.print_error(3, 1.5, "甲")
 
 把标准输出重定向到文件，文件里只有第一行；后两行仍然显示在屏幕上。重定向只写入标准输出的内容，所以文件里看不到后两行。
 
-程序自己未接住的错误（报错原文 `error (10031): index out of bounds`，后面还带 `(at 文件:行:列)`）写到标准输出，与 `console.print` 的输出写到同一个地方。
+程序自己未捕获的错误（报错原文 `error (10031): index out of bounds`，后面还带 `(at 文件:行:列)`）写到标准输出，与 `console.print` 的输出写到同一个地方。
 
 ```nf
 let name:string = "阿明"

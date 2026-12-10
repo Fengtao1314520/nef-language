@@ -436,7 +436,7 @@ func TestHoverCarriesTheDocComment(t *testing.T) {
 		t.Fatal("悬停在 add 上什么都没有")
 	}
 	got := hoverText(h)
-	want := "add(x: int, y: int): int\n---\nAdds two integers together.\n\n@param x The first integer.\n@param y The second integer.\n@return The sum of x and y."
+	want := "add(x: int, y: int): int\n---\nAdds two integers together.\n\n**@param** x The first integer.  \n**@param** y The second integer.  \n**@return** The sum of x and y."
 	if got != want {
 		t.Errorf("悬停带出的注释不对\n得到：%q\n要  ：%q", got, want)
 	}

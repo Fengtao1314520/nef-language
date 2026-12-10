@@ -177,6 +177,8 @@ const (
 // docParts splits one comment into a description and an example. Plain lines before the
 // example marker are the description; lines after it keep their indentation as code. A retired
 // `en:` marker is stripped and its text joins the description, so older comments still render.
+// Doc tags such as `@param` and `@return` are kept on their own lines so hover can show them
+// one per line instead of collapsing the whole block into one paragraph.
 func docParts(block string) (desc, eg string) {
 	var bDesc, bEg []string
 	inExample := false
@@ -196,11 +198,38 @@ func docParts(block string) (desc, eg string) {
 		}
 		if inExample {
 			bEg = append(bEg, l)
-		} else {
-			bDesc = append(bDesc, t)
+			continue
 		}
+		if isDocTag(t) {
+			if len(bDesc) > 0 && bDesc[len(bDesc)-1] != "" && !isDocTag(bDesc[len(bDesc)-1]) {
+				bDesc = append(bDesc, "")
+			}
+			bDesc = append(bDesc, t)
+			continue
+		}
+		bDesc = append(bDesc, t)
 	}
 	return joinEdge(bDesc), joinEdge(bEg)
+}
+
+// isDocTag reports whether a trimmed comment line starts a documentation tag.
+func isDocTag(t string) bool {
+	if !strings.HasPrefix(t, "@") {
+		return false
+	}
+	rest := strings.TrimSpace(t[1:])
+	if rest == "" {
+		return false
+	}
+	name := rest
+	if i := strings.IndexAny(rest, " \t"); i >= 0 {
+		name = rest[:i]
+	}
+	switch name {
+	case "param", "return", "returns", "throws", "throw", "example", "deprecated", "see", "author", "version":
+		return true
+	}
+	return false
 }
 
 // trimExampleMark removes the example marker prefix while keeping any code that may follow it on the
@@ -226,16 +255,38 @@ func joinEdge(in []string) string {
 // its own nf fence. The hover layer adds the signature block and the horizontal rule, and the
 // check package's own bodies already carry their Throws contract. If both parts are empty it
 // returns an empty string - the screen keeps just the signature rather than manufacturing prose.
+// Doc tags are rendered as separate Markdown lines so the editor does not fold them into one
+// paragraph.
 func renderDoc(block string) string {
 	desc, eg := docParts(block)
 	var parts []string
 	if desc != "" {
-		parts = append(parts, desc)
+		parts = append(parts, renderDocDesc(desc))
 	}
 	if eg != "" {
 		parts = append(parts, "**Example**\n\n```nf\n"+strings.TrimRight(eg, "\n")+"\n```")
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// renderDocDesc keeps doc tags on their own Markdown lines and bolds the tag name
+// so it stands out, similar to how TypeScript renders @param and @returns.
+func renderDocDesc(desc string) string {
+	lines := strings.Split(desc, "\n")
+	for i, l := range lines {
+		if isDocTag(l) {
+			// Split "@param name description" into "**@param** name description".
+			rest := strings.TrimSpace(l[1:])
+			if j := strings.IndexAny(rest, " \t"); j >= 0 {
+				tag := l[:j+1]
+				after := strings.TrimSpace(l[j+1:])
+				lines[i] = "**" + tag + "** " + after + "  "
+			} else {
+				lines[i] = "**" + l + "**  "
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // fileLines returns the lines of a file: the one in hand uses the text the editor pushed,

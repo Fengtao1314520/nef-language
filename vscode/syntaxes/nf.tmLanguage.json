@@ -66,6 +66,33 @@
     "declarations": {
       "patterns": [
         {
+          "comment": "struct 与 class 的字段声明：名字后面是冒号与类型；放在参数规则之前，避免字段被当成参数",
+          "name": "variable.other.property.declaration.nf",
+          "begin": "(?<=\\b(?:struct|class)\\s+[A-Z_$]?[A-Za-z0-9_$]*\\s*\\{)\\s*",
+          "end": "(?=\\})",
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "name": "variable.other.property.declaration.nf",
+              "match": "(?<![\\w$.])([A-Za-z_$][A-Za-z0-9_$]*)(?=\\s*:(?!:))"
+            },
+            {
+              "include": "#literals"
+            },
+            {
+              "include": "#names"
+            },
+            {
+              "include": "#operators"
+            },
+            {
+              "include": "#punctuation"
+            }
+          ]
+        },
+        {
           "comment": "类型定义的名字：class、struct、interface、enum、type 后面那一个",
           "name": "entity.name.type.nf",
           "match": "(?<=\\b(?:class|struct|interface|enum|type)\\s)([A-Z_$]?[A-Za-z0-9_$]*)(?![\\w$])"
@@ -208,7 +235,7 @@
     "parameters": {
       "patterns": [
         {
-          "comment": "参数表与字段表里的名字：后面是冒号与类型",
+          "comment": "参数表里的名字：后面是冒号与类型。TextMate 的 lookbehind 不支持变长，无法区分 method 与 fn 上下文，统一用 variable.parameter.nf；语义着色会进一步区分。",
           "name": "variable.parameter.nf",
           "match": "(?<![\\w$.])([A-Za-z_$][A-Za-z0-9_$]*)(?=\\s*:(?!:))"
         }

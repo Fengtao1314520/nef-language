@@ -22,8 +22,9 @@ import (
 // The token kinds of the protocol; their order is the order of the legend sent to the editor,
 // so changing it here means changing the legend too.
 var tokType = struct {
-	typ, class, structKind, intf, enum, enumMember, parameter, variable, constant, property, function, method int
-}{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+	typ, class, structKind, intf, enum, enumMember, parameter, variable, constant, property, function, method,
+	keyword, builtinType, groupName, globalVar int
+}{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 
 // The token modifiers: declaration marks where a name was written, readonly marks the two
 // forms that cannot be assigned again.
@@ -51,6 +52,7 @@ func semanticLegend() SemanticLegend {
 		TokenTypes: []string{
 			"type", "class", "struct", "interface", "enum", "enumMember",
 			"parameter", "variable", "constant", "property", "function", "method",
+			"keyword", "builtinType", "namespace", "globalVariable",
 		},
 		TokenModifiers: []string{"declaration", "readonly"},
 	}
@@ -98,7 +100,32 @@ func SemanticTokens(path, text string) []int {
 		}
 	}
 
-	// 3. The rest goes to the checker: for the name after a dot it already worked out whether it
+	// 3. Keywords and built-in names: report them so themes can colour them independently
+	// of the TextMate grammar. This is what makes the screen look as varied as TypeScript or C#.
+	for i, t := range src.toks {
+		if t.Kind == lexer.EOF {
+			break
+		}
+		if t.Kind != lexer.Name {
+			continue
+		}
+		if _, taken := found[i]; taken {
+			continue
+		}
+		if lexer.Keywords[t.Text] {
+			found[i] = mark{kind: tokType.keyword}
+			continue
+		}
+		if lexer.Reserved[t.Text] {
+			if isGroupName(t.Text) {
+				found[i] = mark{kind: tokType.groupName}
+			} else {
+				found[i] = mark{kind: tokType.builtinType}
+			}
+		}
+	}
+
+	// 4. The rest goes to the checker: for the name after a dot it already worked out whether it
 	// is a field or a method, so that answer paints the token; only what the table misses (the
 	// stretch checking never reached) falls back on appearance - a bracket after it means method,
 	// none means field. Remaining names are type types declared here or elsewhere.
@@ -178,6 +205,8 @@ func markOfBind(b check.Bind) mark {
 		return mark{kind: tokType.property}
 	case check.BindGlobalConst, check.BindShared:
 		return mark{kind: tokType.constant}
+	case check.BindGlobalLet, check.BindArgs:
+		return mark{kind: tokType.globalVar}
 	}
 	return mark{kind: tokType.variable}
 }
@@ -250,7 +279,7 @@ func (s source) markFunc(found map[int]mark, f *ast.Func) {
 }
 
 func (s source) markDecl(found map[int]mark, d *ast.Decl) {
-	kind, mods := tokType.variable, 0
+	kind, mods := tokType.globalVar, 0
 	if d.IsConst || d.Shared {
 		kind, mods = tokType.constant, modReadonly
 	}
@@ -352,4 +381,30 @@ func (s source) lineAt(line int) string {
 		return ""
 	}
 	return s.lines[line-1]
+}
+
+// isBuiltinType reports whether a reserved name is a built-in type, handle, or built-in function.
+// The list mirrors the lexer's Reserved table minus the group names (see isGroupName).
+func isBuiltinType(name string) bool {
+	switch name {
+	case "boolean", "int", "float", "byte", "unicode", "string", "object",
+		"list", "dict", "hashset", "Calendar", "Json", "Bytes", "bytes",
+		"Socket", "Listener", "Process", "Response", "Thread",
+		"ProcessResult", "HttpStream",
+		"length", "exit", "args":
+		return true
+	}
+	return false
+}
+
+// isGroupName reports whether a reserved name is a standard-library group name.
+// The list mirrors the group names in the lexer's Reserved table.
+func isGroupName(name string) bool {
+	switch name {
+	case "console", "text", "number", "math", "time", "file", "path",
+		"environment", "regular_expression", "json", "net", "http",
+		"process", "thread":
+		return true
+	}
+	return false
 }

@@ -77,6 +77,12 @@ function expectEveryScope(text, scope) {
 }
 
 const probe = [
+  'struct UnitsSavePayload {',
+  '    cusIncrement:string',
+  '}',
+  'method build_payload(source_data:Json, scale_id:string):Json {',
+  '    return json.empty_object()',
+  '}',
   'struct Bag {',
   '    v:int',
   '}',
@@ -143,13 +149,18 @@ expectScope('Listener', 'storage.type.primitive.nf')
 expectScope('Response', 'storage.type.primitive.nf')
 // User-defined types: the declared name, the annotated name, and the one after `new` all get entity.name.type
 expectScope('Bag', 'entity.name.type.nf')
+expectScope('UnitsSavePayload', 'entity.name.type.nf')
 // Declared names and method names are scoped separately: both definition and call of `half` get entity.name.function
 expectScope('half', 'entity.name.function.nf')
+expectScope('build_payload', 'entity.name.function.nf')
 expectScope('xs', 'variable.other.readwrite.nf')
 expectScope('one', 'variable.other.readwrite.nf')
-// Names in parameter and field lists are variable.parameter; after a dot they are variable.other.property
+// Method parameters get variable.parameter.nf; struct/class field declarations use a distinct property scope.
+expectScope('source_data', 'variable.parameter.nf')
+expectScope('scale_id', 'variable.parameter.nf')
 expectScope('n', 'variable.parameter.nf')
-expectScope('v', 'variable.parameter.nf')
+expectScope('cusIncrement', 'variable.other.property.declaration.nf')
+expectScope('v', 'variable.other.property.declaration.nf')
 expectScope('v', 'variable.other.property.nf')
 // Calls after a dot (group functions and user-defined methods) all get entity.name.function
 expectScope('print', 'entity.name.function.nf')

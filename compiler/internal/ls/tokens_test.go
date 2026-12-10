@@ -77,7 +77,7 @@ func TestSemanticTokensClassifyNames(t *testing.T) {
 		{"the method name", 2, 11, tokType.method, true},
 		{"the function name", 7, 7, tokType.function, true},
 		{"the parameter name", 7, 13, tokType.parameter, true},
-		{"the top-level let name", 11, 4, tokType.variable, true},
+		{"the top-level let name", 11, 4, tokType.globalVar, true},
 	}
 	for _, w := range wants {
 		var hit *oneToken
@@ -177,22 +177,45 @@ console.print(p.shout(), p.body, c)
 	}
 }
 
-func TestSemanticTokensLeaveBuiltinsToTheGrammar(t *testing.T) {
+func TestSemanticTokensReportBuiltinsAndKeywords(t *testing.T) {
 	list := decodeTokens(t, SemanticTokens("p.nf", tokensSample))
-	for _, o := range list {
-		if o.line == 11 && o.char == 9 { // the built-in type name `list` (line 12: `let rows:list<int>`)
-			t.Errorf("内建类型名该由语法文件着色，语义着色多报了一处：%+v", o)
+	// Built-in type names are now reported as builtinType so themes can colour them independently.
+	var listHit *oneToken
+	for i := range list {
+		if list[i].at(11, 9, tokType.builtinType) {
+			listHit = &list[i]
 		}
-		if o.line == 12 && o.char == 0 { // group name console: handled by the grammar-based highlighting
-			t.Errorf("组名 console 不该被报成函数：%+v", o)
+	}
+	if listHit == nil {
+		t.Errorf("内建类型名 list 没报成 builtinType：%+v", list)
+	}
+	// Group names are reported as namespace (groupName).
+	var consoleHit *oneToken
+	for i := range list {
+		if list[i].at(12, 0, tokType.groupName) {
+			consoleHit = &list[i]
 		}
+	}
+	if consoleHit == nil {
+		t.Errorf("组名 console 没报成 namespace：%+v", list)
+	}
+	// Keywords are reported as keyword.
+	var letHit *oneToken
+	for i := range list {
+		if list[i].at(11, 0, tokType.keyword) {
+			letHit = &list[i]
+		}
+	}
+	if letHit == nil {
+		t.Errorf("关键字 let 没报成 keyword：%+v", list)
 	}
 }
 
 func TestSemanticTokensOnUnfinishedText(t *testing.T) {
 	// Unclosed parenthesis: adding the closing bracket should still report the names already written.
-	if data := SemanticTokens("p.nf", "class Note {\n"); len(data) != 5 {
-		t.Errorf("没闭合的 class 也该报出 Note 这一档，得到 %+v", data)
+	// Now that keywords are also reported, `class Note {` yields two tokens: `class` (keyword) and `Note` (class).
+	if data := SemanticTokens("p.nf", "class Note {\n"); len(data) != 10 {
+		t.Errorf("没闭合的 class 该报出 class 与 Note 两档，得到 %+v", data)
 	}
 	// Unterminated string: nothing is reported here, and the grammar-based colouring takes over.
 	if data := SemanticTokens("p.nf", "let a:string = \"甲\n"); data != nil {

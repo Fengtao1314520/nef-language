@@ -76,3 +76,100 @@
 | Card C | `PRE-6` | 未开始 | 按 `v1.1_specs.md` 规格卡 C 实现 `nf dap` 多线程调试可见性 | `compiler/internal/dap/dap.go`、`cmd/nf/dap_windows.go`、`internal/debug/` | `cd compiler && go test ./internal/dap ./internal/debug ./cmd/nf -count=1` |
 | Card D | `PRE-2` | 未开始 | CLI 文本 `Related`、`const` 警告（可选）及 `site/tools/` 文档同步 | `compiler/cmd/nf/`、`internal/check/`、`site/tools/` | `cd compiler && go test ./internal/check -count=1` 与 `cd site && npm run verify` |
 | Card E | 全量收尾 | 未开始 | 只读交叉审查 `git diff` 并执行全量回归验证 | 只读审查 | `cd compiler && gofmt -l . && go vet ./... && go test -p 1 ./... -count=1` |
+
+## 5. 执行顺序、模型选择与会话模板
+
+### 5.1 推荐执行顺序与模型分工
+
+建议按“**先底层运行时 → 再前端 CLI → 再 IDE（LSP）→ 再调试器（DAP）→ 最后交叉审查**”的顺序推进，每张卡片开一个独立的新会话，验收通过后再进入下一张。
+
+| 执行顺序 | 任务卡片 | 对应事项 | 推荐模型类型 | 原因说明 |
+| --- | --- | --- | --- | --- |
+| 1 | Card A | `PRE-1`, `PRE-3` | 高阶模型 | 涉及 `runtime` 汇编生成代码与堆生命周期排查，容错率要求高 |
+| 2 | Card D | `PRE-2` | 轻量 / 快速模型 | 改动集中在 `cmd/nf`、`check` 与文档，逻辑明确、单测易验证 |
+| 3 | Card B | `PRE-4`, `PRE-5` | 中阶模型（或轻量模型按规格卡执行） | `PRE-4` 已有 `v1.1_specs.md` 规格卡 B；`PRE-5` 需评估工作区索引范围 |
+| 4 | Card C | `PRE-6` | 高阶模型 | 涉及 Windows Debug API 多线程事件与并发断点竞态，难度最高 |
+| 5 | Card E | 全量收尾 | 高阶模型（只读审查） | 仅读取 `git diff` 审查竞态、泄漏与兼容性，随后跑全量回归 |
+
+### 5.2 各卡片标准会话模板（可直接复制开新窗口）
+
+#### 1. Card A 对话模板（高阶模型）
+
+```markdown
+请完成 `internaldocs/review/Nef_Analysis_1218.md` 中的 **Card A（`PRE-1`、`PRE-3`）**。
+
+必读文件：
+- `internaldocs/review/Nef_Analysis_1218.md`
+- `site/about/068_limits.md`
+- `compiler/internal/runtime/` 相关文件（根据排查需要按需读取，不要全仓扫描）
+
+任务要求：
+1. `PRE-1`：用 `.\nf.exe` 和 `NEF_HEAP=1` 排查 `samples/stock.nf`、`shapes.nf`、`rpn.nf` 退出时第 3、4 列非 `0 0` 的原因，确认是顶层变量设计行为还是释放遗漏；若有遗漏则修复。
+2. `PRE-3`：评估 `list.sort_by`（插入排序）、`@free_guarded`（线性扫描借用表）与正则重编译的优化成本与收益，给出书面结论；若存在低风险高收益项可直接优化。
+3. 约束：遵守 1.x 向后兼容；不引入第三方依赖；Go 注释与错误文本全英文；只改必要文件。
+4. 验收：运行 `cd compiler && go test ./internal/runtime -count=1`（若本机安全策略拦截临时目录执行，需注明并运行 `go test ./internal/lower ./internal/check -count=1` 等可运行测试），并将结论与状态更新回 `internaldocs/review/Nef_Analysis_1218.md` 第 2.2 节与第 4 章。
+```
+
+#### 2. Card D 对话模板（轻量 / 快速模型）
+
+```markdown
+请完成 `internaldocs/review/Nef_Analysis_1218.md` 中的 **Card D（`PRE-2`）**。
+
+必读文件：
+- `internaldocs/review/Nef_Analysis_1218.md`
+- `compiler/cmd/nf/main.go`
+- `compiler/internal/check/check.go`
+- `site/tools/059_cli.md`
+
+任务要求：
+1. 在不破坏既有 `cmd/nf` 测试断言的前提下，为 `nf check` 默认文本模式补充 `Related` 关联位置输出（若与既有测试冲突则改为通过显式开关或保持兼容）。
+2. 评估并在 `compiler/internal/check/` 增加 `const` 重复数值的非阻断警告（通过显式 `--lint` 选项或非阻断警告实现，绝不返回非 0 退出码破坏旧代码）。
+3. 同步更新 `site/tools/059_cli.md` 文档中与 `nf check --format json` / 新增选项相关的说明。
+4. 验收：运行 `cd compiler && go test ./cmd/nf -run TestCheck -count=1`、`cd compiler && go test ./internal/check -count=1` 及 `cd site && npm run verify`，通过后更新 `Nef_Analysis_1218.md` 第 2.2 节与第 4 章状态。
+```
+
+#### 3. Card B 对话模板（中阶模型）
+
+```markdown
+请完成 `internaldocs/review/Nef_Analysis_1218.md` 中的 **Card B（`PRE-4`、`PRE-5`）**。
+
+必读文件：
+- `internaldocs/review/Nef_Analysis_1218.md`
+- `internaldocs/review/v1.1_specs.md` 中的 **规格卡 B**
+- `compiler/internal/ls/server.go`、`diagnostic.go`、`references.go`、`rename.go`
+
+任务要求：
+1. 严格按 `v1.1_specs.md` 规格卡 B 实现 `PRE-4`（`nf lsp` 跨文件依赖增量刷新、Overlay 内存优先读取与 5 个单元测试）。
+2. 针对 `PRE-5`（`workspace/symbol` 仅扫已打开文件、被导入文件内发起 `references`/`rename` 缺少上游索引），基于本次建立的工程依赖信息完成实现或给出最小可行方案并补充测试。
+3. 约束：只修改 `compiler/internal/ls/` 下文件；不引入第三方依赖；注释全英文。
+4. 验收：运行 `cd compiler && go test ./internal/ls -count=1` 通过，同步更新 `site/tools/061_editors.md`（如适用）及 `Nef_Analysis_1218.md` 第 2.2 节与第 4 章状态。
+```
+
+#### 4. Card C 对话模板（高阶模型）
+
+```markdown
+请完成 `internaldocs/review/Nef_Analysis_1218.md` 中的 **Card C（`PRE-6`）**。
+
+必读文件：
+- `internaldocs/review/Nef_Analysis_1218.md`
+- `internaldocs/review/v1.1_specs.md` 中的 **规格卡 C**
+- `compiler/internal/dap/dap.go`、`compiler/cmd/nf/dap_windows.go`、`compiler/internal/debug/session.go`、`target.go`、`wire.go`
+
+任务要求：
+1. 严格按 `v1.1_specs.md` 规格卡 C 实现 Windows 多线程调试可见性（活动线程表、`wire.go` 扩展、`dap.go` 多线程路由与 `frameId`/`varRef` 隔离、并发断点竞态防护）。
+2. 编写基于 `thread.start` 的多线程端到端测试。
+3. 约束：只修改 `compiler/internal/dap/`、`compiler/internal/debug/`、`compiler/cmd/nf/dap_windows.go`；注释与错误文案全英文。
+4. 验收：运行 `cd compiler && go test ./internal/dap ./internal/debug ./cmd/nf -run TestDAP -count=1` 全部通过，同步更新 `Nef_Analysis_1218.md` 第 2.2 节与第 4 章状态。
+```
+
+#### 5. Card E 对话模板（高阶模型，只读交叉审查）
+
+```markdown
+请执行 `internaldocs/review/Nef_Analysis_1218.md` 中的 **Card E（全量收尾交叉审查）**。
+
+任务要求：
+1. 仅做只读代码审查与回归验证（除非发现明确缺陷再报告）：执行 `git diff` 检查前面 Card A–D 的全部改动。
+2. 重点排查：并发竞态与线程安全、内存或系统句柄泄漏、是否破坏 `1.x` 向后兼容、文档与实现是否一致。
+3. 运行全量验证：`cd compiler && gofmt -l . && go vet ./... && go test -p 1 ./... -count=1`、`cd vscode && npm run check && npm run compile`、`cd site && npm run verify`。
+4. 汇总审查结果并更新 `Nef_Analysis_1218.md` 第 4 章 Card E 状态。
+```

@@ -29,10 +29,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -97,8 +99,41 @@ func run(args []string) int {
 }
 
 func cmdCheck(args []string) int {
+	format := "text"
+	var checkArgs []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--format" {
+			if i+1 >= len(args) {
+				fmt.Fprintln(os.Stderr, "--format requires a value (text or json)")
+				return 2
+			}
+			format = args[i+1]
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "--format=") {
+			format = strings.TrimPrefix(arg, "--format=")
+			continue
+		}
+		checkArgs = append(checkArgs, arg)
+	}
+	if format != "text" && format != "json" {
+		fmt.Fprintf(os.Stderr, "unknown format %q (expected text or json)\n", format)
+		return 2
+	}
+	args = checkArgs
 	args = dropFlag(args, "-o")
 	if len(args) == 0 {
+		if format == "json" {
+			report := newCheckReport("", 1)
+			report.Diagnostics = append(report.Diagnostics, newCheckDiagnostic("cli", "", 0, 0, "expected a .nf file"))
+			report.ErrorCount = 1
+			if err := writeCheckReport(report); err != nil {
+				fmt.Fprintf(os.Stderr, "cannot write JSON report: %v\n", err)
+			}
+			return 2
+		}
 		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
@@ -106,11 +141,56 @@ func cmdCheck(args []string) int {
 	prog := &check.Program{Entry: entry}
 	seen := map[string]bool{}
 	pk := pkgload.New()
-	if !load(prog, entry, seen, pk, "") {
+	if diag := loadProgram(prog, entry, seen, pk, ""); diag != nil {
+		if format == "json" {
+			report := newCheckReport(entry, 1)
+			report.FilesChecked = len(prog.Files)
+			report.Diagnostics = append(report.Diagnostics, newLoadDiagnostic(diag))
+			report.ErrorCount = 1
+			if err := writeCheckReport(report); err != nil {
+				fmt.Fprintf(os.Stderr, "cannot write JSON report: %v\n", err)
+			}
+			return 1
+		}
+		printLoadDiagnostic(diag)
 		return 1
 	}
 	errs := check.Run(prog)
 	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Error() < errs[j].Error() })
+	if format == "json" {
+		report := newCheckReport(entry, len(errs))
+		report.FilesChecked = len(prog.Files)
+		for _, e := range errs {
+			related := make([]checkRelated, 0, len(e.Related))
+			for _, r := range e.Related {
+				related = append(related, checkRelated{
+					File:    filepath.ToSlash(r.File),
+					Line:    r.Line,
+					Col:     r.Col,
+					Message: r.Msg,
+				})
+			}
+			report.Diagnostics = append(report.Diagnostics, checkDiagnostic{
+				Stage:    "check",
+				Severity: "error",
+				Code:     extractDiagCode(e.Msg),
+				File:     filepath.ToSlash(e.File),
+				Line:     e.Line,
+				Col:      e.Col,
+				Message:  e.Msg,
+				Related:  related,
+			})
+		}
+		report.ErrorCount = len(report.Diagnostics)
+		if err := writeCheckReport(report); err != nil {
+			fmt.Fprintf(os.Stderr, "cannot write JSON report: %v\n", err)
+			return 1
+		}
+		if report.ErrorCount > 0 {
+			return 1
+		}
+		return 0
+	}
 	for _, e := range errs {
 		fmt.Fprintln(os.Stderr, e.Error())
 	}
@@ -120,6 +200,86 @@ func cmdCheck(args []string) int {
 	}
 	fmt.Printf("checked %d file(s)\n", len(prog.Files))
 	return 0
+}
+
+type checkReport struct {
+	Version      string            `json:"version"`
+	Format       string            `json:"format"`
+	Entry        string            `json:"entry"`
+	FilesChecked int               `json:"files_checked"`
+	ErrorCount   int               `json:"error_count"`
+	Diagnostics  []checkDiagnostic `json:"diagnostics"`
+}
+
+type checkDiagnostic struct {
+	Stage    string         `json:"stage"`
+	Severity string         `json:"severity"`
+	Code     string         `json:"code"`
+	File     string         `json:"file"`
+	Line     int            `json:"line"`
+	Col      int            `json:"col"`
+	Message  string         `json:"message"`
+	Related  []checkRelated `json:"related"`
+}
+
+type checkRelated struct {
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Col     int    `json:"col"`
+	Message string `json:"message"`
+}
+
+func newCheckReport(entry string, capacity int) checkReport {
+	return checkReport{
+		Version:     "1",
+		Format:      "json",
+		Entry:       filepath.ToSlash(entry),
+		Diagnostics: make([]checkDiagnostic, 0, capacity),
+	}
+}
+
+func newCheckDiagnostic(stage, file string, line, col int, message string) checkDiagnostic {
+	return checkDiagnostic{
+		Stage:    stage,
+		Severity: "error",
+		File:     filepath.ToSlash(file),
+		Line:     line,
+		Col:      col,
+		Message:  message,
+		Related:  make([]checkRelated, 0),
+	}
+}
+
+func newLoadDiagnostic(diag *loadDiag) checkDiagnostic {
+	return checkDiagnostic{
+		Stage:    diag.stage,
+		Severity: "error",
+		File:     filepath.ToSlash(diag.file),
+		Line:     diag.line,
+		Col:      diag.col,
+		Message:  diag.msg,
+		Related:  make([]checkRelated, 0),
+		Code:     extractDiagCode(diag.msg),
+	}
+}
+
+func writeCheckReport(report checkReport) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(report)
+}
+
+var diagnosticCodePattern = regexp.MustCompile(`^(?:\[(E[0-9]{4})\]|(E[0-9]{4}):)`)
+
+func extractDiagCode(msg string) string {
+	matches := diagnosticCodePattern.FindStringSubmatch(msg)
+	if len(matches) == 0 {
+		return ""
+	}
+	if matches[1] != "" {
+		return matches[1]
+	}
+	return matches[2]
 }
 
 // compileIR runs front end through intermediate code: check then lower. `nf ir` stops here
@@ -255,6 +415,40 @@ func dropFlag(args []string, flag string) []string {
 // own files pass empty, a file inside a package passes that package's root, and a `./` file
 // imported by a package belongs to the same package.
 func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loader, root string) bool {
+	diag := loadProgram(p, path, seen, pk, root)
+	if diag != nil {
+		printLoadDiagnostic(diag)
+		return false
+	}
+	return true
+}
+
+type loadDiag struct {
+	stage string
+	file  string
+	msg   string
+	line  int
+	col   int
+}
+
+func printLoadDiagnostic(diag *loadDiag) {
+	switch diag.stage {
+	case "io":
+		if diag.msg == "cannot read file" {
+			fmt.Fprintf(os.Stderr, "%s: cannot read file\n", diag.file)
+		} else {
+			fmt.Fprintln(os.Stderr, diag.msg)
+		}
+	case "lex", "parse":
+		if diag.line > 0 || diag.col > 0 {
+			fmt.Fprintf(os.Stderr, "%s:%d:%d: error: %s\n", diag.file, diag.line, diag.col, diag.msg)
+		} else {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", diag.file, diag.msg)
+		}
+	}
+}
+
+func loadProgram(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loader, root string) *loadDiag {
 	if p.PkgRefs == nil {
 		p.PkgRefs = map[string]string{}
 	}
@@ -263,43 +457,37 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return false
+		return &loadDiag{stage: "io", file: filepath.ToSlash(path), msg: err.Error()}
 	}
 	// Normalise deduplication keys to the spelling actually on disk first: `./A.nf` and `./a.nf` are the same file
 	// on a case-insensitive system, and registering both would define the same item twice; one file reached by several paths
 	// counts once. File.Path keeps the spelling as written, so paths in diagnostics do not grow longer.
 	key := filepath.ToSlash(pkgload.RealCase(abs))
 	if seen[key] {
-		return true
+		return nil
 	}
 	seen[key] = true
 	src, ok := pk.ReadSource(key)
 	if !ok {
 		// Do not print the system error object verbatim: it carries an English message and the full absolute path;
 		// what needs saying is "which import could not find its file".
-		fmt.Fprintf(os.Stderr, "%s: cannot read file\n", path)
-		return false
+		return &loadDiag{stage: "io", file: filepath.ToSlash(path), msg: "cannot read file"}
 	}
 	toks, lerr := lexer.Lex(src)
 	if lerr != nil {
 		var le *lexer.Error
 		if errors.As(lerr, &le) {
-			fmt.Fprintf(os.Stderr, "%s:%d:%d: error: %s\n", path, le.Line, le.Col, le.Msg)
-		} else {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", path, lerr)
+			return &loadDiag{stage: "lex", file: filepath.ToSlash(path), line: le.Line, col: le.Col, msg: le.Msg}
 		}
-		return false
+		return &loadDiag{stage: "lex", file: filepath.ToSlash(path), msg: lerr.Error()}
 	}
 	f, perr := parser.Parse(filepath.ToSlash(path), toks)
 	if perr != nil {
 		var pe *parser.Error
 		if errors.As(perr, &pe) {
-			fmt.Fprintf(os.Stderr, "%s:%d:%d: error: %s\n", path, pe.Line, pe.Col, pe.Msg)
-		} else {
-			fmt.Fprintf(os.Stderr, "%s: %v\n", path, perr)
+			return &loadDiag{stage: "parse", file: filepath.ToSlash(path), line: pe.Line, col: pe.Col, msg: pe.Msg}
 		}
-		return false
+		return &loadDiag{stage: "parse", file: filepath.ToSlash(path), msg: perr.Error()}
 	}
 	given := filepath.ToSlash(path)
 	if root != "" {
@@ -311,8 +499,7 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 			// The whole-module import: pk resolves the package root and facade file, and the facade is then traversed recursively.
 			newRoot, facade, rerr := pk.Resolve(p, given, imp.Path, root)
 			if rerr != nil {
-				fmt.Fprintln(os.Stderr, rerr)
-				return false
+				return &loadDiag{stage: "io", file: given, msg: rerr.Error()}
 			}
 			if p.Facades == nil {
 				p.Facades = map[string]bool{}
@@ -320,8 +507,8 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 			// The facade is the package's outward-facing file. The check that a facade cannot export a dependency's types
 			// applies only to it; other files in the package are not subject to that rule.
 			p.Facades[filepath.ToSlash(facade)] = true
-			if !load(p, facade, seen, pk, newRoot) {
-				return false
+			if diag := loadProgram(p, facade, seen, pk, newRoot); diag != nil {
+				return diag
 			}
 			continue
 		}
@@ -340,11 +527,11 @@ func load(p *check.Program, path string, seen map[string]bool, pk *pkgload.Loade
 		if root != "" && !strings.HasPrefix(target, root+"/") {
 			next = ""
 		}
-		if !load(p, target, seen, pk, next) {
-			return false
+		if diag := loadProgram(p, target, seen, pk, next); diag != nil {
+			return diag
 		}
 	}
-	return true
+	return nil
 }
 
 // cmdIR prints the lowered intermediate code to standard output, one instruction per line.

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"neflang.org/nf/internal/check"
@@ -29,17 +30,43 @@ import (
 // changing the runtime message fails both tests.
 const stackLine = "error (10093): call nesting too deep, stack exhausted\n"
 
-// nfExe builds a fresh nf into a temp directory, deleted with the temp dir after the test.
+var (
+	cachedNfOnce sync.Once
+	cachedNfPath string
+	cachedNfErr  error
+)
+
+// nfExe builds a fresh nf once per test binary run into a fixed temp path so firewall rules remain stable.
 func nfExe(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	out := filepath.Join(dir, "nf.exe")
-	cmd := exec.Command("go", "build", "-o", out, "./cmd/nf")
-	cmd.Dir = moduleDir(t)
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("building nf failed: %v\n%s", err, b)
+	cachedNfOnce.Do(func() {
+		dir := filepath.Join(os.TempDir(), "nf-test-bin")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			cachedNfErr = err
+			return
+		}
+		out := filepath.Join(dir, "nf.exe")
+		cmd := exec.Command("go", "build", "-o", out, "./cmd/nf")
+		cmd.Dir = moduleDir(t)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			cachedNfErr = &execBuildError{err: err, out: string(b)}
+			return
+		}
+		cachedNfPath = out
+	})
+	if cachedNfErr != nil {
+		t.Fatalf("building nf failed: %v", cachedNfErr)
 	}
-	return out
+	return cachedNfPath
+}
+
+type execBuildError struct {
+	err error
+	out string
+}
+
+func (e *execBuildError) Error() string {
+	return e.err.Error() + "\n" + e.out
 }
 
 // repoRoot is one level above the Go project: the three sample programs live under samples/ there.

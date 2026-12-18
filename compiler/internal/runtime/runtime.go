@@ -2616,6 +2616,10 @@ func die(b *rt) {
 // the next frame entry), and borrowing it costs the artifact not one byte.
 func dieStack(b *rt) {
 	a := b.a
+	// StackGuard enters via `jb @die_stack` rather than `call`, so no return address was pushed;
+	// align RSP to 16n+8 before prologue so Win64 calls (including ExitProcess/ExitThread) keep 16-byte alignment.
+	a.AndImm(x64.RSP, -16)
+	a.AddImm(x64.RSP, -8)
 	b.prologue()
 	// This stack-exhausted case cannot say "which step": the place we fell into is the comparison at each frame entry, not any particular action.
 	// The rule says this spot prints only one sentence and ends, so clear the location first and the sentence does not get a "(at ...)" suffix.

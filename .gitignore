@@ -12,8 +12,10 @@ vscode/LICENSE
 vscode/LICENSE-EXCEPTION
 vscode/NOTICE
 
-# 内部文档：规范全文、决定记录、开发日志、里程碑、测试记录，以及 docs/ 那九份技术文档只留本地
-/internaldocs/
+# 内部文档：规范全文、决定记录、开发日志、里程碑、测试记录，以及 docs/ 那九份技术文档只留本地；
+# internaldocs/review/ 作为例外允许纳入版本库
+/internaldocs/*
+!/internaldocs/review/
 /docs/
 
 # Go 测试与工具链留在本地的残留

@@ -212,11 +212,10 @@ console.print(
 | `list<int> as object` 把容器装箱 | 装箱只接受 `class`、`struct` 和值类型，整个容器无法装入，在检查阶段就会报错；需要混合存放就逐个装入 |
 | 插值 `"共 {n} 件"` | 花括号连同里面的名称原样输出，不会被替换；需要拼接就写 `"共 " + number.to_string(n) + " 件"` |
 | `as?` 安全拆箱 | 只有 `as`，拆错时抛出 10011 号错误，可以 `catch` |
-| `finally` | 作用域结束时自动释放，抛出时同样释放 |
 | `throws` 标注 | 签名上不写任何标注，需要接收错误时写 `try` |
 | `import * as u` 给工程里的文件绑定一整块 | 工程里的文件使用具名导入，需要改名用 `as`；整块绑定名称只有在引入 `libs/` 里的包时才有：`import greet from "libs/greet"` |
 | `export default` | 只有具名 `export` |
-| `x in xs` 查询容器中是否存在某个值 | 写 `xs.contains(x)`；`in` 只出现在计数循环与容器遍历这两种写法里 |
+| `x in xs` 查询容器中是否存在某个值 | `hashset` 用 `s.contains(x)`，`list` 用 `xs.index_of(x) >= 0`；`in` 只出现在计数循环与容器遍历这两种写法里 |
 | `let (a, b) = p` 解构赋值 | 一次绑定一个名称：`let a:int = p.x`、`let b:int = p.y` |
 | `f(param_name = value)` 命名实参 | 实参一律按位置传递，顺序就是声明中书写的顺序 |
 | `xs[0][0] = 7` 这种连着两级下标写入 | 先把内层那一条取出，改完再放回去：`let row:list<int> = xs.remove_at(0)`，`row[0] = 7`，`xs.add(row)` |

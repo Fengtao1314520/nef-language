@@ -41,7 +41,7 @@ const siteFiles = [...walk(siteRoot)].filter((f) => !f.endsWith('README.md'))
 // before, and one run found over two hundred issues. The day-by-day development notes in the
 // repository are excluded: historical entries keep their original wording, and zhlint reports a false "unmatched parenthesis" on half-width parentheses in link text, causing more noise than signal.
 const extraFiles = []
-for (const rel of ['README.zh-CN.md', 'CHANGELOG.md', 'vscode/README.md', 'webtest/README.md']) {
+for (const rel of ['README.zh-CN.md', 'CHANGELOG.zh-CN.md', 'vscode/README.md', 'webtest/README.md']) {
   if (existsSync(join(repoRoot, rel))) extraFiles.push(join(repoRoot, rel))
 }
 if (existsSync(join(repoRoot, 'docs'))) {

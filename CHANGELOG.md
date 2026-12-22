@@ -1,536 +1,271 @@
-# 更新记录
+# Changelog
 
-这个文件按版本记录 Nef 工具链的改动。版本号的三位数各自什么时候变、`1.x` 承诺什么，写在[版本与兼容](site/about/066_versions.md)。
+All notable changes to the Nef language, compiler, standard library, and toolchain are documented in this file.
 
-下面每一版指的是仓库里打上该版本号的构建。网站已经上线；每个版本的产物归档在 `release/` 下一个同名目录里（`nf.exe`、`nef-x.y.z.vsix`、`说明.md`、`RELEASE.md`），GitHub Release 的附件由手工上传，不进包管理器。
+中文更新记录：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md). Versioning rules and `1.x` compatibility commitments are documented in [site/about/066_versions.md](site/about/066_versions.md).
 
-## v1.0.0 - 2026-12-05
+## [v1.0.0] - 2026-12-05
 
-这一节记录 Phase 3 的 **P0 七项、P1 四项、P2 四项**完成情况，对应审查计划 1.0.0 任务清单十五项全部完成。发版前的交叉审查又修掉一批缺陷，见下面“发版前交叉审查”一节。`release/v1.0.0` 归档包含带 Nef 图标与文件版本资源的 `nf.exe`、`nef-1.0.0.vsix` 与两份发版说明；tag 与 GitHub Release 由发布流程单独完成。P0 七项合计改动 68 个文件、新增约 3374 行。
+First stable release. Language rules, standard library surface, and runtime behavior are frozen for `1.x`.
 
-### 修复
+### Added
 
-- **CLI 残留中文英文化**：`cmd/nf` 的 `main.go` / `fmt.go` / `run_windows.go` / `dap_windows.go` 用法行、未知命令、检查成功行与约 30 条 stderr 提示全部改为英文，测试断言同步；四个生产文件中文零残留。
-- **字符串原子引用计数（Fix-1）**：堆字符串从“共享后永不回收”改为真正的原子 RC。字符串头从 16 扩到 24 字节，第三个槽存 64 位计数；`@alloc` 用独立的 `tagStringRC` 请求把块标记为 `RefTag` 并置计数为 1，`@str_retain` 用 `LOCK XADD` 加一，`@free` 原子减到零才归还空闲链。静态字面量靠零尺寸头早退；超过 512 KiB 的大块不进普通空闲链，走单独的大块链复用（本节后文“第三轮交叉审查”记录了这条链的加入）。新增端到端用例验证一个文本同时被变量名、`list` 槽与 `class` 字段持有、三个持有者退出后堆不再增长。
-- **运行期固定上限（Fix-2）**：借用表、进程表、线程表改为按需扩容；线程表采用 `VirtualAlloc` 分块、目录可搬迁而表项地址恒定（避免运行中线程持有的指针悬空）；宽字符与行缓冲改为按文本长度动态扩容，`@args` 超长参数不再越界写线程状态块；目录遍历去掉 64 层静默截断，超深与超长条目改为显式报错（10051 扩大用途：路径过长也归到该号）。
-- **双位置诊断（Opt-1）**：编译期 `moved` 表记录初次交出位置，`check.Error` 增 `Related` 字段并经 LSP `relatedInformation` 在编辑器里同时标出交出点与非法复用点；运行期借用槽由 8 字节扩为 16 字节（句柄 ＋ 借用来源位置），10097 报错带上借用来源。
+- **`json.to_value<T>`**: Typed JSON deserialization into `struct`, `class`, `list`, `dict`, and scalars with strict type checks and no implicit conversions; missing fields or type mismatches throw `10115` with the full JSON path.
+- **`process.run`**: Synchronous subprocess execution returning `ProcessResult { exit_code, stdout, stderr }`, with optional working directory and concurrent stdout/stderr draining (`10116`, `10117`).
+- **Compression in `bytes`**: Added `bytes.deflate_compress`, `bytes.deflate_decompress`, `bytes.gzip_compress`, and `bytes.gzip_decompress` supporting both raw deflate and zlib formats (`10119` on invalid input).
+- **HTTP response headers and streaming**: Added `Response.header(name)` and `Response.header_all(name)`; added single-owner `HttpStream` and `http.stream` for chunked response reading via `read(max_bytes)` (`10120`–`10122`).
+- **`nf inspect <pkg.nfpack>`**: Read-only package audit reporting manifest metadata, nested dependency tree, and per-entry SHA-256 verification status without unpacking or writing to disk.
+- **PE version resources and icon**: `nf build` emits a `.rsrc` section containing standard `VS_VERSIONINFO` metadata; release `nf.exe` binaries include the Nef icon and file version information.
+- **Dual-location ownership diagnostics**: Compile-time moved-value errors report both the original move site and the invalid reuse (with LSP `relatedInformation`); runtime borrow errors (`10097`) report the borrow origin.
+- **Fuzzing and heap reporting**: Added five fuzz targets (lexer, parser, checker, JSON, inflate) with `.github/workflows/fuzz.yml`, and extended `NEF_HEAP=1` memory accounting.
 
-### 新增
+### Changed
 
-- **`json.to_value<T>`（Add-1）**：强类型 JSON 反序列化，复用编译期类型形状表递归构造 `struct` / `class` / `list` / `dict` 与标量，严格校验类型不做隐式转换；字段缺失或类型不符时抛 10115 并带完整 JSON 路径（如 `$.items[2].name`），构造中途失败逐层释放已建对象。
-- **`process.run`（Add-2）**：同步执行子进程并返回内置 `ProcessResult { exit_code, stdout, stderr }`；三条匿名管道中只让子进程继承写端，两条辅助线程并发排空 stdout/stderr 避免管道写满死锁，`ERROR_BROKEN_PIPE` 视作 EOF；支持工作目录参数，异常路径全关句柄。新增错误码 10116（管道失败）、10117（读取线程失败）。
-- **Fuzz 与精确堆门禁（Gate-1）**：新增 5 个 Fuzz 目标（lexer、parser、checker、JSON、inflate），Fuzz 期间发现并修复一个 `0X` 前缀越界；运行时增加全局 `liveBlocks` / `liveBytes` 精确计数（按 payload 计数，`heapLock` 下增减），`NEF_HEAP=1` 在原两列后追加两列；新增 CI 工作流 `.github/workflows/fuzz.yml`，PR 与定时触发短时 fuzz。
+- **Atomic reference counting for strings**: Heap strings are now reclaimed via atomic reference counting instead of remaining allocated until process exit; oversized blocks (> 512 KiB) are recycled through a dedicated free list.
+- **Dynamic runtime tables and buffers**: Borrow, process, and thread tables, wide-character/line buffers, and command-line argument buffers now grow on demand; directory traversal beyond 64 levels and paths reaching 32,767 wide characters report explicit errors (`10051`).
+- **Generational handles**: `Process` and `Thread` handles encode a generation counter so stale handles cannot wait on or close reused slots; `Process.wait()` releases its slot immediately.
+- **Interprocedural borrow analysis**: Write-summary analysis now covers class methods, interface implementations, named imports, and cross-package calls to catch more aliasing conflicts at compile time.
+- **UTF-8 BOM support**: `.nf` source files and `nf.json` manifests accept a leading UTF-8 BOM.
+- **Reserved names and generic depth**: Added `ProcessResult` and `HttpStream` to reserved built-in names; capped recursive generic instantiation at 32 levels with a compiler diagnostic instead of panicking.
+- **Unified English CLI and LSP labels**: Translated remaining CLI stderr messages and LSP completion detail labels to English.
 
-### 验证
+### Fixed
 
-`go build ./...`、`gofmt -l` 通过；`go test -p 1 ./... -count=1` 全绿（20 个包）。5 个 fuzz 目标各短跑 3 秒均 PASS（第一轮：lexer 约 75 万次、parser 约 68 万次、checker 约 24 万次、JSON 约 49 万次、inflate 153 次执行）。默认并行 `go test ./...` 在本机偶发 10048／12029 端口冲突，属既有 net/http 测试的端口竞争 flake（`net_e2e_test.go` 注释已记载），与本节改动无关，故验收统一使用 `-p 1`。
+- Fixed a compiler panic in `http.request` when optional trailing arguments were omitted; omitted `timeout_ms` now defaults to `30000` ms across `http.get`, `http.post`, `http.request`, and `http.stream`.
+- Fixed quadratic memory allocation in `string.repeat`, `json.render`, and container `console.print`, and slow byte-by-byte reading in `console.read`.
+- Fixed multiple memory and handle safety bugs: `list<string>` headers misclassified as ref-counted strings, uninitialized slice frees on gzip failure, dangling buffers after regex compilation failure, per-thread regex and `procDir` buffer leaks, leaked handles on oversize `file.read`/`file.read_bytes`, unlocked thread directory reads during `thread.wait()`, static runtime messages misclassified as heap blocks, and zlib preset-dictionary rejection (`10119`).
+- Fixed DAP call stack trimming above `nef.top.*`, `readMemory` offset and bounds handling, extra VS Code indentation after `]`, and a trailing code fence in standard library hover cards.
 
-### 技术债与遗留的处理（2026-12-04）
+## [v0.9.2] - 2026-12-02
 
-- 上一段落曾记的三项“已知遗留（留待 P1/P2）”已全部处理：`json.to_value` 与 `process.run` 站点页在 Fix-3 补齐并移除覆盖豁免；自研 deflate/gzip、PE `.rsrc`、BOM 兼容与 `nf inspect` 在 P1/P2 完成。站点教程正文保持中文、只同步报错断言与错误码表的策略不变。
-- **内存统计边界已修复**：`NEF_HEAP=1` 的堆报告在原有四列后追加 scratch 块数与字节数、超大块块数与字节数。scratch 缓冲由 `VirtualAlloc` 管理，用原子 xadd 计数且不拿 `heapLock`；超过 512 KiB、不进普通空闲链的块在 `heapLock` 下单独计数。前四列的顺序与含义不变。
+### Changed
 
-### 第二轮交叉审查修掉的问题（2026-12-04）
+- **Standardized diagnostic formats**: Unified compile-time errors to `file:line:col: error: msg`, runtime errors to `error (code): msg (at file:line:col)`, and JSON parse errors to `line N, column M: reason`.
+- **English diagnostics and comments**: Translated all compiler, runtime, CLI, LSP, and DAP error messages and repository source comments to English.
+- **LSP hover cards**: Updated hover output to display `nf` signature blocks, English descriptions, `Throws` contracts, and examples.
 
-- **借用表扩容缺陷（高危）**：`@borrow_add` 计算扩容请求时用了旧容量而非所需大小，`@buf_ensure` 因此始终认为容量够而不分配；借用数超过首个 4096 字节页面后按 `top*16` 写入越界，实测 400 次借用触发访问违例（`0xC0000005`）。原 200 槽测试因整页取整而恰好通过。修正为：当前容量够放下新槽时按所需大小请求、不扩容，放不下时按翻倍容量请求，扩容次数为对数级。`@buf_ensure` 只在请求超过记录容量时扩容，并把请求记作新容量，分支方向必须与此一致。修复过程中第一版把条件写反，导致每次借用都重新分配并整表拷贝，三千圈压力测试从 0.05 秒退化到 44 秒并抛错；用还原到改动前版本的对照实测坐实后改正。新增 `TestBorrowTablePastOnePage`（400 槽）覆盖越界，原有借用压力用例一并复跑通过。
-- **线程退出时 `procDir` 缓冲未释放**：`process.run` 的工作目录经 `@to_wide` 分配 scratch 缓冲，但 `releaseThreadBuffers` 的清单漏了 `procDir`，工作线程反复带目录启动子进程会累积泄漏。已补入清单。
-- **编辑器补全详情残留中文**：LSP 补全里关键字与内建名字的详情栏原为“关键字”“内建名字”，与工具链英文文本一致化，改为 `keyword` 与 `built-in name`。
-- **错误码表补全**：`041_errors.md` 与 `060_errors.md` 原只列到 10114，补入 10115 到 10122 的运行期码；可捕获码计数由四十二改为五十一；修正“算出的移位量不抛 10021”的错误说法。
-- **代码注释与文档措辞**：修正两处“只有 console.print 是可变参数”的过时注释（`console.print_error` 同样如此），并清理多处文档中的排比与夸张表达。
-- **Opt-2 的 `@borrow_add` 仍然保留**：通用全程序别名分析不可行——误判即静默 UAF／double-free；局部写入摘要无法证明跨帧、全局、字段与线程上的别名安全。省槽收益只有每帧两次廉价调用，不足以抵消内存破坏风险，因此没有实施。
-- **有意裁剪**集中在[已知限制](site/about/068_limits.md)：正则子集、无锁与 UDP、DAP 表达式求值与条件断点、包 semver 与锁文件等，属于产品边界，不属于本轮清单。
+## [v0.9.1] - 2026-11-24
 
-交叉审查修复后的独立验收：单线程串行跑 `gofmt -l .` 干净、`go build ./...` 通过、`go test -p 1 ./... -count=1` 全 20 包通过。五个 Fuzz 目标各短跑 3 秒全部 PASS。站点 `npm run verify` 的 check、ledger、structure、typography、names 通过；rhythm 一次实测失败——`068_limits.md` 缺一句独占成段的短句，补写后全部页面达标；build 页面渲染成功，清理受沙箱限制。
+### Added
 
-### 发版前交叉审查（2026-12-04，第三轮）
+- **Positioned lowering diagnostics**: Lowering errors now include file, line, and column information in both CLI and LSP (`nf-lower`).
+- **LSP improvements**: Added `workspace/symbol` support and compiler version reporting in `initialize`.
+- **DAP composite inspection**: Variables view can now expand `list`, `dict`, `hashset`, `struct`, `class`, and `Json` values.
 
-五路只读审查分别看功能完备性、运行期与汇编安全、文档与实现一致性、文风、性能，主代理逐条复核并用临时程序实跑。修掉的问题：
+### Changed
 
-- **`s.repeat` 的平方级分配**：计数不是 2 的幂时，基数超过剩余份数后每轮只追加一份，每轮都拷整段。`"x".repeat(100000)` 分配约 4 GB，`repeat(600000)` 直接内存不足。改为一次切出剩余份数的前缀再拼接，10 万字符的分配降到 266 KB。
-- **超过 512 KiB 的块释放后丢弃**：这类块不进普通空闲链，旧实现归还时只减计数、不保留，循环里读一个 600 KB 文件每轮增长 600 KB，20 轮就 OOM。新增单独的大块链，按首次适配复用；同规模的循环现在峰值停在第一块。
-- **`console.read` 逐字节读**：每读一个字节一次 `ReadFile`，行缓冲每字节扩一次（整段拷贝），100 KB 的单行耗时 9.2 秒。改为 4 KiB 分块读、缓冲翻倍扩容、换行后的剩余字节留在下一轮；同样输入 0.2 秒。
-- **文本列表的块头被当成引用计数字符串**：`text.split`、`os.args`、`file.list_names_dir`、`file.walk`、`Response.header_all` 等八处把字符串生产者的标签传给 `@list_new`，`@alloc` 于是把容器头写成 RefTag、引用计数写进 `cData`；直接 `@free` 时走减计数分支，容器永不入链。八处改为 `tagString`，`@list_new` 内再兜一层。
-- **gzip 解压失败释放未初始化的槽**：`@http_inflate` 失败时先跳失败出口、后写输出槽，失败出口对上一轮遗留的栈值调用 `@free`。两个切片槽在入口清零。
-- **切分后的在用字节数虚增**：`@alloc` 从空闲链切一块时按切分前的整块记账，`@free` 只减新块头，差出的余块每次都留在 `liveBytes` 里。切分后改按实际交出的那一半记账。
-- **线程句柄没有代次**：槽位回收后被新线程复用，旧句柄会等到或关掉新线程。句柄高 32 位加代次，`thread.number()` 仍只返回槽号。
-- **等待线程时读目录未持锁**：目录扩容会释放旧块，等待方可能在无锁状态下读到已释放的目录。读目录前拿 `threadLock`，拿到表项地址后释放。
-- **递归泛型没有上限**：`f<T>` 体内调用 `f<list<T>>` 会一直实例化，最终 panic 并打印一个巨大的类型名。加 32 层嵌套上限与一句诊断，不再 panic。
-- **`ProcessResult` 与 `HttpStream` 不在保留名单**：用户声明同名类型时，前者报重名、后者被内建类型静默遮蔽。两者加入保留名单，内建名从 36 个变成 38 个。
-- **目录过深与路径非法共用一句消息**：深度超过 64 层现在报 `directory nesting is deeper than 64 levels`，与空串、非法字符分开。
-- **删掉 10123**：只有常量与消息、没有抛出路径，文档与代码一起删。
-- **`HttpStream` 头部查询失败漏 24 字节**：临时 `Response` 块改为栈上分配，抛错路径不再泄漏。
-- **zlib 预置字典**：旧实现跳过字典号继续解，结果必错；现在直接按 10119 拒绝。
-- **静态消息被误判成堆块**：运行期消息是静态文本对象，旧布局没在它前面放零尺寸块头，`@free` 是否把它当堆块回收取决于它前面恰好是哪四个字节。大块释放路径开始真正写块后，这条潜伏问题让第二次抛出的消息变成空串。静态消息现在和用户字符串一样带 8 字节零头，新增重复抛出的端到端用例。
-- **文档同步**：`059_cli` 的输出示例改回英文原文并补 `nf inspect` 的分段说明（正常时四段，有问题时多一段 `issues`）；教程里把标成“编译器原文”的中文句子换成 `报错文字.txt` 里的英文整句；文本归属模型、线程与进程表上限、64 层目录、`console.read` 行上限、`ProcessResult`/`HttpStream` 类型表、默认错误码能否抛出、内部文档的状态块与例程数逐项改正；BOM 与双位置诊断补上用户页。
+- `console.print` escapes quotes, backslashes, and control characters when printing strings inside containers and fields.
+- `dict` tracks tombstones and compacts/resizes tables on subsequent inserts.
+- Package loader detects filesystem case sensitivity at startup and normalizes package cache keys.
 
-最终验收：`gofmt -l .` 干净，`go build ./...` 通过，`go test -p 1 ./... -count=1` 全 20 包通过（7 分 05 秒）。站点 `npm run verify` 的六项内容检查全绿；build 渲染成功，清理旧 `.vitepress/.temp` 时受沙箱批量删除守卫限制，属环境问题。五个 Fuzz 目标各短跑 3 秒全部 PASS。VS Code 的 `npm run check` 与 `npm run compile` 通过。
+### Fixed
 
-### 发版前交叉审查（2026-12-04，第四轮）
+- Fixed memory and concurrency safety bugs: uninitialized slot free on invalid base64 length, buffer overrun in wide-to-UTF-8 conversion, negative/out-of-bounds offset in `Socket.recv_into` (`10031`), shared mutable JSON parser state across threads, per-thread `time.elapsed()` frequency initialization, leaked OS handles on `file.*` error paths, and orphaned child processes when the process table is full (`10112`).
+- Fixed buffer leaks on regex recompilation, leaked `GetAddrInfoW` results on `net.connect` timeout, HTTP port overflow, `string.repeat` scaling, non-finite floats serialized as JSON `null`, negative years in `time.format_utc`, leaked HTTP JSON request body buffers on error, and a missing path separator in `webtest/run_all.nf`.
 
-六个只读方向（功能、运行期与汇编、VS Code 扩展、文档、文风、性能）各自复核源码并实跑探针，主代理逐条坐实后修复：
+## [v0.9.0] - 2026-11-22
 
-- **PE 版本资源写错基准（高危，新引入于 Opt-4）**：`IMAGE_RESOURCE_DATA_ENTRY.OffsetToData` 原写成节内偏移 `0x58`，Windows 的版本 API 只认 image-wide RVA，资源管理器因此看不到版本。改为 `rsrcRVA + rsrcBlobOff`，解析侧同步按 RVA 换算文件偏移；新增 `TestWindowsVersionAPIReadsTheResource`，用 `version.dll` 的 `GetFileVersionInfoW` / `VerQueryValueW` 读回 `1.2.3.4`，不再只靠自研解析器自洽。
-- **正则编译失败留下悬空块（高危）**：`@rx_ensure` 先 `@free` 旧三块再分配，失败时格子仍指向已释放块、容量仍是旧值；接住 10091 后再编译小图案会写进空闲链。现在释放后立即清空三个格子与 `rxProgCap`，新增 1300 万字符图案的回归用例，修复前稳定 `0xC0000005`，修复后正常跑完。
-- **JSON 渲染与容器打印的平方级分配**：逐元素 `catFree` 改为先把片段收进 `list<string>`、最后 `@list_join` 一次，再释放片段列表。1 万元素 `json.render` 269 → 0.8 毫秒、`console.print(list)` 395 → 1.1 毫秒，2 万元素由 1.3 秒级降到 1.7 毫秒。
-- **`file.read` / `file.read_bytes` 的句柄泄漏**：文件大小超过块头上限时 `@alloc` 抛 10091，此时已打开的句柄没人关。现在分配前先按 `headerDataMax` 拒绝并关闭句柄；`GetFileSizeEx` 改为检查返回值而不是拿 `-1` 当失败标记。
-- **正则块按线程泄漏**：线程退出时 `releaseThreadBuffers` 漏了 `rxProg` / `rxScr` / `rxPar`，短命线程每跑一次正则漏三块。已补入清单并清空容量；工作线程跑过正则后退出时 `liveBlocks` 回到 0。主线程退出前不逐项归还，那几块随进程结束由系统回收。
-- **`nf.json` 的 UTF-8 BOM**：包加载器与 `nf pack` 都按 JSON 直接解析，记事本保存的清单会被拒。两处读取统一剥掉 BOM，新增 `pkgfmt` 与 `pkgload` 各一条用例。
-- **VS Code 扩展**：`language-configuration.json` 的缩进规则排除了 `)` 而没排除 `]`，单行 `[1, 2]` 后回车会多缩进一级，改为 `[^\]"']` 并在 `check-highlight.mjs` 加回归断言；README 的安装命令从 0.8.0 改为当前版本，悬停示例更新为“签名 + 英文说明 + Example”；删去未实现的 `debug.inlineValues` 说明（该设置由 VS Code 提供，扩展没有注册 provider），并在“已知限制”里写明。
-- **`http.request` 省略实参时编译器 panic（高危）**：`body`、`headers`、`timeout_ms` 都可省，降级却无条件读 `vals[2..4]`，`nf check` 通过而 `nf run/build` 直接 `index out of range`。改为按调用点实际写出的参数个数取值，新增六种省略组合的构建用例；文档里那些省略实参的示例现在编得过。
-- **DAP 调用栈多一帧**：`nef.top.<文件>` 上面那一帧是运行期 trampoline，返回地址仍落在用户代码里，栈遍历无法按地址把它挡掉，于是表现为末尾一帧空名字或重复栈顶。显示时在 `nef.top.` 这一帧截断；`Depth()` 仍走完整遍历，步进的深度比较不受影响。端到端用例开始断言 `twice(21)` 恰好两帧。
-- **DAP 内存视图**：`readMemory` 把 `offset` 算进了读取地址，但响应里的 `address` 仍回原值，分页滚动会错位；现在回 `base + offset`，负偏移越过零、正偏移越过地址空间上限都直接失败。补了协议层断言。
-- **超过 32767 个宽字符的路径**：宽字符缓冲动态化之后，超长路径能转换成功、系统调用却静默失败，`file.exists` 返回 `false` 而不是文档承诺的 10051。`@to_wide` 在宽字符数达到 32767 时返回 0，各调用方统一按“路径不可用”报 10051；`file.read` / `file.read_bytes` 的 10091 也补进文档。
-- **标准库悬停末尾多一个空代码块**：`StdDoc.raw` 在示例后面又写了一次收尾围栏，悬停层自己还会再包一层，于是每个内建动作的卡片都以一个多余围栏结束。去掉多余围栏并加断言，`docs_test.go` 同步钉住“示例由悬停层负责包围栏”。
-- **HTTP 超时默认值**：文档写 `timeout_ms` 省略时为 30000，降级却传 0，运行期把 0 当“不设超时”，于是省略超时的请求用系统默认（连接约 60 秒、解析不限）。`http.get`、`http.post`、`http.request`、`http.stream` 现在在省略该位置时传 30000；显式写 0 仍表示不设超时。
-- **文档与实现对齐**：`064_design` 的产物大小、源码大小与八列堆输出按 HEAD 重测；CHANGELOG 里“大块不入链”“补入 10123”“verify 七项含 build”三处过时口径改齐；内部内存布局文档的大块链、运行期例程文档的 64 层报错与英文消息、文法文档的 35/38/73、性能基线文档的每轮增长表与行号、示例程序文档的八列报告逐项改正；站点 `041` 的 `catch` 第四个名字与默认码、`043` 的五种句柄、`053` 的 `process.run` 自相矛盾、`056` 的 `json.explain` 英文输出、`059` 的 inspect 分段与系统依赖、`061` 的双位置展示与 `launch` 报错原文同步；`json.explain`、整数溢出、移位量、`length` 成员等中文“原文”换成真实英文句子。
-- **文风**：`argsOf`、`putInCell`、`regex.go`、`http.go` 的全大写强调改回普通句式；`026` 去掉重复结论与空总起；`031` 与 `041` 的“四条出口”改为五条；全站讲执行阶段统一写“运行期”，“运行时”只留给“运行时库”“运行时代码”。
-- **性能边界的处理**：`list.sort_by` 的插入排序、`@alloc` 持堆锁清零、正则每次重编译、`@free_guarded` 线性扫借用表、deflate 约五倍输入的内存峰值，本轮保留实现并写进“已知限制”与内部性能基线的第 13 节；`sort_by` 稳定排序与“比较器跨进用户函数”的代价一并写明。
+### Added
 
-**第四轮验收（2026-12-04，串行，主代理亲看日志）**：`gofmt -l .` 空、`go build ./...` 通过、`go vet ./...` 通过、`go test -p 1 ./... -count=1` 全 20 包通过（cmd/nf 与 lower 各约 110 秒，rtfloat 约 93 秒）。五个 Fuzz 目标各短跑 3 秒全部 PASS（lexer 655,189 次、parser 581,007 次、checker 364,334 次、JSON 439,762 次、inflate 135 次）。站点 `npm run verify` 七项全绿，含 build（4.13 秒）。VS Code 的 `npm run check` 与 `npm run compile` 通过。根目录 `nf.exe` 已按 HEAD 重编。
+- **`nf fmt <file.nf> [-w]`**: CLI formatter sharing the editor document-formatting rules.
+- **Standard library additions**: Added `math.power(float, float)`, `math.power_int(int, int)`, `time.format_utc(seconds, pattern)`, `environment.names()`, `net.listen(port, address)`, `socket.peer_address()`, `socket.send_all(data)`, and `socket.recv_into(buffer, offset)`.
 
-### 1.0.0 发版准备（2026-12-05）
+### Changed
 
-- **版本号**：编译器构建注入 `-X main.version=v1.0.0`；VS Code 扩展到 `1.0.0`（`package.json` 与锁文件同步）；站点版本页、两份 README 徽章与插件安装命令一起改成 `1.0.0`。`nf build` 的版本资源现在接受三段数字并补 0，发布编译器编出的产物文件版本是 `1.0.0.0`，可读版本串仍是 `v1.0.0`。
-- **exe 图标**：`vscode/tools/make-icon.mjs` 从 `site/public/favicon.svg` 切出 16/24/32/48/64/128/256 七档 `images/icon.ico`；新增 `compiler/internal/tools/winres`，用 Windows 资源 API 把图标、`RT_GROUP_ICON` 与 `VS_VERSIONINFO` 写进发布用的 `nf.exe`（Go 链接器本身不带资源支持）。资源管理器能看到图标，属性里文件版本与产品版本都是 `1.0.0.0`，说明是 `Nef compiler`。
-- **归档**：`release/v1.0.0/` 放 `nf.exe`、`nef-1.0.0.vsix`、`RELEASE.md`、`说明.md`、`SHA256SUMS.txt`。`nf.exe` 13,833,216 字节、sha256 `a9690d1a49e5d6b90f9dc5e0bee875126d881773d562f3da732eafeb8df6aaba`；`nef-1.0.0.vsix` 335,953 字节、215 个文件、sha256 `c7ec36e220ae2693845f9941dd4fb56c37445984f918641ab42236c2be8c9365`。
-- **验收**：`FileVersionInfo` 与 `ExtractIconEx` 能读出发布 `nf.exe` 的 `1.0.0.0` 与图标；该 `nf.exe` 能自检、编译并运行示例；扩展 `npm run check`、`npm run package` 通过。tag 与 GitHub Release 仍留待发布流程。
+- Extended compile-time borrow conflict checks to field paths (e.g., `f(box, box.xs[0])`).
+- `path.directory_name` no longer keeps a trailing path separator (breaking change).
+- `nf version` now prints the target platform (e.g., `nf v0.9.0 windows-x64`).
 
-### P1 批次（已完成四项）
+## [v0.8.7] - 2026-11-19
 
-- **站点规范一致性（Fix-3）**：站点报错断言与 `041_errors.md` / `060_errors.md` 错误码表同步到真实的英文编译器报错，教程正文继续保留中文；移除 `json.to_value` 与 `process.run` 的文档覆盖豁免，标准库页的表格行、悬停说明与参数名逐项对齐。
-- **自研字节流压缩（Add-3）**：在手写 x64 汇编中完整实现 LZ77 滑动窗口、固定 Huffman 编码与 CRC32，新增 `bytes.deflate_compress` / `deflate_decompress` / `gzip_compress` / `gzip_decompress` 四个动作，既支持 zlib 包裹也支持 raw deflate，并与系统 API、Go `compress/flate` 互操作；错误码 10119 用于解不开的压缩正文。
-- **HTTP 响应头查询与流式句柄（Add-4）**：给内置 `Response` 增加 `header(name)` / `header_all(name)`，直接查已收到的头行，不重发请求；新增单所有权 `HttpStream`，`http.stream` 收到响应头即返回，调用方用 `read(max_bytes)` 分块取正文，句柄在作用域结束时自动关闭。三个 WinHTTP 句柄移入代际句柄表，避免与后续请求共用线程状态槽；错误码 10120~10122 分别覆盖失效句柄、读失败与句柄表满。站点 `058_http.md` 同步补齐写法、错误码与流式示例。
-- **过程间借用摘要优化（Opt-2）**：写入摘要从同文件裸函数调用扩展到类方法（含隐式接收者 `this` 与字段路径）、接口实现并集、命名导入与包限定调用，统一按编译器的规范化符号键入表，并在不动点传播中同时扩散接收者与实参的写入。调用点据此在编译期拒绝更多“下标借用与容器同时传入会被改写的函数”的写法。没有据此省掉 `@borrow_add`：它仍是 `@free_guarded` 判断借出期间对象被释放的唯一运行期证据，局部写入摘要无法证明调用方、字段、全局、导出函数或线程上的别名不会释放对象；省槽需要全程序别名分析，故保留护栏，只增强静态拒绝。
+### Fixed
 
-P1 四项各自的验收均为 `go build ./...` 通过、`gofmt -l` 干净、`go test -p 1 ./... -count=1` 全 20 包通过；新增端到端用例覆盖本地 HTTP 服务上的大小写无关头查询、重复头、多轮分块读取、显式关闭后再次关闭、作用域退出不泄漏；新增检查器单测覆盖方法接收者 / 实参转发、接口实现、命名导入、跨包调用与只读误报护栏。站点 `npm run verify` 全部对齐。
+- Fixed missing `PopHandler` emissions on multiple early exits (`return`, `break`, `continue`) inside a `try` block, which could corrupt the exception handler chain and crash on method return.
+- Fixed re-throwing inside `catch` prematurely clearing enclosing-scope variables before `finally` ran.
+- Fixed memory leaks of temporary operands created in string concatenation expressions.
 
-### P2 批次（已完成四项）
+## [v0.8.6] - 2026-11-17
 
-- **词法器 BOM 兼容（Fix-4）**：`.nf` 源文件开头允许 UTF-8 BOM；词法器跳过标记但保留三字节列偏移，因此首行 token 的字节列、格式化器的原文切片与 LSP 的 UTF-16 坐标都不错位。BOM 出现在第一行之后仍按非法字符拒绝。
-- **只读制品审计（Add-5）**：新增 `nf inspect package.nfpack`，只读打印清单元数据、完整嵌套依赖树与逐条 SHA-256 校验状态；校验从“遇错即停”改为全量收集 `OK` / `MISMATCH` / `MISSING` / `UNLISTED` / `CORRUPT` / `DUPLICATE`，最后统一汇总失败数。包加载器的大小写探测改为首次真正需要时才执行，导入包不再产生写盘副作用。
-- **进程句柄即时回收（Opt-3）**：`Process` 改为 `(generation << 32) | slot` 复合句柄，表项扩为 16 字节保存 OS 句柄与代际号；`wait()` 成功后立即释放表槽并关闭系统句柄，`close()` 对过期句柄幂等空操作。槽位被新进程复用后，旧变量或旧字段里的句柄既不能等待也不能误杀新进程。
-- **PE 版本资源（Opt-4）**：`nf build` 在 `.text` RX 与 `.data` RW 之外新增第三个 `.rsrc` 节，写入标准 `VS_VERSIONINFO` / `StringFileInfo` / `VarFileInfo` 资源树，资源数据目录指向该节。版本号由构建流程注入，文件与产品版本用三段或四段数字（三段补 0），无法解析的版本降级为 `0.0.0.0` 但保留可读版本串；未引入 ASLR 或 `.reloc`。
+### Fixed
 
-P2 四项验收与主代理复验：`go build ./...` 通过、全仓 `gofmt -l` 干净、`go test -p 1 ./... -count=1` 全 20 包通过。新增测试覆盖 BOM 首行列坐标与格式化、包审计的篡改 / 缺条目 / 多条目 / 嵌套依赖 / 只读性、进程代际槽复用与字段中的过期句柄、以及 PE 节表权限与版本资源解析。报错原文清单随新增消息重新生成并逐句比对通过。
+- Fixed `struct` block allocation and copy size calculation ignoring alignment padding after narrow fields (`boolean`, `byte`, `unicode`), which caused heap corruption or crashes during `json.from_value`, `console.print`, and struct copies.
 
-### 遗留项的验收（2026-12-04）
+## [v0.8.5] - 2026-11-16
 
-`gofmt -l .` 干净、`go build ./...` 通过、格式化后重跑 `go test -p 1 ./... -count=1` 全 20 包通过。新增 `TestHeapReportScratchColumns` 与 `TestHeapReportOversizeColumns` 覆盖八列报告、扩容与释放归零。基线首跑曾有一次 `TestWebTestRunAllCheck` 退出码 2 的偶败，定向连跑三次与之后两轮全量均未复现。站点 `npm run verify` 的 check、ledger、rhythm、structure、typography、names 六项内容检查全绿；build 阶段页面渲染成功，但清理旧 `.vitepress/.temp` 时被沙箱的批量删除守卫拦住，属环境限制，不是内容错误。
+### Added
 
-## v0.9.2 - 2026-12-02
+- `list.remove`, `dict.remove`, and `hashset.remove` now return `boolean` indicating whether an element was removed.
+- `list.sort_by(by)`: Stable in-place sorting with a `fn(T, T):int` comparator.
+- `Json` values supported inside `list`, `dict`, `hashset`, and `class` fields.
+- Type narrowing inside `if (o is C)` branches (including the right-hand side of `&&`).
+- Compile-time rejection of aliasing calls such as `f(a, a[0])` when the callee mutates `a`.
 
-这一版是补丁版：把 PR #11 积下的 0.9.1 深度审计 Phase 0~2 落地——统一英文诊断格式，编译器、运行期、命令行、语言服务器、调试适配器、测试期望、报错清单、样本与站点断言全量英文化，源码注释改为纯英文并移除 `// en:` 双语标记，LSP 悬停改为签名块加英文描述与 Throws 卡片。没有新增语言写法，标准库成员数不变，按版本规则进末位。数：关键字仍 35 个，内建名字仍 36 个，标准库仍 15 组，`组名.动作` 仍 93 条，参数名与悬停说明各仍 168 条；报错原文从 396 句增至 407 句（清单文件 409 行）——增的是把原先散落在测试与站点里的中文说法收进清单、以及英文化后逐句对齐的措辞；错误号一个没开；Go 测试仍 165 份文件 955 条。
+### Changed
 
-### 变更
+- Unified parameter order for `http.request`, `http.get`, and `http.post` (URL, body, headers, timeout) with defaults (`headers = []`, `timeout_ms = 30000`).
+- Canonicalized the byte-buffer type name to `Bytes` (lowercase `bytes` remains accepted).
 
-- **诊断格式统一**：编译期 `file:line:col: error: msg`，运行期 `error (code): msg (at file:line:col)`，JSON 原因 `line N, column M: reason`。词法与语法错误第一次带上文件名；降级错误带位置；命令行位置提示改为同一形状。
-- **全仓报错英文化**：`compiler/internal/runtime` 的 `strObject` 消息与动态片段、`http`/`thread` 片段、`internal/check` 前端诊断、`internal/lower` 中端诊断、`cmd/nf` 的 CLI 与打包诊断、`internal/ls` 与 DAP 的报错与作用域标签全部换成英文；`compiler/testdata/报错文字.txt` 重新生成为 407 句英文，`TestErrorMessageList` 逐句比对，改一个字就失败。
-- **纯英文源码注释**：全仓 Go、`.mjs`、`.ts`、`.nf` 注释统一为地道技术英语，`// en:` 标记全部移除。`bilingual_test.go` 改为用 `go/scanner` 只检查真正的注释 token，忽略字符串字面量与 `testdata`；`comment_terms_test.go` 改为检查中文注释与技术黑话词，并排除 `testdata` 与 `.workbuddy`。
-- **LSP 悬停**：悬停卡片改为 `nf` 签名代码块、`---`、标准第三人称英文描述、`Throws` 错误契约与 `**Example**` 示例；修正 `json.to_text` 非文本返回 `null`、`net.connect` 支持域名与 IP、`length` 描述等事实错误。
-- **站点与外围**：站上 `// 报：` 断言整行对齐新的英文原文，ledger 输出与 `check-site.mjs` 的英文位置前缀归一化同步；VS Code 语法、高亮、图标、许可脚本注释英文化。
+### Fixed
 
-### 修复
+- `console.read()` now returns `null` on EOF instead of `""`, distinguishing EOF from empty lines.
+- Fixed stack overflow (`@die_stack`) occasionally returning a non-`1` exit code.
+- Fixed backend lowering lookup for `json.to_int` and `json.to_float`.
 
-- 恢复翻译过程中误删或注释化的代码与测试：`cellfree_e2e_test.go`、`print_e2e_test.go`（raw string 内反引号）、`stdlib_more_e2e_test.go`、`containercopy_e2e_test.go`、`httprequest_e2e_test.go`、`net_e2e_test.go`、`thread_e2e_test.go`、`tostring_e2e_test.go`、`destroy_e2e_test.go`；修复三个测试文件的字符串语法错误。
-- 保留 webtest 自测脚本的中文计数结构与样本数据字符串，仅英文化程序输出；46 处 `.nf` 注释尾随空格清理；87 个 Go 文件按 `.gitattributes` 的 `eol=lf` 归一。
+## [v0.8.3] - 2026-11-14
 
-### 验证
+### Added
 
-`go build ./...`、`go vet ./...`、`gofmt -l .`（0 处）通过；`go test ./... -count=1` 两轮全绿（15 个包、0 失败）；站点 `npm run verify` 退出码 0；VS Code `npm run check` 与 `npm run compile` 通过；`git merge-tree --write-tree main pr-11` 无冲突。
+- `Json` construction and mutation API: `json.new_object()`, `json.new_array()`, `json.from_value(value)`, `tree.to_json()`, `set`, `add`, `insert_at`, `remove`, `remove_at`, `clear`, and index assignment (`tree[k] = v`, `tree[i] = v`).
+- Error code `10114` for mismatched JSON container kind (object vs. array).
+- `http.post` and `http.request` accept `Json` directly as the request body.
 
-## v0.9.1 - 2026-11-24
+### Changed
 
-这一版是补丁版：按《Nef 内部库完成度与精致度分析报告》修掉七处可触发内存破坏、资源失控或跨线程串数据的问题，再收掉一批资源泄漏与文档漂移。没有新增语言写法，标准库成员数不变，按版本规则进末位。数：导入表 74 → 75 个名字（`GetCurrentThreadId`），运行期例程 218 → 221 条（`@f_is_finite`、`@json_enter`、`@json_leave`），每条线程的状态块 75 格 / 252,776 → 76 格 / 252,784 字节（`perfFreq` 与起点同放每线程一份），关键字、内建名字、标准库组数、`组名.动作`、参数名与报错原文条数都没变。
+- Moved `json.*` read operations onto `Json` methods and indexing (`tree[key]`, `tree[index]`, `tree.contains`, `length(tree)`, `tree.take_at`, `tree.kind`, `tree.keys`, `tree.take`, `tree.to_*`); missing keys and out-of-bounds indices return `null`.
 
-### 修复
+### Fixed
 
-- **base64 解码释放未初始化的槽位**：输入长度不是 4 的倍数时，错误出口会 `@free` 一个还没赋值的栈格；栈帧不清零，残留值若指向活跃堆块就会双重释放。现在进函数先把那一格摆成空句柄。
-- **宽字符转 UTF-8 写穿缓冲**：`wideToText` 把第一次问出来的所需字节数直接当第二次的写入长度，长环境变量会越过 64 KB 的 `aBuf`。现在写入上界恒为 `lineCap`，装不下时按宽字符截断后重翻；规则写进环境库文档。
-- **`Socket.recv_into` 的负偏移**：负偏移会让 `recv` 写到字节块头之前，越界偏移又谎报“对方已关闭”。两者现在都按 10031 号下标越界拒绝。
-- **JSON 解析状态跨线程互相踩**：那十几支中间码函数共用的九个静态槽现在套一对可重入锁（`@json_enter` / `@json_leave`，owner＋depth 记重入），两条线程同时解析或渲染不会再互相改游标与环检测链。
-- **文件读写失败路径漏系统句柄**：`file.read` / `read_bytes` / `write` / `write_bytes` / `read_bytes_from` / `write_at` 的失败出口现在统一关句柄、归还自己造的块；之前循环失败会耗尽进程句柄表，堆测试还测不到。
-- **进程表满留下孤儿进程**：第 129 次 `process.start` 原先起了进程却占不到表位，抛错后调用方拿不到句柄也收不掉它。现在先结束进程、关两把句柄再抛 10112。
-- **`time.elapsed()` 在第二线程上报开机至今**：频率原本留在静态段，第二线程看见它非零就跳过初始化，拿本线程还是 0 的起点做减法。频率与起点现在都按线程各一份。
-- **其余资源与边界**：正则换新表达式时归还旧的三块缓冲；`net.connect` 超时与 `select` 失败释放 `GetAddrInfoW` 结果；HTTP URL 端口累加先挡住 64 位回绕；`s.repeat` 改成翻倍拼接（O(n)），尺寸回绕抛 10013；非有限小数不再渲染成非法 JSON 的 `NaN` / `Inf`，改写成 `null`；`time.format_utc` 的负数年份照实写，不再补成 `00-1`。
+- Fixed a per-call memory leak when rendering JSON objects.
 
-### 文档
+## [v0.8.2] - 2026-11-13
 
-- 错误码索引补 10114 并改正“json 组不抛任何错误”的说法；环境库三处“不抛”改成实际的 10060／10051；`text.to_float` 的过时段落与 `text.to_int` 的 10013 补齐；`Thread.id()` 的正文残留改成 `number()`；文件库补上 64 层上限、UNC 与超长条目的限制；内部运行期例程与内存布局文档同步新计数与操作。
-- `compiler/nf_sigs.tsv` 里停留旧版的四个 API 名（`bytes.new`、`set_current_directory`、`math.maximum/minimum`）改成现行名字。
+### Added
 
-### 诊断与工具链（同一版的后续修补）
+- Per-thread runtime borrow table and release guards: freeing a borrowed block throws `10097`; exceeding concurrent borrow capacity throws `10098`.
 
-报告里剩下那批不是内存安全的问题也一并做完：
+### Changed
 
-- **降级报错带位置**：`lower` 的报错不再是一句“后端还没做到这些”，每条都带文件、行、列，与检查报错同一个形状；命令行逐条打印，语言服务器也跑一遍降级，把那些拒绝画成波浪线（来源标成 `nf-lower`）。检查已经报错时不叠加降级的连锁错误。
-- **容器里文本打印转义**：`console.print` 打印容器与字段里的文本改走 `nef.json.quote`，引号、反斜杠与控制字符都转义，不再印出 `["a"b"]` 这种有歧义的一行。
-- **字典墓碑压缩**：容器对象多一格记墓碑数（40 → 48 字节），扩容判据按活跃数加墓碑数算；删得多、留得少的表下一次插入就重摆，按活跃数选 2 的幂，表真的缩回去，墓碑随之消失。
-- **HTTP 正文字节块**：`http.post` / `http.request` 的 Json 正文中转块登记进帧清理，坏网址或超时抛错时也归还；成功路径归还后把那个位置抹成 0，不会双重释放。
-- **LSP**：`initialize` 报出编译器版本；报文不是合法 JSON 时回解析错误码，不再静默丢掉；处理中的意外写标准错误（标准输出是协议帧，一个字节都不能占）；新增工作区按名字找符号（`workspace/symbol`），扫已打开的文档并复用大纲那一条算法。
-- **DAP**：复合值（list／dict／hashset／struct／class／Json）现在在变量栏里可展开，点一项按地址去子进程读直接子项；值类型、文本与句柄保持不可展开。表达式求值器与条件断点仍未做，需要停住时重跑检查与降级那一整套，划在 v1.0 之后。
-- **包系统与泛型**：文件系统大小写敏感性改成开局在盘上探一次，失败才退回按系统猜；容器与清单的缓存键先按盘上的真写法规范化，同一包两种大小写写法不再算两份；包身份仍是路径字符串，semver 范围与锁文件没有做。泛型模板的 `clone` / 排队 panic 消息补上节点位置，这些仍是内部一致性断言（用户写不出触发它的程序），不改成用户可见的报错。
-- **已知限制集中成页**：新增[已知限制](/about/068_limits)，把有意不提供的能力、模板检查的边界、10097／10098 的分工与文本不归还等写在一处；设计取舍页与规格里那句“所有检查都在编译期做完”改成“归属判定在编译期，摘要盲区由运行期护栏覆盖”。
-- **webtest 汇总脚本的路径拼接**：`webtest/run_all.nf` 把 `path.directory_name(cases_dir)` 当带尾部分隔符用，直接拼 `"fixtures"`，拼出 `webtestfixtures`，`TestWebTestRunAllCheck` 因此两份用例全跑不起来。补上斜杠后全量 `go test ./...` 全绿；先前把这条红判成“无头浏览器环境依赖”的记载就此纠正。
-- **DNS 失败用例不再随本机配置翻脸**：`TestNetCodes` 与 `TestHttpCodes` 原先拿 `*.invalid` 域名测 10103，可本机 DNS 把不存在的域名指向 `198.18.0.x`，解析反而成功，测试就红。改用本地就能判定失败的名字——`net` 侧用单段超过 63 字符的主机名，`http` 侧用连字符开头的主机名（winhttp 的 URL 层接受、名字解析一步报 12007）。这是测错误码映射，不是测这台机器的 DNS。同时把改动过的 Go 文件过了一遍 gofmt。
+- Simplified ownership model: all user function and method parameters are read-only borrows by default, and `string` values are immutable shared handles.
 
-## v0.9.0 - 2026-11-22
+### Removed
 
-这一版补上一整层对外能力：标准库多了六个成员，`nf` 多一个 `fmt` 子命令，借用规则里“借出去的一份与整只容器一起交进去”那一类写法扩到字段上，检查阶段就能拒。版本号开的是 MINOR——`math.power` 的小数幂、`time.format_utc`、`socket.peer_address` 都是以前写不出的程序，`nf fmt` 是以前没有的工具入口。数：关键字仍 35 个，内建名字仍 36 个，标准库仍 15 组，`组名.动作` 从 90 条到 93 条（新增 `math.power_int`、`time.format_utc`、`environment.names`），参数名与悬停说明各从 163／178 条到 168 条（多了六个成员与 `net.listen` 的第二个参数），报错原文从 394 句到 397 句（清单文件 399 行；多的是模式串要写死、Calendar 类型字没排上、拼地址用的一个点号，内建错误号一个没开），每条线程的状态块仍 75 格、252,776 字节，导入表从 70 个名字到 74 个（`InetPtonW`、`getpeername`、`GetEnvironmentStringsW`、`FreeEnvironmentStringsW`），运行期例程从 214 条到 218 条（新增 `@f_pow`、`@net_send_all`、`@net_peer_address`、`@env_names`），Go 测试 164 份文件 950 条。
+- Removed the `ref` parameter keyword.
 
-### 新增
+### Fixed
 
-- **`math.power` 收小数，`math.power_int` 收整数**：原来的 `power(base:int, exponent:int):int` 改名 `power_int` 保持不动；新的 `power(base:float, exponent:float):float` 走 `e^(指数·ln 底数)`，借已有的自然对数与指数那两条例程，两步各舍入一次，末几位与精确值差几个 ulp；底数为负返回 `NaN`，不抛。整数那一档的负指数 10012、溢出 10021 两条规则照旧。
-- **`time.format_utc(seconds, pattern)`**：把从 1970 年起的秒按 UTC 排成文本。模式串写死的一段文本，认六个记号 `yyyy`、`MM`、`dd`、`HH`、`mm`、`ss`；编译期展开成一串现成的排版调用（`@time_parts`、`@int_str`、`@str_pad`、`@str_cat`），不另写运行期解释器。两位不足补前导 0，负数或超过四位的年份照实写；时区那一档仍不提供，按本机时区就先加 `time.utc_offset() * 60`。
-- **`environment.names()`**：返回 `list<string>`，装着当前进程所有环境变量的名字，只有名字没有值。走 `GetEnvironmentStringsW` / `FreeEnvironmentStringsW`，顺序照系统给的。
-- **`net.listen(port, address)`、`socket.peer_address()`、`socket.send_all(data)`、`socket.recv_into(buffer, offset)`**：监听地址可指定 IPv4 点分十进制，省掉仍是 `0.0.0.0`；`peer_address` 用 `getpeername` 给已接受的套接字查对端地址；`send_all` 一直补发到整块发完；`recv_into` 多一个偏移，从字节块的第几个位置开始填。四个都是旧写法的自然延伸，省掉新加的位置时与从前逐字一致。
-- **`nf fmt 文件.nf [-w]`**：把编辑器“格式化文档”那一套规则搬到命令行，默认打到标准输出，`-w` 原地写回。不另写格式化器，直接取 `internal/ls` 里给 `textDocument/formatting` 用的那一条改动；词法过不去时原样输出、退出码 0。子命令从九个到十个。
+- Compile-time rejection of top-level `let` variables referenced before their declaration.
 
-### 变更
+## [v0.8.0] - 2026-11-12
 
-- **借出与容器同交的检查扩到字段路径**：v0.8.5 只认直接写在名字上的 `f(a, a[0])`。这版给每条函数多算一份“哪个形参的哪个字段被改写”——`b.xs[0] = 值`、`b.xs.clear()` 记成 `xs`——调用处对一下实参的字段路径就认得 `probe(box, box.xs[0])`、`drain(bag, bag.xs[0])`，检查阶段就拒（2026-11-22）。同一个对象上的两个不同字段（`box.xs` 与 `box.ys`）不会互相误判；文本那一档是共用，归还它是空操作，不拦。跨包、方法与摘要看不到的写法仍由运行期的借用表默认处理，10097 保留作那一道护栏。
-- **`path.directory_name` 去掉尾部分隔符**：`C:/work/demo.nf` 从前得到 `C:/work/`，现在得到 `C:/work`。与全库其余返回值“不带多余记号”的习惯对齐；这是破坏性改名，放在 0.9 这一个窗口里一次做完。
-- **`nf version` 带上目标三元组**：打印 `nf v0.9.0 windows-x64`，末尾那一段是产物给哪个平台，脚本据此确认手上的构建。
+### Added
 
-### 文档
+- Built-in RFC 1951 deflate decompression for `Content-Encoding: deflate` HTTP responses (supporting both zlib-wrapped and raw deflate; throws `10113` on invalid payload).
+- Optional `headers` parameter on `http.get` and `http.post`.
+- Line breaks allowed before `=` right-hand values, `new C(` arguments, and named `struct`/container `{` literals.
 
-- 时间参数把单位写进名字：`_ms` 收毫秒、`_seconds` 收秒；`time.sleep(milliseconds)` 与 `net.connect` 的 `timeout_ms` 是早期成员，沿用老写法不改。
-- 错误码与退出码虽同写 `0` ~`9999`，却是两套编号、同一个数在两处含义无关；退出码只有 `0`~ `255` 能被 shell 与 CI 可靠读到，写 `300` 读出来是 `44`。编译器仍按 `0`~`9999` 放行，历史程序不用改。
-- 站点与悬停说明跟着改：总览页数（90 → 93）、math／time／environment／net／path 五页的成员表与例子、命令行页的十个子命令、错误信息索引的 10097 那一行、版本页的示例输出；`nf version` 的目标三元组写进两份 README。
+### Changed
 
-### 已知遗留，与这一版无关
+- `max_body_bytes` is enforced on decompressed HTTP response sizes as well as compressed sizes.
 
-网络相关的 `TestWebTestSiteCheck`、`TestHttpCodes`、`TestNetCodes` 与浏览器用例 `TestWebTestRunAllCheck` 在本机红：本机解析器把不存在的域名指到保留地址、无头浏览器起不来，属环境问题；把本轮改动还原、在原树上重跑同样红。（v0.9.1 更正：其中浏览器用例那条后来查明不是环境问题，而是 `webtest/run_all.nf` 的 fixtures 路径少了一个斜杠，见 v0.9.1 段落。）
+### Fixed
 
-## v0.8.7 - 2026-11-19
+- Added `contributes.breakpoints` for `.nf` files in the VS Code extension so breakpoints can be set in the editor.
 
-这一版只修缺陷，不添语言面：`try` 的每一处出口各欠一条 `PopHandler`，接住块里再抛出时的归还层次算错了一层，拼接的操作数每轮留下一块。版本号开的是 PATCH——写不出任何新程序，只是把三处记账补上。对外是 issue `#10` 那份 164 例的离线权限复现件：`v0.8.6` 上跑到 `[GROUP] VM1 / scales` 之后 `0xC0000005`，没有任何 Nef 报错，屏幕上也留不下东西。数：关键字仍 35 个，内建名字仍 36 个，标准库仍 15 组，`组名.动作` 仍 90 条，报错原文仍 394 句（清单文件 396 行），错误号一个没开，每条线程的状态块仍 75 格、252,776 字节，运行期例程仍 214 条，Go 测试 163 份文件 943 条（新增 `handpath_e2e_test.go` 三条与 `finally_e2e_test.go` 一条，另两份是复核 `#10` 时补的）。
+## [v0.7.0] - 2026-11-11
 
-### 修复
+### Added
 
-- **`try` 体的每一处出口各欠一条 `PopHandler`，帧尾因此摘错了记录。** 一层 `try` 在运行期挂一条处理器记录，离开 `try` 体的**每一条**出口都要把那条记录摘掉；降级里那个“已摘”标志是**每个 `try` 语句一个**，可它描述的其实是正在编的那一条路。一条 `try` 体里每一处 `return`、`break`、`continue` 各算一条出口，体正常走完又是一条，这些出口是并排编出来的：第一处 `return` 把标志置真之后，其余出口都不再发 `PopHandler`。链上于是留下一条指向刚返回那一帧的记录；帧尾那一次摘链把它当成自己的清理记录摘掉并归还，这一帧真正的清理记录反而留在链上，指向一块已经作废的帧。下一个来摘链的人读 `[作废帧+24]` 取“上一条”，那就是野指针——崩溃点落在方法出口，`0xC0000005`，不是 Nef 层异常，走不到 `catch`，也来不及刷行缓冲。`#10` 那份复现件的 `execute_permission_case` 在同一个 `try` 里有四处 `return`，正是这个形状。修法是给“摘没摘过”做快照：每编完一条分支（`if`、`else`、`while`、`for` 三种、`switch` 各 `case`、`try` 体、`catch` 体）就恢复成进分支之前的样子，快照之后才开的 `try` 一律记“已摘”。钉它的是 `handpath_e2e_test.go` 三条，其中两条数发出来的指令：两处 `return` 那种形状修前 5 条 `pop handler`、修后 7 条（4 条帧尾加 3 条出口），三处 `return` 那种修后 10 条。
-- **`catch` 块里 `throw`，`finally` 读不到包住这层 `try` 那一段里声明的名字。** 抛出落到的仍是本帧那一条“跑完收尾再往外传”的处理器，这一帧还要接着跑 `finally`，所以归还只该还到**本层**；降级里这一层已经不在“当前打开着的 `try`”那张表上，于是按外层那一层归还，把包住这层 `try` 的那一段里声明的名字一起抹成了空句柄。收尾一读它就抛 10092，外面接住的是这个新码，原来那条（例如 9002）就丢了。修法是编 `catch` 体时把本层这一格记进那张表，抛出去只还到本层；钉它的是 `finally_e2e_test.go` 的 `TestFinallySeesTheEnclosingBody`。
-- **拼接的操作数是当场造出来的那一段时，每轮漏一块。** 运算符把两个操作数算在“抬高一层”的窗口里，而登记规则要求最上面那一层正是只读借用那一层，于是 `length("编号" + number.to_string(i))` 右边那一段既不登记也不归还：实测每轮 32 字节，`number.to_string(i) + number.to_string(i + 1)` 每轮 64 字节，串越长漏得越多，长跑的进程就是一路涨上去。运算符只读两个操作数、谁都不收留，所以它自己那一层也按只读借用算，操作数在这一层尽头就还；结果那一块仍然登记在外面那一层，不会还两次。`unset` 拼出来的名字、`console.print` 的参数、交给标准库的拼接串都是同一处，`environment.unset` 那一条由“每轮 ≥28 字节”改成“≤2 字节”，测试改名 `TestUnsetFreesTheAssembledName`；`argtempfree_e2e_test.go` 的每轮增长表加两行（十三 → 十五行）。
+- Low-level `http.request` supporting `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, and `OPTIONS`, custom request headers, `max_body_bytes` limits (`10106`, `10107`), per-request `ignore_cert_error`, and automatic gzip decompression.
+- Error codes `10108` (unknown HTTP method) and `10109` (invalid request header); default parameter values shown in stdlib signatures and hover docs.
 
-### 订正
+### Changed
 
-- 复现件：issue `#10` 的附件（164 例）现在跑到 `OFFLINE REPRO COMPLETED`，计数与它自己的断言一致（`passed: 57 failed: 0`）；缩到一个用例的版本同样通过；`nf build` 出来的独立产物与直跑逐字一致。
-- 链收支：按控制流走的核对器对每个函数维护“本帧挂在链上的记录数”（`push` 加一、`pop` 减一、`ret` 必须为零、`@throw` 与 `@exit` 那条路不管），125 个程序全部平衡——同一批在 `v0.8.6` 上只有那两个复现件不平衡。槽位越界核对（每条指令用到的 `%N` 都在 `slots=` 之内）125 个程序零越界。
-- 不回归：十份样例、`webtest` 两份自测、三文件工程、跨包工程、二十一个收尾形状、五十七个形状矩阵，共 107 个程序与 `v0.8.6` 的输出逐字一致；十二种出口形状（`finally`、嵌套 `try`、循环里的 `try`、`break`、`continue`、`switch`）输出一致且链收支平衡；2000 层与 6000 层递归、每层都带 `try` 与 `finally`、最里层抛出，正常返回。
-- 堆：`length("a" + number.to_string(n))` 32 → 0，两个 `to_string` 相加 64 → 0，`environment.unset` 拼出来的名字 32 → 0；`class` 字段里的文本、被共用过的文本仍是每轮 32 字节，那是设计上保留不还的两处，与这一版无关。
-- 已知遗留，与这一版无关：`TestHttpCodes` 的“主机名解析不到”与 `TestNetCodes` 的“名字解析不到”在本机网络上红——本机的解析器把不存在的域名指到 `198.18.x.x` 那一档保留地址，连接真的建得起来或者一直等到超时，与用例期望的 10103 对不上；把改动还原、在原树上重跑同样红，属环境问题。
+- HTTP requests containing `Authorization`, `Cookie`, or `Proxy-Authorization` headers no longer follow 30x redirects automatically.
 
-## v0.8.6 - 2026-11-17
+### Fixed
 
-这一版只修缺陷，不添语言面：`struct` 的堆块大小与字段偏移原本是两套算法，差出来的那一截让 `json.from_value` 与 `console.print` 一起把进程带走。版本号开的是 PATCH——写不出任何新程序，只是把一处算错的地皮补上。对外的三份报告（`#7`、`#8`、`#9`）读起来像三件事：泛型里的 JSON 序列化、九字段 DTO 的直接序列化、多轮 HTTP 批次跑到边界才退出；实际是同一处算术的两种症状。数：关键字仍 35 个，内建名字仍 36 个，标准库仍 15 组，`组名.动作` 仍 90 条，报错原文仍 394 句（清单文件 396 行），错误号一个没开，每条线程的状态块仍 75 格、252,776 字节，运行期例程仍 214 条，Go 测试 162 份文件 937 条（多的是 `TestStructNarrowPadKeepsItsBlock`）。
+- Fixed a crash when parsing HTTP URLs with an explicit port and no path (e.g., `http://127.0.0.1:8080`).
+- Fixed memory leaks of temporary values created directly in read-only borrow argument or receiver positions.
 
-### 修复
+## [v0.6.0] - 2026-11-09
 
-- **`struct` 的块大小漏算对齐填空，`json.from_value` 与 `console.print` 一起自动退出。** 字段偏移由 `recordFields` 按自然对齐排（`boolean` 与 `byte` 各占 1 字节、`unicode` 占 4 字节，其后的 8 字节字段对齐到 8），而 `Facts.BlockSize` 算的是“各字段宽度之和”，不认那些填空。只由 8 字节字段构成的类型两者恰好相等，`TestStructValues` 里的 `Size { w, h }` 就是这一类，所以这处一直没露；窄字段排在 8 字节字段前面时，预算小于布局——`{boolean, int, boolean, string}` 宽度和 18，布局是 0、8、16、24，整块要 32。症状分两条路：① `ceil8(宽度和)` 小于布局末尾时块造小了（九字段的心跳 DTO 是 58 到 64，布局要 72），最后一个字段写在自己的合法偏移上冲出块尾，压进**下一块的 8 字节头**（`[-8]` 类型字、`[-4]` 数据尺寸），被写成文本句柄的两半，下一趟分配或归还按那个尺寸清零、挂链就是一次野写——表现为 `0xC0000409`，或者像报告里那样“已经回到调用方边界才退出”；② `ceil8(宽度和)` 不小于布局末尾时块够大，但 `@copy_block` 拿同一个数当拷贝长度，最后一个字段只抄到低 1 字节，高字节是残渣，一读就是野指针——表现为 `0xC0000005`。报告 `#7` 里那句“原地序列化正常、过泛型助手就崩”正是这一条：只有发生整份拷贝（`let q:P = p`、传参、`return`）时才截断。`BlockSize` 现在照同文件里本来就对的 `ObjectSize` 那一条写：最后一个字段的偏移加上它自己的宽度，空 `struct` 仍返回 0。测试：`internal/lower/struct_e2e_test.go` 的 `TestStructNarrowPadKeepsItsBlock`（整只打印、整份拷贝、进 `list`、`json.from_value` 四种绕法各一条输出），`internal/check/facts_test.go` 钉住 `Beat` 的块是 32、`Point` 是 16。
-- 与 JSON、泛型、多轮循环都无关，这三处只是把同一块坏内存读出来的不同场合：`json.from_value`（`shapeNode`）与 `console.print`（`shape`）走同一张字段表、同一套 `fieldVal`，直接打印一个九字段 `struct` 一样退；单次打印就退，多轮只是让堆损坏攒到后面才炸。复现件按最小化收到四个字段：`struct { boolean, int, boolean, string }`。
+### Added
 
-### 订正
+- **Monomorphized generics**: Type parameters on `class`, `struct`, top-level functions, and methods (`class Basket<Item>`, `method twice<T>(v:T):T`), with type argument inference and cross-package instantiation.
+- **Value-passing threads**: `thread.start(fn, value)` returning `Thread<T>` and `t.wait()` (`10094`–`10096`), with per-thread runtime state and isolated thread stack-overflow handling.
+- **Editor and debugging**: LSP find-references (`Shift+F12`), rename (`F2`), document formatting (`Shift+Alt+F`), generic-aware completion/hover/signature help, and DAP inspection of generic instance fields.
 
-- 全组合复核：四字段、`boolean`、`int`、`string` 三种类型的 81 种排法各走一遍“整只打印、`json.from_value`、整份拷贝”三条路，共 243 例——`v0.8.5` 的产物崩 29 例，这一版 0 例；随机 1 到 10 字段、五种类型的 360 例——`v0.8.5` 崩 55 例，这一版 0 例。
-- 不回归：只由 8 字节字段构成的六十种形状，新旧两版输出逐字一致；`samples/` 里用到 `struct` 的 `generic.nf`、`stock.nf`、`shapes.nf` 两版输出逐字一致。
-- 已知遗留，与这一版无关：`TestHttpCodes` 的“主机名解析不到”与 `TestNetCodes` 的“名字解析不到”在本机网络上红——本机的 DNS 把不存在的域名解析到 `198.18.x.x` 那一档保留地址（`nslookup nef-没有这个域名.invalid` 回 `198.18.0.138`，`ping` 还通），于是连接真建了起来，winhttp 那一路拿到的是 12152 走 10100，与用例期望的 10103 对不上。把本轮的改动 stash 掉、在原树上重跑同样红，属环境问题，不是错误映射的缺陷。
+### Fixed
 
-## v0.8.5 - 2026-11-16
+- Fixed oversized allocations (> 512 KiB) corrupting the exception handler head on free; allocations exceeding the 4 GiB block-header limit now throw `10091`.
+- Fixed diagnostics when passing an uninstantiated generic function as a `fn` value.
 
-这一版把评审报告里剩下的整改项做完：`remove` 答得出删成没删成，`list` 多一条按比较器排序的成员，`Json` 能进容器与 `class` 字段，`http` 三条成员的参数顺序统一并带默认值，`if (o is C)` 那一支里类型收窄，借用与释放那一类里最直接的写法提前到检查阶段拒绝。版本号开的是 MINOR：`Json` 进容器与 `list.sort_by` 都是以前写不出来的程序。数：标准库仍 15 组，`组名.动作` 从 86 条到 90 条，关键字仍 35 个、内建名字从 35 个到 36 个（`Bytes` 与 `bytes` 各登记一次），报错原文从 395 句到 394 句（清单文件 397 行到 396 行；删去随规则放开而不再说的三句函数值定位的话、换成打印时指名的那一句，新添借出与容器同交的拒绝一句，`bytes.allocate` 与 `for … in 或 from` 两句跟着改名改说法，净少一句，没有新错误号），每条线程的状态块仍 75 格、252,776 字节，运行期例程从 211 条到 214 条（新增 `@list_remove_flag`、`@map_remove_flag`、`@list_sort_by`），Go 测试 162 份文件 936 条。
+## [v0.5.5] - 2026-11-05
 
-### 新增
+### Added
 
-- **`remove` 返回 `boolean`**：`list`、`dict`、`hashset` 的 `remove` 从前不返回值，现在删成答 `true`、没删成答 `false`，容器原样保留。删掉的那一份照样当场析构；值类型元素可能本身就是 0，所以那一档走专门答 1／0 的运行期例程，不与“没删成”的 0 混在一起。
-- **`list.sort_by(by)`**：`by` 是一份 `fn(T,T):int`，收两个元素、返回负数表示前一个在前、正数表示后一个在前、0 保持原来的先后。就地、稳定，元素类型不限；`sort` 仍然只收那五种能比大小的类型。比较器在运行期通过函数指针调用，小数元素的参数走 `xmm0` 与 `xmm1`。
-- **`Json` 进容器与 `class` 字段**：`list<Json>`、`dict<string, Json>`、`hashset<Json>` 与 `class` 的字段都放得下。形状表里 `KindJson` 那一条固定存在，打印走渲染、析构走逐节点递归，覆盖、`clear`、`remove` 与整体析构都不漏。树当 `hashset` 元素或 `dict` 键时按身份比较，两棵内容相同的树是两个值。
-- **`if (o is C)` 里类型收窄**：那一支里 `o` 的已知类型从 `object` 收窄成 `C`，`o.field`、`o.method()` 不必再写一次 `as C`。收窄只活在这一支里，`else` 与 `||` 右边不继承，`&&` 右半边继承左边的结论；被问的不是一个名字时（`box[i] is C`）仍然要写 `as`。
-- **借出来的一份与整只容器一起交进去，检查阶段就拒**：`f(a, a[0])`、`f(a[0], a)` 这种写法里，被调方若会改写 `a`，借出来的那一份可能当场被收回。编译器给每条函数算一份“哪个形参被改写”的摘要，调用处对一下实参表就报错，不必等到运行期。摘要认直接改写（`p[i] = 值`、`p.f = 值`、`clear`、`remove`、`set`）与一次转交；容器挂在字段上等绕开名字的写法仍由运行期的借用表默认处理，错误号 10097 照旧。
+- Container reads (`xs[0]`, `d[k]`, `xs.first()`, etc.) return read-only borrows without moving elements out; added `json.take` and `json.take_item`.
+- `try` / `finally` blocks.
+- Stack traces on uncaught throws and optional fourth `catch (code, msg, at, trace)` binding.
+- Per-file SHA-256 checksum verification in `.nfpack` archives.
+- LSP document symbols, folding ranges, semantic tokens, and signature help; DAP `breakOnThrow` option and `examples/launch.json`.
 
-### 变更
+### Changed
 
-- **`http` 三条成员的参数顺序统一**：`http.request(method, url, body = null, headers = [], timeout_ms = 30000, ignore_cert_error = false, max_body_bytes = 0)`、`http.get(url, headers = [], timeout_ms = 30000)`、`http.post(url, body, headers = [], timeout_ms = 30000)`。三条都是“网址之后先正文、再头、最后超时”，省掉的位置只能从末尾连着省；超时默认 30000 毫秒，头默认空表。
-- **`bytes` 这个类型名写成 `Bytes`**：小写 `bytes` 仍解析到同一个类型，组名仍是 `bytes`；保留名表里两个各登记一次，内建名字因此从 35 个变成 36 个。
-- 站点与悬停说明跟着改：容器成员表里 `remove` 那一行、`sort_by` 的新行、`Json` 能进容器那一段、`http` 三条的签名与全部样例、`is` 的收窄说法，以及标准库总览里 `组名.动作` 的条数（86 → 90）。
+- VS Code extension no longer bundles `nf.exe`; locates `nf` via the `nf.path` setting or `PATH`.
+- Standardized terminology for `export`, `import`, boxing, and unboxing.
 
-### 修复
+### Fixed
 
-- **栈用完时的退出码**：`@die_stack` 打印完那一行之后把 `rsp` 换到这一条线程的暂存缓冲上再 flush，实测产物偶尔仍以 `0xC00000FD` 一类怪数退出——收束时 `rsp` 指着 `.data` 里那块缓冲，不在这一条线程的栈范围内。现在交完行缓冲把贴边的那一个 `rsp` 换回来，只再压一帧就进 `ExitProcess(1)`；同一份 `deep.nf` 连跑二十次都是退出码 1。
-- **`console.read()` 读到结尾返回 `null`**：先前 EOF 与空行都返回 `""`，读取循环会把第一个空行当成读完——输入 `a\n\nb\n` 只数出 1 行。现在空行返回长度为 0 的文本、EOF 返回 `null`，判结束写 `a == null`。
-- 降级侧 JSON 成员的名字表还留着改名前的那两个键（`json.to_integer`、`json.to_number`），`json.parse` 出来的树一读整数就报“还没接到后端”；现在换成 `json.to_int`、`json.to_float`。
-- `stock.nf` 样例与几份端到端测试还在写 `dict.add`、名字改过之后的旧成员名或旧参数顺序，跟着改到 `dict.set`、`remove` 的布尔结果与新的 `http` 签名。
+- Fixed reading `enum` fields on `struct` and `class` values.
+- Reduced runtime overhead of source-position tracking on throwable operations.
+- Fixed DAP caller frame line mapping and non-zero exit codes in `samples/linecount.nf` and `samples/rpn.nf`.
 
-### 订正
+## [v0.5.0] - 2026-10-30
 
-- 公开文档与站点里几处数字按源码复核：关键字 35 个、内建名称 36 个、`组名.动作` 90 个、`Facts` 30 个字段（`compiler/internal/check/check.go` 第 479 行起）。站点的 `npm run check` 现在逐项比对这四个数，并检查已经删掉的旧说法“只读引用”一处都不回来。
-- `CHANGELOG` 顶上那句“网站未上线”删掉：站点已经上线。
-- `README` 徽章从旧发布号改成当前发布号。
+### Added
 
-## v0.8.3 - 2026-11-14
+- First-class function values (`fn(T):R`) for non-capturing top-level functions.
+- Source file/line/column locations on throws (`catch (code, msg, at)`).
+- Multi-line container, `struct`, `new`, and argument lists.
+- LSP go-to-definition (`F12`).
 
-这一版把 JSON 那一族收进 `Json` 这个类型：读与写都是它的成员，与 `list`、`dict` 的成员同一性质，并把以前没有的那一面补上——起一棵空的树、往里写、把程序里的一个值变成一棵树、把一棵树渲染成一段文本。版本号开的是 PATCH：[版本与兼容](site/about/066_versions.md)里 MINOR 那一档的门槛是“语言添了一整层，能写出一整类以前写不出的程序”，而 `Json` 这个类型、`json.parse` 与打印一棵树走的那条渲染在前几版就有了，一份带 JSON 正文的请求以前也发得出去（用 `text.escape_json` 与 `number.to_string` 一段一段拼，一份带数组字段的对象实测要 34 行），这一轮那一份记录写成 `json.from_value(记录)` 交进 `http.post` 的正文那一个位置。数：标准库仍 15 组，`组名.动作` 从 95 条到 86 条（`internal/check/expr.go` 的 `stdFuncs` 里带点的那些键），参数名那张表从 155 条到 162 条，悬停说明从 170 条到 177 条，报错原文从 391 句到 395 句（清单文件 393 行到 397 行），错误号新开 10114 一个，关键字仍 35 个，内建名字仍 35 个，每条线程的状态块仍 252,776 字节（75 格），运行期例程从 210 条到 211 条（新增 `@json_shape_fail`），Go 测试从 156 份文件 912 条到 157 份 919 条。
+### Changed
 
-### 新增
+- `nf build -o` automatically appends `.exe` when omitted.
 
-- 新增 `tree.to_json()`：把一棵树连同下面的整一支渲染成一段 JSON 文本，与 `console.print` 打印一个 `Json` 给出的那一字不差；被摘走的位置输出成 `null`。这一段文本从此能接给一个名字，也能直接交进要文本的位置，不必再靠 `text.escape_json` 与 `number.to_string` 一段一段拼。
-- 取下标的两条不抛：树里没有那把键、位置越界都返回 `null`，这与容器下标越界抛 10031 是两件事；读出来的那一份照旧是只读借用，要留下一份仍走 `take` 与 `take_at`。
-- 添了往一棵树上写的那一档：`json.new_object()` 与 `json.new_array()` 各起一棵空的树，成员 `set(key, value)`、`add(value)`、`insert_at(index, value)` 往里放，`remove(key)`、`remove_at(index)`、`clear()` 拿走或拆干净，`tree[key] = value` 与 `tree[index] = value` 是那两条的另一种写法。写进那一个位置是交出，覆盖同一个键或同一个位置时换下来的那棵子树当场拆解。
-- 添了 `json.from_value(value)`：按运行期形状表把程序里的一个值变成一棵树。`int`、`float`、`boolean`、`string` 各成一个节点，`list` 成数组，`dict`、`struct` 与 `class` 成对象，一层套一层照字段表与元素类型走；它只读那一个值，返回的是一棵新树。
-- 形状用错新开 10114 号：数组的动作打在对象上、对象的动作打在数组上，当场抛出 `这一棵 Json 不是那一种形状`；位置越界回到容器的 10031 号。写不进 JSON 的那几种类型（`bytes`、四种句柄、`hashset`、函数值，以及容器与字段里的另一棵树）在检查阶段拒绝，句子说出坏在哪一层、该怎么办。
-- `http.post` 与 `http.request` 的正文那一个位置多收一种 `Json`：发出去的是渲染好的那一段文本，树上那一个位置一个字节都不动，同一个变量发第二遍还是那一段。
+### Fixed
 
-### 变更
+- Fixed an ownership bug when inserting a local string key via `dict[k] = v`.
 
-- JSON 那一族的读写统一挂到 `Json` 这个类型上，与 `list`、`dict` 的成员同一性质。十二条组函数改成成员：`json.at(tree, key)` 写 `tree[key]`、`json.item(tree, index)` 写 `tree[index]`、`json.has(tree, key)` 写 `tree.contains(key)`、`json.count(tree)` 写 `length(tree)`、`json.take_item(tree, index)` 写 `tree.take_at(index)`，`json.kind`、`json.keys`、`json.take`、`json.to_text`、`json.to_integer`、`json.to_number`、`json.to_boolean` 各改成同名成员。组名 `json` 上只剩没有接收者的五条：`json.parse`、`json.explain`、`json.new_object`、`json.new_array`、`json.from_value`。旧的组函数写法在检查阶段就被拒绝，不留两套。
+## [v0.4.1] - 2026-10-28
 
-### 修复
+### Changed
 
-- 顺带修掉一处漏内存：渲染一个对象时先把 `[` 造出来再被 `{` 盖掉，每输出一个对象漏一块。`console.print(json.parse("{}"))` 那一圈在 `release/v0.8.2/nf.exe` 上实测每轮多留 64 字节（200 圈 13,264、5,000 圈 320,464），当天重编之后两数都是 464；这一处在 `v0.8.2` 的发布件里就有，与本轮新增的写入面无关。
+- Split licensing into Apache-2.0 (`LICENSE`) and `LICENSE-EXCEPTION`, added Apache-2.0 headers across `compiler/`, and published third-party license notices for the documentation site.
+- Standardized repository code comments and removed references to local-only documents.
 
-## v0.8.2 - 2026-11-13
+## [v0.4.0] - 2026-10-27
 
-这一层把所有权那一族规则收成一条：自己写的函数与方法的每一个实参一律是只读借用，`ref` 这个记号因此从语言里删掉；文本改成共用一档，落进第二个位置不再作废来源。版本号开的是 PATCH：[版本与兼容](site/about/066_versions.md)里 MINOR 那一档的门槛是“语言添了一整层，能写出一整类以前写不出的程序”，这一轮删掉一个记号、改写既有写法的归属规则，一类新程序也没有多出来，所以末位进号。数：标准库仍 15 组，`组名.动作` 仍 99 条，报错原文从 392 句到 391 句（清单文件 393 行），错误号新开 10097、10098 两个，关键字从 36 个到 35 个，内建名字仍 35 个，导入表仍 70 个名字，每条线程的状态块从 252,256 字节（73 格）到 252,776 字节（75 格），运行期例程从 206 条到 210 条（新增 `@borrow_add`、`@borrow_drop`、`@free_guarded`、`@str_share`）。
+### Added
 
-### 新增
+- Read-only borrow parameter annotation `ref` (superseded by default parameter borrowing in `v0.8.2`).
 
-- 每条线程一份的借用表与释放前的那道检查：状态块里多两格——`borrowTop`（8 字节，这一帧借出去几个）与 `borrowTable`（8×64＝512 字节，最多同时挂着 64 个借出去的块），清单（`internal/runtime/runtime.go` 的 `stateCells`）从 73 格到 75 格、字节数 252,256 → 252,776。帧开场把借出去的那一块登记进表、帧尾按登记的格数减回去，所以跨帧的清理记录走完自动清账。要收回的那一块正被借用时抛 10097（`要收回的这一块正被借用`），同时挂着的借用超出 64 个时抛 10098（`同时挂着的借用太多`），两句都可接住。测试：`internal/lower/borrowfree_e2e_test.go`。
+## [v0.3.1] - 2026-10-26
 
-### 变更
+### Added
 
-- `ref` 记号从语言里删掉：关键字从 36 个变成 35 个（`internal/lexer/lexer.go` 的 `Keywords` 表少一项），参数前面写与不写 `ref` 都不再是两种写法——自己写的函数与方法的每一个实参一律是只读借用，落进被调方那个名字不作废调用方那个名字，也不需要 `ref` 那一种接口两边一致的核对。由此删掉的报错句子有四句（值类型的参数不许写 `ref`、系统句柄不许写 `ref`、接口两边 `ref` 写法不一致、函数当值交出去时那一个参数要么不参与归还要么写成 `ref`），原先那三句以 `ref 参数` 开头的改成 `参数 %s 是只读借用…`。
-- 文本 `string` 与别的文本共用一档：文本不可变，多一个持有者不多一个写入者，所以赋值给一个名字、写进字段、装进容器那一个位置、交进一个实参这四处都不再作废来源那一个名字，两边都不归还——共享过的那一块活到进程结束。带出路的 `%s + ""` 那一种拷贝写法不再是必需，为它写的那一句报错也删掉了（`%s 是文本，交出去之后这个名字就空了：要接着用就交出它的拷贝，写 %s + ""`）。值类型那一族照旧整份拷贝；`class`、容器、`bytes`、`Json` 与四种系统句柄照旧交出，它们可变，多一个持有者就要两个写入者或两次归还。测试：`internal/check/textshare_test.go`（四处放行）与 `internal/lower/paramborrow_e2e_test.go`（实参那一侧逐字比对屏幕与每轮字节数）。
-- `class` 的可变引用类型字段：读出来交给一个名字仍然算交出，并把那一个字段写空。这是从上一轮“读一个位置一律不交出”里收窄回来的一处——字段读出来的那一份要是接住了，同一份值就有两个持有者，而它是可变的。
-- 会接手的位置收成五处写进位置的动作加两处调用：五处是接给一个名字、写进字段、装进容器那一个位置、装箱、`return`；两处调用是四种系统句柄（`Socket`、`Listener`、`Process`、`Thread`）当参数交进去、`thread.start` 的第二个入参。除此之外没有别的地方会把值接走。
-- `webtest/` 与 `samples/` 跟着这一轮改写：`webtest/` 那 16 份 `.nf` 里写在参数上的 `ref` 标记 141 处全部删掉，文件头注释里说到 `ref` 的另外 5 处跟着改写；`+ ""` 那一种文本拷贝 61 处全部去掉。`samples/` 里 5 处标记与注释里的 3 处一起清掉，另有 3 处 `+ ""`；`samples/wordfreq.nf` 少两处 `slice` 拷贝，行数从 37 到 36。两边加起来正是裁定里数的那 146 处标记与 64 处拷贝（`git grep -o 'ref 名字:' HEAD` 与 `git grep -o '+ ""' HEAD` 分别记的数）。
+- Compile-time type checking for `for` loop variable annotations.
+- `process` module and `Process` handle, plus `text.escape_json`, `bytes.to_base64`, `bytes.from_base64`, and `bytes.join`.
+- Access to package `export const` values and top-level `const` default parameter values.
 
-### 修复
+### Fixed
 
-- 顶层 `let` 先用后声明：名字在预登记那一趟就进了表，所以“先读一句、后面才声明初值”的程序过得了类型检查，运行时读到的是还没算出初值的那个静态槽——引用类型是空句柄、值类型是零值，屏幕上不报一个字。现在编译期就拒，并报出初值所在那一行（`%s 在本文件第 %d 行才有初值，这一句先读了它：把这一句挪到那一句后面`）；函数体里不查，函数是顶层跑完之后才被调用的。测试：`internal/check/forwarddecl_test.go`。
-- 容器里读出来的那一份交进被调方之后被 `clear()` 当场收回，随后通过借用的名字读写的就是已经归还的内存。文本走共用之后这一处不再发生（共享过的那一块到进程结束都不归还），并且有一条测试固定：`internal/lower/borrowfree_e2e_test.go` 里那份“覆盖容器位置之后再读那一个借用”的程序现在报 10097。
+- Fixed cleanup metadata corruption on function calls with 5 or more arguments.
 
-## v0.8.0 - 2026-11-12
+## [v0.2.0] - 2026-10-11
 
-这一层把 HTTP 的压缩应答补齐、修掉扩展不能打断点的缺口，并逐条复现一份第三方评估报告后改了它指出的三处真实可改点。版本号开的是 MINOR：压缩应答解开、`http.get`/`http.post` 带自定义头，都是以前写不出来的程序。数：标准库仍 15 组，`组名.动作` 仍 99 条，报错原文从 390 句到 392 句（清单文件 394 行），错误号新开 10113 一个，导入表仍 70 个名字，每条线程的状态块从 252,248 字节到 252,256 字节（72 格到 73 格），运行期例程从 205 条到 206 条（新增 `@http_inflate`），关键字仍 36 个。
+### Added
 
-### 新增
+- Binary file I/O (`file.read_bytes`, `file.write_bytes`) and 13 standard library operations (sorting, search, dict keys/values, string trimming, square root, sleep, directory operations).
 
-- deflate 应答由库自己解开：新增运行期例程 `@http_inflate`（RFC 1951），zlib 包裹的与不带包裹的 raw deflate 两种都认。上一版把解压整个交给系统，而系统的 winhttp 只认不带包裹的那一种，网上多数服务器给的是 zlib 包裹的，读到一半就报错——这一版 deflate 由库自己解。`Content-Encoding: deflate` 的应答不再读到一半报错，`body` 返回来的是解开的内容。
-- 错误号新开一个：10113（应答的压缩正文解不开）。10110 到 10112 已被进程段占用，它排在其后。
-- `http.get` 与 `http.post` 多一个末尾可选的 `headers`：`http.get(url, timeout_ms, headers = [])`、`http.post(url, body, timeout_ms, headers = [])`。上一版只有底层的 `http.request` 能带自定义请求头，只用这两条封装的脚本发不出认证头。旧的两 / 三参写法照旧（`headers` 省掉就是不追加任何头）。
+### Changed
 
-### 变更
+- Renamed abbreviated standard library members to full names (`math.absolute_value`, `math.ceiling`, `math.minimum`, `math.maximum`, `math.power`, `environment.current_directory`).
 
-- 系统的自动解压只开 gzip 那一位：`WINHTTP_OPTION_DECOMPRESSION` 从 gzip 与 deflate 都开改成只开 gzip，`Accept-Encoding` 由系统写成 `gzip`。deflate 那一位关掉，交给 `@http_inflate`。
-- `max_body_bytes` 对压缩应答按解开之后的大小再核一次：压缩时没超、解开后超了同样抛 10106。
-- 开符号之前的换行：语法明确要求后面还有内容的三处（`=` 之后的右值、`new C` 之后的 `(`、具名类型后面确为 `名字: 值` 或空的 `{`）现在允许换行，容器 ／struct／ `new` 的整块值可以附加到下一行写。二元运算符之后、`return` 之后不放开（仍有歧义或本就是两条语句）。
+## [v0.1.0] - 2026-10-10
 
-### 修复
+### Added
 
-- 扩展不能在 `.nf` 文件上打断点：`vscode/package.json` 补上 `contributes.breakpoints`（`{"language": "nf"}`）。调试器 `nf dap` 本就支持 `setBreakpoints`，缺的只是这一项声明，没有它 VS Code 不显示断点槽。
-- 文本交出后再用原名的报错补上出路：交出去的是文本时报“…要接着用就交出它的拷贝，写 `s + ""`”，`class`、容器、句柄那一种没有现成拷贝，沿用原句。此前两种挤在同一句“已经交出去了”里，读不出该怎么留住一份。报错原文从 391 句到 392 句（连同 10113 那一句，本层从 390 句到 392 句、清单从 392 行到 394 行）。
-- 两句运行期报错的用字订正：发射器里“算绪”改成“运算”（`小数没有 %s 这个运算`、`发射器不认整数运算 %q`），只是换个说法，句数不变。
-
-## v0.7.0 - 2026-11-11
-
-这一层把 HTTP 客户端补齐成一条底层动作加它的封装，另外修掉一处从引入 HTTP 客户端那一版就在的内存归还缺陷。版本号开的是 MINOR：自定义请求头、`PUT` / `DELETE` / `PATCH` / `HEAD` / `OPTIONS` 这五种方法、超过上限就整笔失败、自签证书那一类站点，都是以前写不出来的程序。数：标准库仍 15 组，`组名.动作` 从 98 条到 99 条，签名表从 153 条到 154 条，报错原文从 382 句到 390 句（清单文件 392 行），错误号新开 10106、10107、10108、10109 四个，导入表从 68 个名字到 70 个（`winhttp.dll` 九条到十一条，多的是 `WinHttpAddRequestHeaders` 与 `WinHttpSetOption`），每条线程的状态块从 252,232 字节到 252,248 字节（70 格到 72 格）。运行期例程仍 205 条（四个新号都走现成的 `@throw`），关键字仍 36 个，内建名字与保留名仍 35 个。
-
-产物按同一档长：十份示例程序各上升一档、每份多 4,096 字节。这一档不是新代码摊出来的——`console.print(1)` 这样一条标准库动作都不写的程序同样多 4,096，涨的是每份产物都带着的那一份运行期静态数据里添的七个方法名、三条凭据头名、四句报错与三个开关值。六份示例程序改前改后的屏幕输出逐字相同。
-
-### 新增
-
-- `http.request(method, url, headers, body, timeout_ms, ignore_cert_error = false, max_body_bytes = 0)`：`http` 那一组的底层一条。`http.get` 与 `http.post` 改成它的封装，在降级那一步展开成同一段发码，旧写法的产物不变。
-- 自定义请求头：`headers` 是一个 `list<string>`，一行一个 `名字: 值`，与 `Response.headers` 返回的那种形状相同。名字两端的空白与值左端的空白去掉再发出去。
-- 方法从两种变成七种：`GET`、`POST`、`PUT`、`DELETE`、`PATCH`、`HEAD`、`OPTIONS`，大小写不敏感。
-- 应答正文的字节上限：`max_body_bytes`。超过就抛 10106，消息里带上限与已收的字节数，不交半个正文出来；写 `0` 就是不限制，写负数抛 10107。
-- 证书忽略开关：`ignore_cert_error` 写 `true` 时五类证书问题都不再拦（签发者不认识、名字不符、过期、用途不对、签名太弱）。默认仍然校验，且这是逐次请求的开关。
-- 压缩的应答由系统解开：`WinHttpSetOption` 的 `WINHTTP_OPTION_DECOMPRESSION` 开 gzip 与 deflate，系统同时自己写 `Accept-Encoding`。不引第三方压缩库，产物仍然只要系统自带的三个 DLL。
-- 错误号新开四个：10106（应答超过上限）、10107（上限是负数）、10108（方法不认得）、10109（请求头那一行不合法）。报错原文从 382 句到 390 句（清单文件 392 行）。
-- `组名.动作` 从 98 条到 99 条。参数默认值现在也能出现在标准库的签名里，屏幕上那一行与悬停里那一行都写出来（`ignore_cert_error = false`）。
-
-### 变更
-
-- 带凭据的请求不再自动跟随重定向：`headers` 里出现 `Authorization`、`Cookie`、`Proxy-Authorization` 三者之一时，这一次请求把 30x 原样返回。请求头会跟着重定向送到下一跳，而下一跳可能是另一台主机。没有这三个头的请求照旧一路跟到底。
-- `http` 那三条评论说明（补全与悬停里那三段）重写，网站 `stdlib/058_http.md` 那一页按上面的规矩重写。
-
-### 修复
-
-- 网址写了端口又没有写路径时（`http://127.0.0.1:8080`），拆网址那一段有一条分支没给路径起点赋值，读到的是栈上的残留；残留不是 0 就拿着一个野指针去扫宽字符，产物当场崩掉。这个缺陷从引入 HTTP 客户端那一步就在；本轮在同一帧里增加本地位置之后，才走到栈上残留不为 0 的那一支。现在那个位置先摆 0，并有一条测试固定（`TestHttpRequestUrlPortWithoutPath`）。
-- 写在实参与接收者位置上的中间值不再漏。形状是“一条只读借用的标准库动作，它的实参或接收者本身是这一刻才造出来的一块”：`http.post(url, "甲".to_bytes(), ms)` 每发一次请求留一块 24 字节的正文，`http.request("POST", url, ["X-Nef: 1"], "甲".to_bytes(), ms)` 再加上那个当场造的列表是 112 字节；同一类写法在别的组上是 `length(s.trim())` 每轮 40 字节、`"甲乙".to_bytes().to_base64()` 每轮 56 字节、`length(text.join(parts, ","))` 每轮 40 字节、`bytes.join([...])` 每轮 160 字节、`json.count(json.parse(doc))` 每轮 312 字节、`d.keys()` / `d.values()` / `xs.slice(0, 2)` / `xs.to_set()` / 并交差三条各 152~5,877 字节。归还点定在**那一条动作自己走完的时候**，不在语句尽头：语句那一层还要管 `xs.add(s.trim())` 那一种写法，交出去的那一块住进容器的槽位、持有者是那个位置，在语句尽头归还它就是拆容器还在用的那一块。范围是六类式子（一次调用、`new`、清单 / 字典 / 集合 ／struct 四种字面量）交进只读借用那一步的场合，三种落在外面：四种系统句柄（尽头是关一次而不是拆一块）、从容器一个位置或一个字段里读出来的那一份（值还归那个位置）、递进容器槽位 / 赋给一个名字 / 当返回值交出去 / 递给一个会收留它的用户函数参数那四处（另有持有者）。`list.slice`、`list.to_set`、`dict.keys`、`dict.values` 与集合那三条运算的新表在范围之内：容器的元素只有值类型与文本两种（容器与句柄当元素在检查那一步就被拒），文本那一种运行期逐格另拷一份，新表与接收者从不指向同一块。实测：上面十三种写法各跑 200 与 5,000 圈，每轮增量从 40／56／40／160／312／152~5,877 字节全部变 0；对照的三种写法（名字接住那一份、读容器槽位那一份、拼出来的一段当最外层的值）改前改后都是 0。钉它的测试：`internal/lower/argtempfree_e2e_test.go` 六条（一张十三行的每轮增长表加四条结果检查），`internal/lower/httprequest_e2e_test.go` 的 `TestHttpArgTempsReclaimedAtSentenceEnd` 三条。
-
-## v0.6.0 - 2026-11-09
-
-这一层加的是两样：泛型与线程。版本号开的是 MINOR，两样一起做的时候打 `v0.6.0`：线程句柄要的 `Thread<int>` 用的正是泛型那一层的类型参数。关键字仍是 36 个，内建名字从 33 个到 35 个（`Thread` 与 `thread`），标准库从 14 组到 15 组，`组名.动作` 从 97 条到 98 条，错误号新开 10094、10095、10096 三个，报错原文从 370 句到 382 句（清单文件 384 行），运行期例程从 196 条到 205 条。多出来的例程里，泛型那一段占五条：`@state_init`——程序开局给这一条线程备一份运行期状态；`@write_now` 与 `@out_flush`——把原先那一条 `@write` 拆成“接进这一条线程的行缓冲”与“整行一次写出去”两步；`@release_begin` 与 `@thread_exit`——释放的重入护栏改成按线程各一份，以及“只结束这一条线程”那一步。线程那一段占四条：`@thread_begin` 是操作系统开始一条线程时走进的第一段代码，`@thread_start` 占一张一百二十八个位置的表里的一格并叫 `CreateThread`，`@thread_wait` 与 `@thread_join` 是等它的两条，只有一处不同。导入表多两个名字（`CreateThread`、`VirtualFree`）。
-
-单线程程序面上没有变化：`exit`、正常走完、没人接住的抛出三条收束的屏幕输出与退出码逐字未变。线程那五段里已经实现的段 1~段 5 改的全是产物内部：状态块、堆锁、打印按行、退出语义；段 6 才让 `thread` 这个名字存在。
-
-### 新增
-
-- `class`、`struct`、顶层函数与 `class` 里的方法都能带**类型参数**，记号是名称后面一对尖括号，几个参数用逗号分开：`class Basket<Item> { v:Item }`、`method twice<Element>(v:Element):Element`。名称随便起，`Item`、`Element`、`T` 都收。规则与一个能跑的例子写在网站的[定义](site/reference/040_definitions.md)那一页。
-- 程序用到哪一种类型，编译器就为那一种生成一份代码与一份形状：`Basket<int>` 与 `Basket<string>` 是两份互不相干的实现，各占一个类型字，打印与释放各走各的。类型参数在运行期不存在，也不参与判断，所以函数开场与调用点不多一条指令。
-- 调用处可以写尖括号里的实参（`twice<string>("甲")`、`new Basket<int>(v: 3)`、`Pair<int, string>{left: 1, right: "甲"}`），也可以不写，由实参的类型推出：`twice(21)` 得到的是 `twice<int>` 那一份。一个类型参数在所有参数位置上都不出现，就推不出来，这时要写出来。
-- `is` 与 `as` 认的是写全的名称：`one is Basket<int>`、`one as Basket<int>`。两份实例之间不自动转换。
-- 跨包同一条：包存的还是源文件，工程里用哪种类型实例化就在工程这一次编译里生成；实例的名称带包根，两个包各有一只同名 `class Cell<T>` 是两只类型。包看不见工程那条规矩不因泛型放松：包里的字段写一个只在工程里存在的类型名，报错仍归到包里那一份文件。
-- 报错原文加两句，从 370 句到 372 句（清单文件 374 行）：`从这些实参推不出 %s 的类型参数 %s`（推不出来的那一处）与 `接口里的方法声明不能带类型参数`（这一处原先落到字段那条路上，报出来的是 `想要 ":"`，说不出为什么不许）。其余新拒绝都借清单上已有的话：实参个数不对借 `%s 需要 %d 个尖括号参数，实际 %d 个`，类型参数撞上内建名字借 `%s 是内建名字，不能拿去做名字`，两个类型参数同名借 `%s 已经定义过了`，`Json`、三种系统句柄与函数值填不进尖括号借容器那三句。
-- 产物按用到的实例份数长：同一份 `class Cell<T>` 带两个方法，声明不用是 300,032 字节，用一种实参 300,544 字节，用三种实参 302,080 字节。三个数都是 512 的整数倍，读成“每一份实例把产物推高一档”；线性那一条由 `internal/lower/generic_e2e_test.go` 的 `TestGenericProductGrowthStaysLinear` 固定。
-- `thread.start(函数, 一个值)` 起一条线程跑那一个函数，返回一个 `Thread<T>` 句柄，`T` 跟着被起的那个函数的返回类型走；`t.wait()` 等它跑完并取回返回值。被起的那个函数必须有返回值，没有返回值时那一处当场拒绝（`%s 没有返回值：句柄身上要写它返回的那一个类型`）。语言里没有锁、没有条件变量，两条线程之间的来往只有这一次交出一个值与这一次取回一个值。
-- 能交进线程的值有一张白名单：值类型（拷一份）、`string` 与 `class` 句柄（交出，交出去之后原来那个名字不再持有）。容器、`bytes`、`Json`、盒子与三种系统句柄不收，那一句拒绝是 `报错文字.txt` 里的“`%s 不能交给另一条线程：这一类的归还点还没按线程各一份定下来`”。被起的那个函数只收一个参数、必须有返回值，两头各钉一条拒绝。
-- 那一条线程自己出错结束时，`wait()` 抛 10094（`另一条线程出错结束了`），照常能被 `catch` 接住；抛在自己那一条线程里的屏幕输出不变。同时跑着的线程超过一百二十八个位置时当场 10095（`同时跑着的线程太多了，这一张表用完了`）；`CreateThread` 给不出句柄是 10096，带上系统原号码。名字走到作用域尽头时那一次自动等不抛，等过两次再等是 10092。
-- 那一条线程用完自己那一段 8 MiB 的栈，结束的是那一条线程：它打印 `出错了（10093）：调用套得太深，栈用完了`，等它的那一方读出来抛 10094、照常能被 `catch`，主线程照旧跑完、退出码 0。程序自己那一条线程用完栈仍然是结束整个进程、退出码 1。每一条线程的栈底算在各自那份状态块里，所以两条线程撞的是各自的界线。
-- 调试只跟程序自己那一条线程：`nf dap` 的断点只有主线程经过才会停，另一条线程走到同一行一次也不停。写在产物里的检查点指令一条也没多，那一判在宿主回调这一头。
-
-### 编辑器与调试
-
-- 补全、悬停与参数提示认实例：`c.` 后面列出的是字段与方法的名字（`v`、`get`、`take`，列表里不出现 `take<string>` 那种带键的名字）；`twice(1` 与 `twice("甲"` 这两处的参数提示各答自己落到的那一只实例（`twice(v: int): int` 与 `twice(v: string): string`）；名字栏里模板那一条写的是 `twice(v: Element): Element`，写着类型参数自己的名字。
-- 调试停在断点上时，一个泛型实例的字段读得出来：堆上那一只按写出来的类型名或块头那一个号都能找到形状，静态字面量那一只（`Cell<int> { v: 6 }` 那种，块头里是 0）只认写出来的那一串名称。
-- 悬停多认一处：光标停在函数、方法或接口方法声明那一行的名字上，答的是写出来那一份签名，类型参数留着自己的名字（`twice(v: Element): Element`、`Cell.get(): T`、`Shape.perim(): float`）；调用点上答的还是这一次调用落到的那一份。认的是名字那一个记号自己的位置（`ast.Func` 新增 `NamePos`），不是 `method` 关键字的位置。
-- 语法表里两处调用点的认法放宽：名称后面夹一对尖括号再跟左括号也算调用点（`twice<string>(`、`box.take<string>(`），这样定义处与调用处落在同一档，不会一处算函数、另一处算字段。插件包照 `cd vscode && npm run package` 重打。
-- 找引用（Shift+F12）：列出光标处那个名字写过的每一处，声明、读写、调用、类型标注与 `import` 那一行，跨文件的也在内。认名字读的是检查器留下的结论（`Facts.Binds`、`Calls`、`Members`、`FuncRefs`），不另算一套规则；泛型的模板与实例归并成同一个符号（实例的节点是复制出来的，位置与模板相同，按位置认回去），接口的方法带上 `base` 链上声明了同一个方法名的那一家。为此 `check.Bind` 多记一个登记位置 `At`（catch 的名字没有声明节点，靠它认回声明那一处），赋值左边那一次使用也记进 `Binds`（原先只记读，写入那一处找引用找不到）。
-- 重命名（F2）：找引用列出的每一处一起换成新名字。新名字是关键字、内建名字或改完编译不过时拒绝并说明原因；返回改动前先把改完的程序在内存里编译一遍（程序本来就编译不过时不做这一步校验）。包容器（`.nfpack`）里的名字只读。
-- 格式化文档（Shift+Alt+F）：缩进按花括号深度重排，记号之间的空白按几条不会认错的规则收齐，连续空行并成一行，行尾空白去掉，文件最后留一个换行；缩进宽度与空格还是制表符跟编辑器设置走。字符串、字符与注释的原文一个字节不动（记号只用来划边界，重排的是记号之间的空白）。尖括号前后的空白与冒号后有没有空格照旧：类型实参与比较运算共用那几个记号，只凭词法分不清。词法过不去的文本不排。
-
-### 变更
-
-- 不带泛型的程序逐份比过：`samples/` 那八份的产物字节数与泛型开工之前那一版（`34399e9`，`v0.5.5`）完全相同，四份定长负载同样不变。新增的代码只在程序真写出实例时才生成。
-
-### 修复
-
-- 程序里出现比 512 KiB 还大的一块文本或 `bytes`、之后又有一句没人接住的抛出时，进程被操作系统终止、屏幕上一个字也不输出。原因是归还那样一块时算出的档号排到了空闲链表那张表之外，而紧挨在表后面的那个位置存着处理器链的头，抛出照着被改写的头去跳。现在算档到最后一档就停，那样一块不进链表，抛出行照常说得出（例：`"7".pad_start(600000, "0")` 之后 `throw (7, "…")` 打出 `出错了（7）：…`、退出码 1）。
-- 一次分配的数量超过块头能记下的那一个数（4294967295 字节）时，现在当场报 10091（`向操作系统要不到内存`），可以和平常一样被 `catch`；以前这样的大数字会一路往下走到堆里，把内存要坏才停下。`"7".pad_start(100000000000, "0")` 这种写法现在 3 秒内给出那一行、退出码 1。一个值的上限因此明确为 4294967295 字节，写在[内存布局](site/reference/038_memory.md)那一页。
-- 把带类型参数的那一个函数当 `fn` 值交出去时，屏幕上那句拒绝里出现的是“错误”这个给编译器自己看的词（实测：`把 twice 当值交出去不行：它返回 错误，这一版只接不参与归还的返回类型`，紧跟着还有一句 `这里要的是 fn(int):int，给的是 fn():错误`）。原因是那一步拿的还是没填过类型参数的签名，返回那一项还是个类型参数。现在在算签名之前就用现成的那一句拒（`twice 是泛型，先填尖括号里的类型再交出去`，报在用那一个名字的地方），清单句数不变。出路是写一个不带尖括号的函数把类型定下来再交，这一句写在[线程](site/stdlib/067_thread.md)那一页（同一页原先教的写法 `worker<int>` 编译不过，一并改掉）。
-
-## v0.5.5 - 2026-11-05
-
-版本号进在末位：这一版添的写法都接在既有的 `try`、抛出、包与容器这几样上，没有新添一整层能力；泛型与线程不在这一版，那两样开的是下一档。
-
-这一版攒了八处改动：读容器里一个位置的归属规则（读了不拿走）、摆抛出位置的成本（少一次运行期调用）、七份示例的退出码（接住失败之后给非零码）、包容器里的校验值、`try` 后面多一段 `finally`、没人接住的抛出打出调用链、枚举住在字段里时读不出来、以及叫法上的统一。错误号不变；关键字仍是 36 个（`finally` 那一次多一个），`try` 那一句因此多一种形状。装箱的反义统一写作“拆箱”；`export` 那件事统一写作“导出”，“交出”从此只管值的持有者换到另一个名字上。报错原文这一版加十四句、删三句、改五句，从 359 句到 370 句（清单文件 372 行）：加的是三句拒绝接手只读借用的话、一句编译器自己内部的话、包容器校验值那七句，以及 `finally` 里 `return`、`break`、`continue` 那三句拒绝；删的是两句已经用不上的拒绝与一句不再需要的“只读借用不能拆箱”；改的是嵌套写入那一句的说法与 `try 后面要跟 catch`（改成同时提到 `finally`），另有三句拒绝接手只读借用的话改了给的方法（2026-11-05）：`要自己留一份就复制一份`、`要放进去就复制一份` 三处统一成 `文本拷一份，能摘出来的位置用 remove_at 或 json.take 摘出来`——旧说法指的出路对 `class`、盒子、容器与 `bytes` 不存在，那几样没有拷贝这回事，句子改完编译器原话与清单同步，句数不变。调用链那一条不加新句子：`catch` 的第四个名字读不到时用的还是既有的“没有这个名字”那一句。
-
-### 新增
-
-- 读容器里的一个位置交出的是**只读借用**，那个位置读完还在：`xs[0]`、`d[k]`、`xs.first()`、`xs.last()`、`d.get(键, 默认)`、`json.at(树, 键)`、`json.item(树, 位置)` 都不再改动容器或那棵树。同一处连着读两次得到的是同一个值，遍历一个容器两遍也照常读得出来。
-- `json.take(doc, key)` 与 `json.take_item(doc, index)`：把树上那一个子树摘下来交给接住它的名字，树上那个位置此后读回来是 `null`。容器那一侧早就有同样的动作：`list.remove_at(位置)` 交出那一个元素，后面的位置依次前移。
-- 顺着读出来的那一份装箱或拆箱，得到的还是只读借用：`console.print((box[i] as Circle).perim())` 合法，盒子不被改动。同一个值来自遍历（`for (one:object in box)`）、标了 `ref` 的参数或方法里的 `this` 也一样，都能顺着读（本轮第二条裁定）。
-- `webtest` 那两份库跟着换到新读法，`web_test.text_of` 收借用（`ref`），`test_run` 与自测里原先“读一次就得先接住”的写法改成顺着读或拷一份。
-- 包容器带上校验值：`nf pack` 在容器里那份 `nf.json` 的 `files` 中，为每一条源文件记下名字、字节数与 SHA-256。引入这个包时逐条核对，四种不一致各报一句，说的都是哪一条：内容被改过（报出期望与实际那两串校验值）、字节数对不上、容器里多出一条没记的、清单上记的却在容器里没有。以前打的容器没有这一串，装载时报一句要重新打一次。
-- 没人接住的抛出，在 `出错了（码）：消息（在 文件 行:列）` 那一行下面接着打出**调用链**，一行一层：四个空格、这一层跑到哪一次调用的位置、一个空格、这一层那个函数的名，最外一行是文件的顶层。`catch` 跟着多一个可省掉的第四个名字：`catch (code, msg, at, trace)`，`trace` 是整条调用链的一份文本，与屏幕上那一段同内容。10093（栈用完了）那一条不给链，也不带位置，输出与之前逐字相同。运行期因此多三条例程 `@trace_build`（抛出那一刻沿帧链捕获每一项地址）、`@trace_print`（打屏）、`@trace_text`（排成 `trace` 那份文本），例程从 193 条到 196 条。产物里带一张按返回地址查的调用链表：每个用户函数调用点一项、一项 32 字节，实测 `samples/rpn.nf` 那张表 19 项 608 字节（同一份产物 310,272 字节），`samples/trace.nf` 3 项 96 字节，四条定长负载里只有函数调用那一份带 1 项 32 字节。函数开场不多一条指令，调用路径上也不多：开局只写四个位置（用户代码起点的地址、表的位置、项数，加上默认处理的落点），查表只在抛出真发生那一刻。
-  这一条推翻了 `v0.5.0`（2026-10-30）当时“不带调用链”的选择。当时不做的理由是：要一条链就得在机器码里带一张对照表，跟“较高性能、直接出机器码”这两条目标冲突，而且一次抛出说的是哪一步，那一步已经说完了。现在改，是因为光有抛出那一步的位置，看不出它是从哪几个函数传上来的——`console.print(wrapper())` 里越界，报的只是 `pick` 那一行，读的人不知道 `wrapper` 也在这条路上。这张表按调用点条数长，只占数据段，热路径一条指令也不多；四条定长负载的耗时这一轮复测过，没有变化。`trace` 那份文本在写了那个名字、且接住块走到尽头时才要一块内存，每轮抛出又接住而不写它的循环实测每轮 0 字节。
-- `try` 后面多一段 `finally { … }`：四条出口每一条都要先跑完它才把出口交出去——`try` 体走完、`try` 或 `catch` 里 `return`、抛出（有人接住与没人接住都算）、`break`、`continue` 跳出循环，每跑一条出口它执行一次，也只执行一次。`catch` 与 `finally` 各可以省掉，只写 `try / finally` 时抛出继续往外走、那一段先跑完；两句都不写是语法错误。三条规矩跟着定下：那一段里不能写 `return`、`break`、`continue`（各一句拒绝），读不到 `catch` 那四个名字（用既有的“没有这个名字”那一句），那一段里再抛出算新那一条、原来那条丢掉。运行期因此多一条例程 `@rethrow`（把码、消息与位置三样摆回静态那三个位置再往外走），例程从 192 条到 193 条。打包之后直接改容器里的字节，拦住的是容器格式自己的那一份校验：原先只答一句 `zip: checksum error`，说不清是哪一条，现在跟着报出条目名。
-
-### 变更
-
-- 读出来的那一份不能接给一个名字、写进 `class` 的字段、`return` 给调用方，也不能放进容器的一个位置；交给一个要拿走值的参数同样不行。三句新报错：`读出来的那一份是只读借用，不能收到名字里、写进字段或者交给调用方：文本拷一份，能摘出来的位置用 remove_at 或 json.take 摘出来`、`读出来的那一份是只读借用，不能放进容器那一个位置：文本拷一份，能摘出来的位置用 remove_at 或 json.take 摘出来`、`读出来的那一份是只读借用，不能交给要拿走的那个参数：文本拷一份，能摘出来的位置用 remove_at 或 json.take 摘出来`。要留住那份值有两条路：拷一份（文本写 `xs[0] + ""`，值类型本来就是拷贝）或摘出来（`remove_at`、`remove`、`json.take`、`json.take_item`）。
-- 两句用不上的报错删掉：`ref 参数 %s 是只读借用，不能再把里面的东西交给自己`、`遍历交出的 %s 是只读借用，不能再把里面的东西交给自己`——读一个位置不再交出值，这两种写法不再是两种独立的情况。
-- 连续取下标的写入照旧拒绝，报错原话跟着改：`中间那个位置读走就空了，改不到它的下一层：先给它绑一个名字` 作 `中间那个位置读了不拿走，改不到它的下一层：要改就先把它从容器里摘出来`。
-- 读 `class` 的字段照旧算交出：`let a:Inner = o.i` 之后 `o.i` 返回 `null`。
-- 六份示例里三份跟着改写法：`samples/stock.nf`、`samples/linecount.nf` 改成读出来再拷一份，`samples/shapes.nf` 改成先 `remove_at` 摘出来再拆，循环里那三处直接读盒子里的元素。`samples/stock.nf` 的输出文案里“最多的一格”作“最多的一项”。
-- 实测：每轮增长表 52 行与拆 JSON 树那四行一字未变；六份示例的堆读数有三处变了，都出自示例自己改写的那几行。
-- 查出并记下 2026-10-30 那一版带来的一处开销：抛出带位置的做法在每一处可能抛出的操作之前发一次 `@set_pos`，一个循环体里有几处这样的操作就要发几次。同一台机器上，下标读写的产物耗时从 156.2 毫秒到 300.6 毫秒、函数调用从 68.8 毫秒到 152.0 毫秒；把那句发指令关掉之后回到 169.2 与 67.9 毫秒。这一处本轮只记录，没有改。
-- `只读借用不能拆盒` 先改成 `只读借用不能拆箱`（“拆盒”是本仓库自己造的说法），随后这一条整个删掉：装箱与拆箱顺着借来的那一份只是读，不再单独拦。这一句在装箱那一边也写作“拆箱”，用词本来就不对；删掉之后装箱与拆箱各按接手那三句报。清单从 360 句回到 359 句。
-- `%s 里的 %s 没有挂 export：包只把交出来的东西给别人用` 改为 `%s 里的 %s 没有写 export：包只把导出的东西给别人用`。
-- `%s 是包交出来的数，不能加括号调用` 改为 `%s 是包导出的数，不能加括号调用`。
-- `%s 这个包里没有对外交出 %s` 与 `%s 里没有对外交出 %s` 改为 `%s 这个包里没有导出 %s` 与 `%s 里没有导出 %s`。
-- `%s 没有挂过包：要写包里的东西，先 import %s from ...` 改为 `%s 没有导入过：要写包里的东西，先 import %s from ...`。
-- 编译器内部的两句话跟着改：`包交出来的 %s 还没排到静态槽` 作 `包导出的 %s 还没排到静态槽`，`%s 里没有字段 %s：前端交出来的字段表对不上` 作 `%s 里没有字段 %s：前端给出的字段表对不上`。
-- `webtest` 那两份库的报告用词：汇总行与自测的行首从“过、挂、跳、全对”改成“通过、失败、跳过、全部通过”；`web_test` 的两句库内消息改用“掩码”“这个字段”。库的成员表与错误号不变。
-
-### 修复
-
-- 抛出带位置这一改动（`v0.5.0`）原先在每一处可能抛出的操作之前发一次运行期调用，循环体里有几处就要发几次。现在换成两条指令的直接写入，少一次调用：同一台机器上实测，下标读写那条负载 300.6 → 178.6 毫秒、函数调用 152.0 → 83.7 毫秒。报出来的位置一字未变，`catch` 的第三个名字与没人接住那句末尾那一段位置（形如（在 main.nf 8:12））都照旧。运行期相应删掉 `@set_pos` 那条例程，例程从 193 条到 192 条。
-- 两份示例接住错误之后继续往下走，最后仍然正常退出（退出码 0），拿示例当自检用会把失败读成通过。现在那一次是失败就给非零码：`samples/linecount.nf` 接住“读不到那个文件”之后打印一句再 `exit (1, …)`；`samples/rpn.nf` 接住两处故意的错误之后核对错误码，码对不上或者那一句压根没抛出来就记一次，最后按次数 `exit (1, …)`，两处都按计划接住时仍然退出 0。其余五份没有 `catch`，失败走无人接住那一条，本来就是退出码 1。跑这两份示例的端到端测试把退出码固定。
-
-- 枚举住在字段里时读不出来：`struct Holder { d:D }` 之后 `console.print(h.d)`、`h.d == D.b`、`h.d as int` 三处都过得了静态检查，`nf ir` 与 `nf build` 报“后端还没做到这些：枚举成员 h.d 的值没记上”。降级认成员那一步按结果类型判断这一次点号是不是取枚举成员，而枚举字段读出来的结果类型同样是枚举，于是一次字段读被送进枚举成员的查表，拿类型名拼上写出来的名字去找一个不存在的成员。改成按检查阶段认出来的种类分派之后，`struct` 与 `class` 的字段、类型别名的字段、穿过容器位置再读（`rows[0].d`）、写过再读、同一位置连着读两次、判等与 `switch` 的判定对象全部走通；读枚举字段不参与交出那本账，同一个位置连着读两次仍是同一个值。报错原文与错误号不变，关键字仍是 36 个。钉它的是 `internal/lower/e2e_test.go` 的 `TestEnumFieldRead`。
-
-### 编辑器与调试
-
-- 扩展不再带编译器。原先 `npm run package` 会现编一份 `nf.exe` 塞进包的 `server/` 目录（包 6,249,091 字节），本机编译器更新了，插件里那一份还是打包时的旧版，屏幕上报错的与命令行上运行的不是同一份。现在用哪一份由设置里的 `nf.path` 说：填了就用那一条，留空就按 `PATH` 里的 `nf` 找；两处都没有时语言服务器起不来，插件窗口说明去哪里填，并给一个直接跳到这一项的按钮。包小了 5,924,417 字节。装完扩展要先编译一次仓库（`compiler/` 下 `go build -o ../nf.exe ./cmd/nf`）再填路径，`vscode/README.md` 与网站上“编辑器与调试”那一页的安装步骤跟着改了。
-- 扩展包里带一份调试配置示例：`examples/launch.json`，三段配置（当前文件、带参数的示例、`breakOnThrow` 写成 `true` 的那一段），每段上面写着中文与英文两句说明。`vscode/README.md` 的调试那一节跟着指过去。
-- 点号后面那一个名字的分档改成问检查器：认成员那一步顺手记下一张表（是字段、方法、枚举成员、标准库成员、包导出的函数还是数，以及它属于哪一个类型、组或包），语义着色照它给档，不再看名字后面有没有左括号。自己写的字段带上括号（那一句编译不过）仍然报成字段；枚举的成员报成成员，包里导出的数报成常量。语法表那一层不动，它只认标准词表。
-- 鼠标停在点号后面的名字上，悬停在签名后面多说一句“属于”，给出那一个成员挂在谁身上：自己写的类型名、标准库的组名或包的别名。
-- 语言服务器新增四项能力：`textDocument/documentSymbol`（大纲与面包屑）、`textDocument/foldingRange`（折叠）、`textDocument/semanticTokens/full`（语义着色）、`textDocument/signatureHelp`（参数提示）。四项都答编译器已经算出来的结构，扩展这一侧不另定一套规则；打调用括号与逗号时会弹出签名并标出当前那一个参数。
-- 写到一半的文本（括号没闭合）在编辑器这一侧先补上没配对的右括号再算，所以边敲边看大纲、折叠与语义着色都还在；编译器与 `nf check` 仍按原文报错。
-- 语法表分档改了：括号、逗号、冒号、分号与点号不再和运算符同档，自定义类型名、方法名、参数与字段各有自己的档位。
-- 调试停在断点上时，悬停一个名字除了给出当前值，还给出这个名字写下的地方上面那一段注释（中文、英文、示例，与编辑器悬停同一段）。
-- 语言配置补上块注释的自动闭合（`/*` 配 `*/`）。
-- 调试器多一个开关：`launch.json` 里写 `"breakOnThrow": true`，没人接住的那一次抛出会停下来，程序停在抛出那一句上，调用栈与每一帧的变量都读得出来（栈还没往外走，所以现场完整）。有人接住的那一次不停：那一种现场要自己在 `catch` 那一行下断点。一条抛出只问一次；只写 `try` 与 `finally`、没写 `catch` 的那一种，停的是收尾跑完、把那一条接着往外送的那一句，不是最里那一处抛出。默认关着，关着时抛出照常一路往外找接住它的那一段，屏幕上仍是那一句“出错了…”加整条调用链。运行期在 `@throw` 与 `@rethrow` 里多这一小段判断，只在抛出那一条路上，函数开场与调用点不多指令。非调试那一趟编的程序里，这段代码也在，但开局没写宿主那一个位置，抛出那一步读到 0 就整段跳过；那三处位置（宿主回调、用户代码末尾、默认处理的落点）占数据段 24 字节。实测这一处改动之后八份示例的产物字节里只有 `samples/shopping.nf` 从 301,568 到 302,080（多出的是按节对齐那一步的 512 字节），其余七份一字未变；四条定长负载两批复测的中位数分别是 181.4／181.7、173.6／172.7、81.0／81.3、47.4／44.0 毫秒，与改动之前那一批同一区间。
-- 调试器读调用栈时把“上一层在哪一句”读错了位置：第 k 帧的位置取自第 k 帧自己的返回地址，而那个地址说的是再外面一层。现在每一帧按它调用进去时读回来的那个返回地址定位。实测：停在 `twice` 的 `return` 上，上一层从第 3 行改报第 6 行（写下 `let k: int = twice(21)` 的那一句）。
-- 仍未做：找引用、重命名、格式化、代码片段、表达式求值。（v0.6.0 订正：找引用、重命名、格式化三项已在 v0.6.0 完成；代码片段与表达式求值仍未做。）
-
-这一版的插件包照 `cd vscode && npm run package` 重打，插件号与编译器号同一位，升到 0.5.5；包里不带编译器，屏幕上用哪一份由 `nf.path` 说，另外带一份写好注释的调试配置示例 `examples/launch.json`（三段：当前文件、带参数的示例、抛出时停下来）。
-
-网站上六页、`docs/`、两份 README 与代码注释跟着换了词；防回流的词表见 `compiler/cmd/nf/comment_terms_test.go` 与网站上那一项排版检查。
-
-## v0.5.0 - 2026-10-30
-
-版本号升在这一档，是因为能写出以前写不出的程序，编译器说的话也换了说法（关键字 34 个变 35 个、报错原文 353 句变 359 句）。
-
-### 新增
-
-- 函数可以当值交出去：`fn(参数类型):返回类型` 是这种值的类型，能住在名字、参数、返回值与 `class` 字段里，调用写成 `cmp(a, b)`。只有不捕获任何外部名称的顶层函数可以这样交出去；参数与返回值限在不参与释放的那一类，引用类型要写成 `ref` 收进来。多出六句报错原文。
-- 抛出带源码位置：`catch` 的形式变成 `(code, msg, at)`，第三个名称是一串文本，写着抛出那一步在哪一份文件的第几行第几列。没人接住的那一句末尾也带上这一段。位置记的是抛出那一步，不是接住那一步；包里的文件抛出、工程里的文件接住，读到的是包里那份文件。
-- 容器字面量、`struct` 字面量的字段、`new` 的字段初值与实参表可以跨行写：括号没闭合时行尾按空白处理。
-- 编辑器里的跳转定义：语言服务器新增 `textDocument/definition`，名字上按 F12 跳到它写下的那一行，包括 `import` 引进来的名字。
-
-### 变更
-
-- `nf build -o` 给的名字当作基本名：没带本机后缀就补上 `.exe`，已经带了就不叠第二次；命令行打印的是补完之后的名字。
-- VS Code 扩展的语法表加上 `fn` 这个关键字，扩展号与编译器同号升到 0.5.0。
-
-### 修复
-
-- 用 `d[k] = 1` 往 `dict` 里写一个还不存在的键、而键是一个局部名称装着的新文本时，那个键的持有者没有换到容器里：作用域结束会释放掉桶中那条记录正在用的文本，之后按内容查就查不中，同一批键每写一轮多出一条记录。实测五份键写两轮，`length(d)` 从 5 变成 10，`keys()` 读回来的键缺头一段。索引赋值与 `add` 从此记同一本账。
-
-## v0.4.1 - 2026-10-28
-
-版本号升在这一档，是因为这一版没有任何语言改动：能写出的程序不变，编译器说的话也不变（关键字 34 个、报错原文 353 句）。
-
-### 变更
-
-- 全仓库的代码注释改写成标准技术表述：不再引用规范章节号、决定编号和只在本地留存的文档名；这个边界由新增的一条检查逐行核对。
-- `LICENSE` 拆成两份：Apache-2.0 未改动的全文，与单独一份输出例外条款（`LICENSE-EXCEPTION`）。
-- `compiler/` 下全部 Go 源文件加上许可头，有检查逐目录核对新文件有没有漏。
-- VS Code 扩展自带的那一份编译器改为在打包时按扩展自己的版本号现编，`nf version` 在扩展里打印 `nf v0.4.1`，与插件同号。
-- 站点发布物里新增一份第三方依赖的许可与版权清单（`site/public/third-party-licenses.txt`），随页面一起发布。
-
-## v0.4.0 - 2026-10-27
-
-### 新增
-
-- 参数前面可以写 `ref`，那一个位置按只读借用收：调用方的名称不作废，被调方能读、能调方法、能就地改，不能 `return`、写进字段、装进容器、装箱，也不能交给一个没写 `ref` 的参数。值类型的参数与 `Socket`、`Listener`、`Process` 三类句柄不许标；接口声明与实现两边写法必须一致。
-- 关键字从 33 个变成 34 个；报错原文从 346 句变成 353 句。
-- VS Code 扩展的语法高亮加上这个词，扩展号同步升到 0.4.0。
-
-## v0.3.1 - 2026-10-26
-
-### 新增
-
-- `for` 循环变量的类型标注进编译期检查：标注的类型与容器这一趟交出的类型不符就是编译错误；以前那一个标注只是写着看，写错了没人报警。
-- 四条新写法：`text.escape_json`、`b.to_base64()`、`bytes.from_base64`、`bytes.join`。
-- `process` 这一组与 `Process` 这一类句柄：起一个程序、等它结束、关掉它；新开三个错误码与四句报错原文。
-- 参数默认值认被调方所在文件顶层的 `const`；把字段直接当实参交出去多出一种编译错误。
-- `包名.名字` 后面多一类可取的东西：包导出的 `export const`，以前读不到、现在读得到。
-
-### 变更
-
-- 十句报错原文换了说法（例如“拿着 null 去点东西”改成“对着空句柄取成员或调用方法”），句数不变。
-- `export shared` 判成不交给包外面，那一句拒绝的说法同时换掉，不再承诺以后会放开。
-
-### 修复
-
-- 实参达到五个及以上的调用会写坏编译器自己那一份清理信息，程序可能崩溃；生成代码时按实参个数留够出参的位置。
-
-## v0.2.0 - 2026-10-11
-
-### 新增
-
-- 读二进制文件：`file.read_bytes` 与 `file.write_bytes`，读的那一侧不校验编码，所以编译器能打开自己的产物；不新增错误号。
-- 标准库一次开十三条成员动作：就地排序、找位置、取全部键与全部值、文本两头修剪、开平方、等一会儿、目录相关的四条。
-
-### 变更
-
-- 六个缩写形式的内建成员名改成全写：`math.abs` 改成 `math.absolute_value`，`math.ceil` 改成 `math.ceiling`，`math.min` 改成 `math.minimum`，`math.max` 改成 `math.maximum`，`math.pow` 改成 `math.power`，`environment.cwd` 改成 `environment.current_directory`；“看得见的名字一律全写”这条规矩同时写进规范。
-
-## v0.1.0 - 2026-10-10
-
-### 新增
-
-- 第一份带上版本号的编译器：一份 `nf.exe`，Go 单模块零第三方依赖，直接生成 x86-64 机器码与 PE 可执行文件。
-- 语言的静态检查、无垃圾回收的单一持有者规则、`try` 与 `catch`、容器、`struct`、`class`、`interface` 与 `enum`、标准库，以及 `nf` 的各条子命令。
-- `samples/` 里的示例程序，每一份同时是一条端到端测试的用例。
+- Initial versioned compiler (`nf.exe`, single Go module with zero third-party dependencies) emitting standalone x86-64 Windows PE executables.
+- Static type checker, single-owner memory management without GC, `try`/`catch`, containers, `struct`, `class`, `interface`, `enum`, standard library, CLI subcommands, and `samples/` end-to-end programs.

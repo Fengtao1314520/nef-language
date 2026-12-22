@@ -43,6 +43,7 @@ func collectPublicDocs(t *testing.T) []string {
 		filepath.Join(root, "README.md"),
 		filepath.Join(root, "README.zh-CN.md"),
 		filepath.Join(root, "CHANGELOG.md"),
+		filepath.Join(root, "CHANGELOG.zh-CN.md"),
 		filepath.Join(root, "webtest", "README.md"),
 		filepath.Join(root, "vscode", "README.md"),
 	}

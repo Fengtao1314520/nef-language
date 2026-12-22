@@ -47,11 +47,6 @@ import (
 // waits for that process to end and gives its exit code.
 type Start func(program string, args []string, port string, throwStop bool, onOutput func(category, text string)) (wait func() int, err error)
 
-// The thread id agreed with the editor: debugging follows the program's own thread only, and a
-// started thread never stops, so this single id is all the protocol ever sends. Letting both threads
-// stop would need a thread list and stopped events carrying each id.
-const threadID = 1
-
 type server struct {
 	out   *writer
 	start Start
@@ -60,29 +55,40 @@ type server struct {
 	wait  func() int
 	seq   int
 	seqMu sync.Mutex
-	// frameFiles records which file each frame of the most recent stack came from (keyed by the frame number sent to the editor, 1-based).
-	// Hover evaluation needs "what is written above this name in the frame's file"; without this table the file cannot be found.
-	// Requests are all handled in this one loop, so the table needs no lock.
-	frameFiles map[int]string
 
-	// varRefs assigns variable references to compound values: the editor clicks an item and asks for its children by number.
-	// Numbers start at 1 (0 is reserved for "not expandable"); the recorded address and type are passed to the child process as-is.
-	varRefs map[int]varRef
-	nextRef int
+	// frames maps globally unique DAP frameIds (starting at 1) to (threadID, frameIdx, file)
+	// so concurrent stopped threads never collide on stack frame lookups.
+	frames      map[int]frameRef
+	nextFrameID int
+
+	// refs maps globally unique DAP variablesReferences (starting at 1) to locals, globals,
+	// or expandable compound values.
+	refs      map[int]scopeRef
+	nextRefID int
 }
 
-// varRef is the identity of one expandable variable: its address in the debuggee's memory,
-// its type annotation, and the frame it came from.
-type varRef struct {
-	frame   int
-	address uint64
-	typ     string
+type frameRef struct {
+	threadID int
+	frameIdx int    // 0-based index in child's stack
+	file     string // for ls.DocForName hover lookup
+}
+
+type scopeRef struct {
+	kind     string // "locals" | "globals" | "expand"
+	threadID int
+	frameIdx int
+	address  uint64
+	typ      string
 }
 
 // Serve runs one conversation: until standard input closes or a disconnect arrives.
 func Serve(in io.Reader, w io.Writer, start Start) error {
-	s := &server{out: &writer{w: w}, start: start, frameFiles: map[int]string{},
-		varRefs: map[int]varRef{}}
+	s := &server{
+		out:    &writer{w: w},
+		start:  start,
+		frames: map[int]frameRef{},
+		refs:   map[int]scopeRef{},
+	}
 	requests := make(chan map[string]any)
 	go func() {
 		defer close(requests)
@@ -95,7 +101,7 @@ func Serve(in io.Reader, w io.Writer, start Start) error {
 			requests <- m
 		}
 	}()
-	events := make(chan debug.Message)
+	events := make(chan debug.Message, 64)
 	eventsOpen := true
 
 	for eventsOpen {
@@ -131,15 +137,13 @@ func (s *server) handle(m map[string]any, events chan<- debug.Message) bool {
 	switch cmd {
 	case "initialize":
 		s.reply(seq, cmd, true, map[string]any{
-			"supportsConfigurationDoneRequest": true,
-			"supportsTerminateRequest":         true,
-			// pause: the runtime checks in with the host on every statement, so a pause request can take effect.
-			"supportsSuspendRequest": true,
-			// Hover: only existing names can be looked up; expressions cannot be evaluated (that needs an evaluator).
-			"supportsEvaluateForHovers": true,
-			// Memory view: every location variable carries its address in memory.
-			"supportsMemoryReferences":  true,
-			"supportsReadMemoryRequest": true,
+			"supportsConfigurationDoneRequest":      true,
+			"supportsTerminateRequest":              true,
+			"supportsSuspendRequest":                true,
+			"supportsEvaluateForHovers":             true,
+			"supportsMemoryReferences":              true,
+			"supportsReadMemoryRequest":             true,
+			"supportsSingleThreadExecutionRequests": true,
 		})
 		s.event("initialized", map[string]any{})
 	case "launch":
@@ -154,34 +158,39 @@ func (s *server) handle(m map[string]any, events chan<- debug.Message) bool {
 		s.toChild(debug.Message{Cmd: "start"})
 		s.reply(seq, cmd, true, map[string]any{})
 	case "threads":
-		s.reply(seq, cmd, true, map[string]any{
-			"threads": []map[string]any{{"id": threadID, "name": "nf program"}},
-		})
+		threads := []map[string]any{}
+		if reply, ok := s.askChild(debug.Message{Cmd: "threads"}); ok {
+			for _, t := range reply.Threads {
+				threads = append(threads, map[string]any{"id": t.ID, "name": t.Name})
+			}
+		}
+		s.reply(seq, cmd, true, map[string]any{"threads": threads})
 	case "stackTrace":
 		s.stackTrace(seq, args)
 	case "scopes":
-		// Two scopes per frame: that frame's locals plus the top-level names living in static slots
-		// (when stopped at the file top level, `let k` is in that set, while the frame itself is empty).
-		// References pair with frame numbers: locals = frame×2−1 (odd), statics = frame×2 (even).
-		// Frame numbers start at 1 so neither reference is 0 - in the protocol 0 means "nothing to inspect".
-		n := intOf(args["frameId"])
-		s.reply(seq, cmd, true, map[string]any{
-			"scopes": []map[string]any{
-				{"name": "Locals", "kind": "locals", "variablesReference": n*2 - 1, "expensive": false},
-				{"name": "Statics", "kind": "static", "variablesReference": n * 2, "expensive": false},
-			},
-		})
+		s.scopes(seq, args)
 	case "variables":
 		s.variables(seq, args)
 	case "continue":
-		s.toChild(debug.Message{Cmd: "continue"})
-		s.reply(seq, cmd, true, map[string]any{"allThreadsContinued": true})
+		tid := intOf(args["threadId"])
+		single, _ := args["singleThread"].(bool)
+		all := !single
+		s.toChild(debug.Message{Cmd: "continue", ThreadID: tid, AllThreads: all})
+		if all {
+			s.clearThreadFrames(0)
+		} else {
+			s.clearThreadFrames(tid)
+		}
+		s.reply(seq, cmd, true, map[string]any{"allThreadsContinued": all})
 	case "next", "stepIn", "stepOut":
 		mode := map[string]string{"next": "over", "stepIn": "in", "stepOut": "out"}[cmd]
-		s.toChild(debug.Message{Cmd: "step", Mode: mode})
+		tid := intOf(args["threadId"])
+		s.toChild(debug.Message{Cmd: "step", ThreadID: tid, Mode: mode})
+		s.clearThreadFrames(tid)
 		s.reply(seq, cmd, true, map[string]any{})
 	case "pause":
-		s.toChild(debug.Message{Cmd: "pause"})
+		tid := intOf(args["threadId"])
+		s.toChild(debug.Message{Cmd: "pause", ThreadID: tid})
 		s.reply(seq, cmd, true, map[string]any{})
 	case "evaluate":
 		s.evaluate(seq, args)
@@ -292,16 +301,34 @@ func (s *server) setBreakpoints(args map[string]any) []map[string]any {
 	return out
 }
 
+func (s *server) clearThreadFrames(tid int) {
+	if tid == 0 {
+		s.frames = map[int]frameRef{}
+		s.refs = map[int]scopeRef{}
+		return
+	}
+	for id, fr := range s.frames {
+		if fr.threadID == tid {
+			delete(s.frames, id)
+		}
+	}
+	for id, sr := range s.refs {
+		if sr.threadID == tid {
+			delete(s.refs, id)
+		}
+	}
+}
+
 func (s *server) stackTrace(seq int, args map[string]any) {
+	tid := intOf(args["threadId"])
 	frames := []map[string]any{}
-	s.frameFiles = map[int]string{}
-	if reply, ok := s.askChild(debug.Message{Cmd: "stack"}); ok {
+	if reply, ok := s.askChild(debug.Message{Cmd: "stack", ThreadID: tid}); ok {
 		for _, f := range reply.Frames {
-			s.frameFiles[f.ID+1] = f.File
+			s.nextFrameID++
+			fid := s.nextFrameID
+			s.frames[fid] = frameRef{threadID: tid, frameIdx: f.ID, file: f.File}
 			frames = append(frames, map[string]any{
-				// Frame numbers start at 1: protocol 0 means "nothing to inspect",
-				// and using it as the first frame's number would stop the editor from sending variable requests.
-				"id": f.ID + 1, "name": f.Name, "line": f.Line, "column": f.Col,
+				"id": fid, "name": f.Name, "line": f.Line, "column": f.Col,
 				"source": map[string]any{"path": f.File, "name": baseName(f.File)},
 			})
 		}
@@ -309,34 +336,58 @@ func (s *server) stackTrace(seq int, args map[string]any) {
 	s.reply(seq, "stackTrace", true, map[string]any{"stackFrames": frames, "totalFrames": len(frames)})
 }
 
-// refBase starts the numbering of expandable variables at one million, clear of the odd/even
-// scope codes; a reference in that range is resolved through varRefs into a child request.
-const refBase = 1_000_000
+func (s *server) scopes(seq int, args map[string]any) {
+	fr, ok := s.frames[intOf(args["frameId"])]
+	if !ok {
+		s.reply(seq, "scopes", true, map[string]any{"scopes": []map[string]any{}})
+		return
+	}
+	s.nextRefID++
+	localsRef := s.nextRefID
+	s.refs[localsRef] = scopeRef{kind: "locals", threadID: fr.threadID, frameIdx: fr.frameIdx}
+
+	s.nextRefID++
+	globalsRef := s.nextRefID
+	s.refs[globalsRef] = scopeRef{kind: "globals", threadID: fr.threadID}
+
+	s.reply(seq, "scopes", true, map[string]any{
+		"scopes": []map[string]any{
+			{"name": "Locals", "kind": "locals", "variablesReference": localsRef, "expensive": false},
+			{"name": "Statics", "kind": "static", "variablesReference": globalsRef, "expensive": false},
+		},
+	})
+}
 
 func (s *server) variables(seq int, args map[string]any) {
 	vars := []map[string]any{}
-	ref := intOf(args["variablesReference"])
-	if ref >= refBase {
-		// An expanded compound value: the child process reads its direct children using the recorded address and type.
-		if target, ok := s.varRefs[ref]; ok {
-			if reply, ok := s.askChild(debug.Message{Cmd: "expand",
-				Address: target.address, Type: target.typ, Frame: target.frame}); ok {
-				for _, v := range reply.Vars {
-					vars = append(vars, s.varEntry(v, target.frame))
-				}
-			}
-		}
+	sr, ok := s.refs[intOf(args["variablesReference"])]
+	if !ok {
 		s.reply(seq, "variables", true, map[string]any{"variables": vars})
 		return
 	}
-	// References come from the scopes reply: odd means local (mapped back to the child's frame index), even means static.
-	cmd, frame := "locals", (ref-1)/2
-	if ref%2 == 0 {
-		cmd, frame = "globals", 0
-	}
-	if reply, ok := s.askChild(debug.Message{Cmd: cmd, Frame: frame}); ok {
-		for _, v := range reply.Vars {
-			vars = append(vars, s.varEntry(v, frame))
+	switch sr.kind {
+	case "expand":
+		if reply, ok := s.askChild(debug.Message{
+			Cmd: "expand", ThreadID: sr.threadID, Frame: sr.frameIdx,
+			Address: sr.address, Type: sr.typ,
+		}); ok {
+			for _, v := range reply.Vars {
+				vars = append(vars, s.varEntry(v, sr.threadID, sr.frameIdx))
+			}
+		}
+	case "locals":
+		if reply, ok := s.askChild(debug.Message{
+			Cmd: "locals", ThreadID: sr.threadID, Frame: sr.frameIdx,
+		}); ok {
+			for _, v := range reply.Vars {
+				vars = append(vars, s.varEntry(v, sr.threadID, sr.frameIdx))
+			}
+		}
+	case "globals":
+		if reply, ok := s.askChild(debug.Message{Cmd: "globals"}); ok {
+			for _, v := range reply.Vars {
+				vars = append(vars, s.varEntry(v, sr.threadID, 0))
+			}
 		}
 	}
 	s.reply(seq, "variables", true, map[string]any{"variables": vars})
@@ -344,12 +395,18 @@ func (s *server) variables(seq int, args map[string]any) {
 
 // varEntry turns one debuggee variable into a DAP variable row. Expandable ones get a non-zero
 // reference the editor can use to ask for children; the rest keep 0.
-func (s *server) varEntry(v debug.VarInfo, frame int) map[string]any {
+func (s *server) varEntry(v debug.VarInfo, tid, frame int) map[string]any {
 	vr := 0
 	if v.Compound {
-		s.nextRef++
-		ref := refBase + s.nextRef
-		s.varRefs[ref] = varRef{frame: frame, address: v.Address, typ: v.Type}
+		s.nextRefID++
+		ref := s.nextRefID
+		s.refs[ref] = scopeRef{
+			kind:     "expand",
+			threadID: tid,
+			frameIdx: frame,
+			address:  v.Address,
+			typ:      v.Type,
+		}
 		vr = ref
 	}
 	return map[string]any{
@@ -358,17 +415,14 @@ func (s *server) varEntry(v debug.VarInfo, frame int) map[string]any {
 	}
 }
 
-// evaluate is the hover request: it only accepts positions of names that already exist - locals
-// in this frame and names in the top-level static slots. When a name is not found it answers failure
-// rather than an empty string, so the editor greys the row out instead of showing a phantom value.
-// Alongside the current value the reply carries the comment written above where that name was
-// declared (English description and example): stopped on a variable, that comment is often the thing the
-// reader wants. It comes from the file this frame belongs to, found by the same rules the editor's
-// hover uses (internal/ls's DocForName), so the two cannot disagree.
 func (s *server) evaluate(seq int, args map[string]any) {
 	name, _ := args["expression"].(string)
-	frame := intOf(args["frameId"]) - 1 // editor frame numbers start at 1, the child's at 0
-	reply, ok := s.askChild(debug.Message{Cmd: "evaluate", Frame: frame, Name: name})
+	fr, ok := s.frames[intOf(args["frameId"])]
+	tid, frame, file := 0, 0, ""
+	if ok {
+		tid, frame, file = fr.threadID, fr.frameIdx, fr.file
+	}
+	reply, ok := s.askChild(debug.Message{Cmd: "evaluate", ThreadID: tid, Frame: frame, Name: name})
 	if !ok || !reply.Found {
 		s.reply(seq, "evaluate", false, map[string]any{
 			"message": "cannot find " + name + " in this frame or at top level. Expressions are not evaluated here; bind an intermediate value with let first.",
@@ -376,7 +430,7 @@ func (s *server) evaluate(seq int, args map[string]any) {
 		return
 	}
 	result := reply.Value
-	if doc := ls.DocForName(s.frameFiles[frame+1], name); doc != "" {
+	if doc := ls.DocForName(file, name); doc != "" {
 		result += "\n\n" + doc
 	}
 	s.reply(seq, "evaluate", true, map[string]any{"result": result, "variablesReference": 0})
@@ -466,8 +520,16 @@ func (s *server) event(name string, body map[string]any) {
 func (s *server) report(ev debug.Message) {
 	switch ev.Event {
 	case "stopped":
+		tid := ev.ThreadID
+		if tid == 0 {
+			tid = 1
+		}
 		s.event("stopped", map[string]any{
-			"reason": ev.Reason, "threadId": threadID, "allThreadsStopped": true,
+			"reason": ev.Reason, "threadId": tid, "allThreadsStopped": ev.AllThreads,
+		})
+	case "thread":
+		s.event("thread", map[string]any{
+			"reason": ev.Reason, "threadId": ev.ThreadID,
 		})
 	case "exit":
 		code := 0

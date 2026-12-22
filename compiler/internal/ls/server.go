@@ -26,8 +26,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 )
 
@@ -42,7 +45,14 @@ func SetVersion(v string) { serverVersion = v }
 // Serve reads messages from r and writes replies to w, returning when exit arrives or r
 // reaches its end.
 func Serve(r io.Reader, w io.Writer) error {
-	s := &server{conn: NewConn(r, w), docs: map[string]string{}, checked: map[string][]string{}}
+	s := &server{
+		conn:      NewConn(r, w),
+		docs:      map[string]string{},
+		openByKey: map[string]string{},
+		checked:   map[string][]string{},
+		deps:      map[string]map[string]struct{}{},
+		revDeps:   map[string]map[string]struct{}{},
+	}
 	for {
 		body, err := s.conn.Read()
 		if err != nil {
@@ -74,11 +84,18 @@ type request struct {
 
 type server struct {
 	conn *Conn
-	// docs holds the texts of the files currently open in the editor: keys are slash paths, values the full text.
-	// The current file is not read from disk - the disk copy may be an older saved version.
+	// docs: raw LSP URI -> current unsaved text in editor.
 	docs map[string]string
-	// checked records the files read in along with each check, so closing a tab can clear their diagnostics too.
+	// openByKey: normDocKey(pathFromURI(uri)) -> raw LSP URI (for reverse lookup during propagation).
+	openByKey map[string]string
+	// checked: entry raw URI -> involved file raw URIs from the last check pass.
 	checked map[string][]string
+	// deps: importer normDocKey -> set of imported normDocKeys (direct and transitive).
+	deps map[string]map[string]struct{}
+	// revDeps: imported normDocKey -> set of open importer normDocKeys.
+	revDeps map[string]map[string]struct{}
+	// roots: workspace root directories reported by initialize (slash paths).
+	roots []string
 }
 
 // handle returns true to say this conversation is over (exit). Every message is wrapped in
@@ -98,6 +115,31 @@ func (s *server) handle(m request) (stop bool) {
 
 	switch m.Method {
 	case "initialize":
+		var ip initParams
+		if json.Unmarshal(m.Params, &ip) == nil {
+			seenRoot := map[string]bool{}
+			addRoot := func(uri string) {
+				if uri == "" {
+					return
+				}
+				p := pathFromURI(uri)
+				k := normDocKey(p)
+				if !seenRoot[k] {
+					seenRoot[k] = true
+					s.roots = append(s.roots, p)
+				}
+			}
+			for _, wf := range ip.WorkspaceFolders {
+				addRoot(wf.URI)
+			}
+			if len(s.roots) == 0 && ip.RootURI != "" {
+				addRoot(ip.RootURI)
+			}
+			if len(s.roots) == 0 && ip.RootPath != "" {
+				p := filepath.ToSlash(filepath.Clean(ip.RootPath))
+				s.roots = append(s.roots, p)
+			}
+		}
 		s.conn.Reply(m.ID, initResult{
 			Capabilities: capabilities{
 				TextDocumentSync:           syncOptions{OpenClose: true, Change: syncFull},
@@ -115,8 +157,21 @@ func (s *server) handle(m request) (stop bool) {
 			},
 			ServerInfo: serverInfo{Name: "nf", Version: serverVersion},
 		})
-	case "initialized", "textDocument/didSave", "workspace/didChangeConfiguration":
-		// Nothing to do: this version has no indexing or background warm-up; a change simply recomputes.
+	case "initialized", "workspace/didChangeConfiguration":
+		// Nothing to do: configuration changes do not alter front-end rules.
+	case "textDocument/didSave":
+		var p saveParams
+		if json.Unmarshal(m.Params, &p) != nil {
+			return false
+		}
+		uri := p.TextDocument.URI
+		if p.Text != nil {
+			s.docs[uri] = *p.Text
+			s.openByKey[normDocKey(pathFromURI(uri))] = uri
+		}
+		if _, ok := s.docs[uri]; ok {
+			s.publishWithDependents(uri)
+		}
 	case "shutdown":
 		s.conn.Reply(m.ID, nil)
 	case "exit":
@@ -127,8 +182,10 @@ func (s *server) handle(m request) (stop bool) {
 			s.badParams(m)
 			return false
 		}
-		s.docs[p.TextDocument.URI] = p.TextDocument.Text
-		s.publish(pathFromURI(p.TextDocument.URI), p.TextDocument.Text)
+		uri := p.TextDocument.URI
+		s.docs[uri] = p.TextDocument.Text
+		s.openByKey[normDocKey(pathFromURI(uri))] = uri
+		s.publishWithDependents(uri)
 	case "textDocument/didChange":
 		var p changeParams
 		if json.Unmarshal(m.Params, &p) != nil {
@@ -139,9 +196,11 @@ func (s *server) handle(m request) (stop bool) {
 			return false
 		}
 		// Synchronisation is declared as full text in initialize (change=1), so the last message holds the new full text.
+		uri := p.TextDocument.URI
 		text := p.ContentChanges[len(p.ContentChanges)-1].Text
-		s.docs[p.TextDocument.URI] = text
-		s.publish(pathFromURI(p.TextDocument.URI), text)
+		s.docs[uri] = text
+		s.openByKey[normDocKey(pathFromURI(uri))] = uri
+		s.publishWithDependents(uri)
 	case "textDocument/didClose":
 		var p closeParams
 		if json.Unmarshal(m.Params, &p) != nil {
@@ -149,17 +208,27 @@ func (s *server) handle(m request) (stop bool) {
 			return false
 		}
 		uri := p.TextDocument.URI
+		key := normDocKey(pathFromURI(uri))
 		delete(s.docs, uri)
+		delete(s.openByKey, key)
+		s.removeDeps(key)
 		s.publishTo(uri, []Diagnostic{})
 		for _, other := range s.checked[uri] {
 			if other == uri {
-				continue // the previous line just cleared this file
+				continue
 			}
-			if _, stillOpen := s.docs[other]; !stillOpen {
+			otherKey := normDocKey(pathFromURI(other))
+			if _, stillOpen := s.openByKey[otherKey]; stillOpen {
+				continue
+			}
+			if len(s.revDeps[otherKey]) == 0 {
 				s.publishTo(other, []Diagnostic{})
 			}
 		}
 		delete(s.checked, uri)
+		if len(s.revDeps[key]) > 0 {
+			s.refreshDependents(key)
+		}
 	case "textDocument/completion":
 		var p positionParams
 		if json.Unmarshal(m.Params, &p) != nil {
@@ -262,7 +331,7 @@ func (s *server) handle(m request) (stop bool) {
 			s.conn.Reply(m.ID, nil)
 			return false
 		}
-		s.conn.Reply(m.ID, References(pathFromURI(p.TextDocument.URI), text, p.Position, p.Context.IncludeDeclaration))
+		s.conn.Reply(m.ID, referencesWithWorkspace(pathFromURI(p.TextDocument.URI), text, p.Position, p.Context.IncludeDeclaration, s.buildOverlay(), s.workspaceFiles()))
 	case "textDocument/prepareRename":
 		path, text, _, ok := s.docOf(m)
 		if !ok {
@@ -283,7 +352,7 @@ func (s *server) handle(m request) (stop bool) {
 			s.conn.ReplyError(m.ID, ErrRequestFailed, "document is not open")
 			return false
 		}
-		edit, msg := Rename(pathFromURI(p.TextDocument.URI), text, p.Position, p.NewName)
+		edit, msg := renameWithWorkspace(pathFromURI(p.TextDocument.URI), text, p.Position, p.NewName, s.buildOverlay(), s.workspaceFiles())
 		if msg != "" {
 			s.conn.ReplyError(m.ID, ErrRequestFailed, msg)
 			return false
@@ -315,11 +384,8 @@ func (s *server) handle(m request) (stop bool) {
 	return false
 }
 
-// workspaceSymbol finds a symbol by name in open documents (Ctrl+T). There is no whole-disk index:
-// workspaceSymbol finds symbols by name among the open documents (Ctrl+T). There is no
-// whole-workspace index: files the editor has not opened are not in s.docs. Each file reuses the
-// outline algorithm so both views show the same shape; an empty query lists everything, capped
-// at 100 entries.
+// workspaceSymbol finds symbols by name across open documents and workspace .nf files (Ctrl+T),
+// capped at 100 entries. Open unsaved documents override disk copies.
 func (s *server) workspaceSymbol(m request) {
 	var p workspaceSymbolParams
 	if json.Unmarshal(m.Params, &p) != nil {
@@ -327,9 +393,20 @@ func (s *server) workspaceSymbol(m request) {
 		return
 	}
 	q := strings.ToLower(p.Query)
+	files := s.workspaceFiles()
+	paths := make([]string, 0, len(files))
+	for pth := range files {
+		paths = append(paths, pth)
+	}
+	sort.Strings(paths)
 	out := []SymbolInformation{}
-	for uri, text := range s.docs {
-		for _, sym := range Outline(pathFromURI(uri), text) {
+	for _, pth := range paths {
+		text := files[pth]
+		uri := uriFromPath(pth)
+		if openURI, ok := s.openByKey[normDocKey(pth)]; ok {
+			uri = openURI
+		}
+		for _, sym := range Outline(pth, text) {
 			if q != "" && !strings.Contains(strings.ToLower(sym.Name), q) {
 				continue
 			}
@@ -344,6 +421,206 @@ func (s *server) workspaceSymbol(m request) {
 		}
 	}
 	s.conn.Reply(m.ID, out)
+}
+
+// workspaceFiles returns a map of slash path -> source text covering all .nf files under
+// workspace roots (falling back to directories of open files if initialize provided no root),
+// with open editor buffers overriding disk copies.
+func (s *server) workspaceFiles() map[string]string {
+	out := map[string]string{}
+	seenKey := map[string]bool{}
+	roots := s.roots
+	if len(roots) == 0 {
+		dirSet := map[string]bool{}
+		for uri := range s.docs {
+			dir := filepath.ToSlash(filepath.Dir(pathFromURI(uri)))
+			dk := normDocKey(dir)
+			if !dirSet[dk] {
+				dirSet[dk] = true
+				roots = append(roots, dir)
+			}
+		}
+	}
+	const maxWorkspaceFiles = 500
+	for _, root := range roots {
+		if len(out) >= maxWorkspaceFiles {
+			break
+		}
+		_ = filepath.WalkDir(filepath.FromSlash(root), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if strings.HasPrefix(name, ".") || name == "node_modules" || name == "release" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(strings.ToLower(d.Name()), ".nf") {
+				return nil
+			}
+			if len(out) >= maxWorkspaceFiles {
+				return fs.SkipAll
+			}
+			sp := filepath.ToSlash(p)
+			k := normDocKey(sp)
+			if seenKey[k] {
+				return nil
+			}
+			if raw, rerr := os.ReadFile(p); rerr == nil {
+				seenKey[k] = true
+				out[sp] = string(raw)
+			}
+			return nil
+		})
+	}
+	for uri, text := range s.docs {
+		sp := pathFromURI(uri)
+		k := normDocKey(sp)
+		for existing := range out {
+			if normDocKey(existing) == k && existing != sp {
+				delete(out, existing)
+				break
+			}
+		}
+		out[sp] = text
+	}
+	return out
+}
+
+func (s *server) buildOverlay() sourceOverlay {
+	ov := make(sourceOverlay, len(s.docs))
+	for uri, text := range s.docs {
+		ov[normDocKey(pathFromURI(uri))] = text
+	}
+	return ov
+}
+
+func (s *server) updateDeps(importerKey string, newDeps map[string]struct{}) {
+	for target := range s.deps[importerKey] {
+		if _, keep := newDeps[target]; !keep {
+			delete(s.revDeps[target], importerKey)
+			if len(s.revDeps[target]) == 0 {
+				delete(s.revDeps, target)
+			}
+		}
+	}
+	clean := make(map[string]struct{}, len(newDeps))
+	for target := range newDeps {
+		if target == importerKey {
+			continue
+		}
+		clean[target] = struct{}{}
+		if s.revDeps[target] == nil {
+			s.revDeps[target] = map[string]struct{}{}
+		}
+		s.revDeps[target][importerKey] = struct{}{}
+	}
+	s.deps[importerKey] = clean
+}
+
+func (s *server) removeDeps(importerKey string) {
+	for target := range s.deps[importerKey] {
+		delete(s.revDeps[target], importerKey)
+		if len(s.revDeps[target]) == 0 {
+			delete(s.revDeps, target)
+		}
+	}
+	delete(s.deps, importerKey)
+}
+
+func (s *server) publishOne(uri string) {
+	text, ok := s.docs[uri]
+	if !ok {
+		return
+	}
+	entryPath := pathFromURI(uri)
+	entryKey := normDocKey(entryPath)
+	diags, imported, early := diagnosticsWithOverlay(entryPath, text, s.buildOverlay())
+	if !early {
+		s.updateDeps(entryKey, imported)
+	}
+
+	involvedSet := map[string]struct{}{uri: {}}
+	entryList := diags[entryPath]
+	if entryList == nil {
+		entryList = []Diagnostic{}
+	}
+	s.publishTo(uri, entryList)
+
+	for file, list := range diags {
+		otherURI := uriFromPath(file)
+		otherKey := normDocKey(file)
+		if otherKey == entryKey {
+			continue
+		}
+		involvedSet[otherURI] = struct{}{}
+		if _, isOpen := s.openByKey[otherKey]; isOpen {
+			continue
+		}
+		if list == nil {
+			list = []Diagnostic{}
+		}
+		s.publishTo(otherURI, list)
+	}
+
+	for _, oldURI := range s.checked[uri] {
+		if _, stillInvolved := involvedSet[oldURI]; stillInvolved {
+			continue
+		}
+		oldKey := normDocKey(pathFromURI(oldURI))
+		if _, isOpen := s.openByKey[oldKey]; isOpen {
+			continue
+		}
+		if len(s.revDeps[oldKey]) == 0 {
+			s.publishTo(oldURI, []Diagnostic{})
+		}
+	}
+
+	involved := make([]string, 0, len(involvedSet))
+	for u := range involvedSet {
+		involved = append(involved, u)
+	}
+	sort.Strings(involved)
+	s.checked[uri] = involved
+}
+
+func (s *server) publishWithDependents(uri string) {
+	s.publishOne(uri)
+	startKey := normDocKey(pathFromURI(uri))
+	s.refreshDependents(startKey)
+}
+
+func (s *server) refreshDependents(startKey string) {
+	visited := map[string]bool{startKey: true}
+	queue := []string{startKey}
+	var targets []string
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		importers := s.revDeps[cur]
+		keys := make([]string, 0, len(importers))
+		for k := range importers {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, impKey := range keys {
+			if visited[impKey] {
+				continue
+			}
+			visited[impKey] = true
+			if impURI, ok := s.openByKey[impKey]; ok {
+				targets = append(targets, impURI)
+			}
+			queue = append(queue, impKey)
+		}
+	}
+
+	for _, impURI := range targets {
+		s.publishOne(impURI)
+	}
 }
 
 func (s *server) badParams(m request) {
@@ -403,6 +680,21 @@ type changeParams struct {
 	ContentChanges []struct {
 		Text string `json:"text"`
 	} `json:"contentChanges"`
+}
+
+type initParams struct {
+	RootURI          string `json:"rootUri"`
+	RootPath         string `json:"rootPath"`
+	WorkspaceFolders []struct {
+		URI string `json:"uri"`
+	} `json:"workspaceFolders"`
+}
+
+type saveParams struct {
+	TextDocument struct {
+		URI string `json:"uri"`
+	} `json:"textDocument"`
+	Text *string `json:"text,omitempty"`
 }
 
 type closeParams struct {

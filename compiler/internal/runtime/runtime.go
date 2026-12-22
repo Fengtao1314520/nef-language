@@ -4422,26 +4422,32 @@ func listSort(b *rt) {
 }
 
 // @list_sort_by (rcx = handle, rdx = comparator address, r8 = whether the element is a
-// float): sort in place by the comparator. Insertion sort - stable, moves handles only, needs no
-// second data area, and a list in this language never grows big enough to want a faster one. The
-// comparator is fn(T,T):int: negative puts the first argument first, positive the second, zero
-// keeps the original order. Every comparison crosses into user code, so cursors live in the frame
-// and are reloaded after the call; an element occupies exactly 8 bytes in a slot - text, class,
-// containers and Json hand over a handle, a value type hands over the value itself. For a float
-// element the comparator's parameters travel in xmm0/xmm1 (the same placement as a direct call);
-// the third argument is the switch for that. When done, the mutation counter advances for the
+// float): sort in place by the comparator using stable bottom-up merge sort (O(N log N)).
+// The comparator is fn(T,T):int: negative puts the first argument first, positive the second,
+// zero keeps the original order. Every comparison crosses into user code, so cursors live in
+// the frame and are reloaded after the call; an element occupies exactly 8 bytes in a slot -
+// text, class, containers and Json hand over a handle, a value type hands over the value itself.
+// For a float element the comparator's parameters travel in xmm0/xmm1 (the same placement as a
+// direct call); the third argument is the switch for that. An abandon handler frees the scratch
+// buffer if the comparator throws mid-sort. When done, the mutation counter advances for the
 // same reason as @list_sort.
 func listSortBy(b *rt) {
 	const (
-		gList  = 0 // handle
-		gFn    = 1 // comparator address
-		gFloat = 2 // 1 = elements are small-byte values
-		gN     = 3 // slot count
-		gData  = 4 // data block start
-		gI     = 5 // position to insert into this round
-		gJ     = 6 // cursor looking backward
-		gKey   = 7 // the item to insert this round
-		gA     = 8 // the item seen while looking back
+		gList  = 0  // handle
+		gFn    = 1  // comparator address
+		gFloat = 2  // 1 = elements are float values
+		gN     = 3  // slot count
+		gBuf   = 4  // N-slot scratch area
+		gWidth = 5  // width of the run being merged
+		gI     = 6  // start of this round
+		gL     = 7  // left-run cursor
+		gR     = 8  // right-run cursor
+		gLEnd  = 9  // end of the left run
+		gREnd  = 10 // end of this merge segment
+		gData  = 11 // data block start
+		gK     = 12 // scratch write / copy-back cursor
+		// Slots 13..17 ([rbp-144 .. rbp-104]) hold the 40-byte abandon handler record.
+		hndOff = -144
 	)
 	a := b.a
 	b.prologue()
@@ -4452,93 +4458,172 @@ func listSortBy(b *rt) {
 	a.MovLoad(x64.RAX, x64.RAX, cLen)
 	b.put(gN, x64.RAX)
 	a.CmpImm(x64.RAX, 2)
-	done := b.label()
-	a.Jcc(x64.B, done)
+	touch := b.label()
+	a.Jcc(x64.B, touch)
 	b.get(x64.RAX, gList)
 	a.MovLoad(x64.RAX, x64.RAX, cData)
 	b.put(gData, x64.RAX)
+
+	// Allocate N-slot scratch buffer (8 bytes per slot, type tag 0).
+	b.get(x64.RCX, gN)
+	a.MovImm(x64.R8, 8)
+	a.Imul(x64.RCX, x64.R8)
+	a.MovImm(x64.RDX, 0)
+	b.call("@alloc")
+	b.put(gBuf, x64.RAX)
+
+	onThrow := b.label()
+	a.LeaLabel(x64.RCX, onThrow)
+	a.LeaMem(x64.RDX, x64.RBP, hndOff)
+	b.call("@push_abandon")
+
 	a.MovImm(x64.RAX, 1)
-	b.put(gI, x64.RAX)
+	b.put(gWidth, x64.RAX)
 
 	outer := b.label()
-	inner := b.label()
-	place := b.label()
+	outerDone := b.label()
+	run := b.label()
+	runDone := b.label()
+	merge := b.label()
+	takeLeft := b.label()
+	takeRight := b.label()
+	copyLeft := b.label()
+	copyRight := b.label()
+	runNext := b.label()
+	cpTop := b.label()
+	cpDone := b.label()
 	numCall := b.label()
 	doCall := b.label()
 
 	a.Mark(outer)
+	b.get(x64.RAX, gWidth)
+	b.get(x64.RDX, gN)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.AE, outerDone)
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(gI, x64.RAX)
+
+	// One segment of one round: left [i, min(i+width, n)), right [r, min(r+width, n)).
+	a.Mark(run)
 	b.get(x64.RAX, gI)
 	b.get(x64.RDX, gN)
 	a.Cmp(x64.RAX, x64.RDX)
-	a.Jcc(x64.AE, done)
-	// key = data[i]，j = i - 1
-	b.get(x64.RSI, gData)
-	b.get(x64.RDX, gI)
-	a.ShlImm(x64.RDX, 3)
-	a.Add(x64.RSI, x64.RDX)
-	a.MovLoad(x64.RAX, x64.RSI, 0)
-	b.put(gKey, x64.RAX)
-	b.get(x64.RDX, gI)
-	a.AddImm(x64.RDX, -1)
-	b.put(gJ, x64.RDX)
+	a.Jcc(x64.AE, runDone)
+	b.get(x64.RAX, gI)
+	b.put(gL, x64.RAX)
+	b.get(x64.RAX, gI)
+	b.get(x64.RDX, gWidth)
+	a.Add(x64.RAX, x64.RDX)
+	b.get(x64.RDX, gN)
+	a.Cmp(x64.RAX, x64.RDX)
+	lessR := b.label()
+	a.Jcc(x64.B, lessR)
+	b.get(x64.RAX, gN)
+	a.Mark(lessR)
+	b.put(gR, x64.RAX)
+	b.put(gLEnd, x64.RAX)
+	b.get(x64.RDX, gWidth)
+	a.Add(x64.RAX, x64.RDX)
+	b.get(x64.RDX, gN)
+	a.Cmp(x64.RAX, x64.RDX)
+	lessE := b.label()
+	a.Jcc(x64.B, lessE)
+	b.get(x64.RAX, gN)
+	a.Mark(lessE)
+	b.put(gREnd, x64.RAX)
+	b.get(x64.RAX, gI)
+	b.put(gK, x64.RAX)
 
-	a.Mark(inner)
-	b.get(x64.R9, gJ)
-	a.CmpImm(x64.R9, 0)
-	a.Jcc(x64.L, place)
-	// a = data[j], then call cmp(a, key)
+	// Merge left and right runs stably: take from right only when cmp(left, right) > 0.
+	a.Mark(merge)
+	b.get(x64.RAX, gL)
+	b.get(x64.RDX, gLEnd)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.AE, copyRight)
+	b.get(x64.RAX, gR)
+	b.get(x64.RDX, gREnd)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.AE, copyLeft)
+
 	b.get(x64.RSI, gData)
-	b.get(x64.RDX, gJ)
-	a.ShlImm(x64.RDX, 3)
-	a.Add(x64.RSI, x64.RDX)
-	a.MovLoad(x64.RAX, x64.RSI, 0)
-	b.put(gA, x64.RAX)
+	b.get(x64.RAX, gL)
+	a.ShlImm(x64.RAX, 3)
+	a.Add(x64.RSI, x64.RAX)
+	a.MovLoad(x64.RCX, x64.RSI, 0)
+	b.get(x64.RDI, gData)
+	b.get(x64.RAX, gR)
+	a.ShlImm(x64.RAX, 3)
+	a.Add(x64.RDI, x64.RAX)
+	a.MovLoad(x64.RDX, x64.RDI, 0)
 	b.get(x64.R8, gFloat)
 	a.Test(x64.R8, x64.R8)
 	a.Jcc(x64.E, numCall)
-	b.get(x64.RAX, gA)
-	a.MovsdFromGPR(0, x64.RAX)
-	b.get(x64.RAX, gKey)
-	a.MovsdFromGPR(1, x64.RAX)
+	a.MovsdFromGPR(0, x64.RCX)
+	a.MovsdFromGPR(1, x64.RDX)
 	a.Jmp(doCall)
 	a.Mark(numCall)
-	b.get(x64.RCX, gA)
-	b.get(x64.RDX, gKey)
 	a.Mark(doCall)
 	b.get(x64.R11, gFn)
 	a.CallReg(x64.R11)
 	a.CmpImm(x64.RAX, 0)
-	a.Jcc(x64.LE, place)
-	// data[j+1] = a, then move j back one slot
-	b.get(x64.RSI, gData)
-	b.get(x64.RDX, gJ)
-	a.AddImm(x64.RDX, 1)
-	a.ShlImm(x64.RDX, 3)
-	a.Add(x64.RSI, x64.RDX)
-	b.get(x64.RAX, gA)
-	a.MovStore(x64.RSI, 0, x64.RAX)
-	b.get(x64.RDX, gJ)
-	a.AddImm(x64.RDX, -1)
-	b.put(gJ, x64.RDX)
-	a.Jmp(inner)
+	a.Jcc(x64.G, takeRight)
 
-	a.Mark(place)
-	b.get(x64.RSI, gData)
-	b.get(x64.RDX, gJ)
-	a.AddImm(x64.RDX, 1)
-	a.ShlImm(x64.RDX, 3)
-	a.Add(x64.RSI, x64.RDX)
-	b.get(x64.RAX, gKey)
-	a.MovStore(x64.RSI, 0, x64.RAX)
-	b.get(x64.RDX, gI)
-	a.AddImm(x64.RDX, 1)
-	b.put(gI, x64.RDX)
+	a.Mark(takeLeft)
+	b.copySlot(gData, gL, gBuf, gK, gL, gK)
+	a.Jmp(merge)
+	a.Mark(takeRight)
+	b.copySlot(gData, gR, gBuf, gK, gR, gK)
+	a.Jmp(merge)
+
+	a.Mark(copyLeft)
+	b.copySlot(gData, gL, gBuf, gK, gL, gK)
+	b.get(x64.RAX, gL)
+	b.get(x64.RDX, gLEnd)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.B, copyLeft)
+	a.Jmp(runNext)
+	a.Mark(copyRight)
+	b.copySlot(gData, gR, gBuf, gK, gR, gK)
+	b.get(x64.RAX, gR)
+	b.get(x64.RDX, gREnd)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.B, copyRight)
+
+	// Copy merged segment [i, rend) from scratch back to data.
+	a.Mark(runNext)
+	b.get(x64.RAX, gI)
+	b.put(gK, x64.RAX)
+	a.Mark(cpTop)
+	b.get(x64.RAX, gK)
+	b.get(x64.RDX, gREnd)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.AE, cpDone)
+	b.copySlot(gBuf, gK, gData, gK, gK)
+	a.Jmp(cpTop)
+	a.Mark(cpDone)
+	b.get(x64.RAX, gREnd)
+	b.put(gI, x64.RAX)
+	a.Jmp(run)
+
+	a.Mark(runDone)
+	b.get(x64.RAX, gWidth)
+	a.Add(x64.RAX, x64.RAX)
+	b.put(gWidth, x64.RAX)
 	a.Jmp(outer)
 
-	a.Mark(done)
+	a.Mark(outerDone)
+	b.call("@pop_handler")
+	b.get(x64.RCX, gBuf)
+	b.call("@free")
+	a.Mark(touch)
 	b.get(x64.RCX, gList)
 	b.call("@list_touch")
 	b.epilogue()
+
+	a.Mark(onThrow)
+	b.get(x64.RCX, gBuf)
+	b.call("@free")
+	b.call("@throw_walk")
 }
 
 // @dict_entries (rcx = table, rdx = which end, r8 = how to hand over, r9 = runtime type tag):

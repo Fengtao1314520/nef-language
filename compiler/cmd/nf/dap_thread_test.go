@@ -2,11 +2,9 @@
 
 package main
 
-// dap_thread_test.go pins the answer that nf dap follows the program's own
-// thread only. The guard sits on the host side - in the callback in cmd/nf/dap_windows.go -
-// rather than in the product's machine code, because paying two more memory reads at every
-// checkpoint is not worth it and whether to stop was the host's decision anyway. The callback
-// compares thread numbers first and lets anything that is not the program's own thread through.
+// dap_thread_test.go covers multi-thread debugging visibility in nf dap: worker threads
+// created via thread.start register with the host at their first checkpoint, hit breakpoints
+// independently with their own threadId, expose their call stack and locals, and resume cleanly.
 
 import (
 	"os"
@@ -15,8 +13,8 @@ import (
 	"testing"
 )
 
-// In workerBreakProgram only that thread reaches line 3: the main thread starts the thread and
-// waits, passing through no breakpoint line.
+// In workerBreakProgram only the worker thread reaches line 3: the main thread starts it and
+// waits for the result.
 const workerBreakProgram = `
 method work(n:int):int {
     let k:int = n + 1
@@ -26,15 +24,10 @@ let t:Thread<int> = thread.start(work, 1)
 console.print(t.wait())
 `
 
-// TestDebugIgnoresWorkerThread pins the "does not stop" side. The breakpoint sits on line 3,
-// which only that thread reaches, so the host must never stop and the program must still finish
-// with code 0. Without the check the callback arrives from the second thread, the session records
-// its frame base as if it were the program's own scene, sends one stopped event on the wire and
-// then waits on the resume channel for a command. Nobody reaches the breakpoint on the main
-// thread in this program, so no command ever comes: that thread hangs, the program never finishes,
-// and what turns red here first is "the program never reached the end". Verified in reverse once -
-// removing the check reproduces exactly that.
-func TestDebugIgnoresWorkerThread(t *testing.T) {
+// TestDAPMultiThreadWorkerBreakpoint verifies that a breakpoint inside a thread.start worker
+// stops the worker thread with a non-main threadId, enumerates both threads, inspects the
+// worker's stack frame and parameter, and finishes cleanly on continue.
+func TestDAPMultiThreadWorkerBreakpoint(t *testing.T) {
 	nf := nfExe(t)
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.nf")
@@ -60,14 +53,51 @@ func TestDebugIgnoresWorkerThread(t *testing.T) {
 	}
 	c.request("configurationDone", nil)
 
-	var out strings.Builder
-	if ev := c.takeEvent("terminated", &out); ev == nil {
-		t.Fatal("the program never reached the end")
+	ev := c.wantEvent("stopped")
+	workerTID := int(bodyOf(ev)["threadId"].(float64))
+	if workerTID <= 1 {
+		t.Fatalf("expected worker threadId > 1, got %d", workerTID)
 	}
-	if n := c.countEvent("stopped"); n != 0 {
-		t.Fatalf("only that one thread passes the breakpoint; the host should not stop even once, actually stopped %d times\noutput %q", n, out.String())
+
+	thResp := c.request("threads", nil)
+	thList := listOf(bodyOf(thResp)["threads"])
+	if len(thList) < 2 {
+		t.Fatalf("expected at least 2 live threads, got %v", thList)
+	}
+
+	stResp := c.request("stackTrace", map[string]any{"threadId": workerTID})
+	frames := listOf(bodyOf(stResp)["stackFrames"])
+	if len(frames) == 0 {
+		t.Fatalf("expected non-empty stackTrace for worker thread %d", workerTID)
+	}
+	topFrame := frames[0].(map[string]any)
+	if topFrame["name"] != "work" {
+		t.Fatalf("expected top frame 'work', got %v", topFrame["name"])
+	}
+	fid := int(topFrame["id"].(float64))
+
+	scResp := c.request("scopes", map[string]any{"frameId": fid})
+	scopes := listOf(bodyOf(scResp)["scopes"])
+	localsRef := int(scopes[0].(map[string]any)["variablesReference"].(float64))
+	vResp := c.request("variables", map[string]any{"variablesReference": localsRef})
+	vars := listOf(bodyOf(vResp)["variables"])
+	foundN := false
+	for _, raw := range vars {
+		v := raw.(map[string]any)
+		if v["name"] == "n" && v["value"] == "1" {
+			foundN = true
+		}
+	}
+	if !foundN {
+		t.Fatalf("expected worker parameter n=1 in locals, got %v", vars)
+	}
+
+	c.request("continue", map[string]any{"threadId": workerTID})
+	var out strings.Builder
+	if term := c.takeEvent("terminated", &out); term == nil {
+		t.Fatal("the program never reached terminated")
 	}
 	if !strings.Contains(out.String(), "2\n") {
-		t.Fatalf("did not read the number handed back by that one thread on the screen: %q", out.String())
+		t.Fatalf("expected worker result 2 on stdout, got %q", out.String())
 	}
 }

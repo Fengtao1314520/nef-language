@@ -79,3 +79,75 @@ console.print(xs)
 		t.Fatalf("小数按比较器排序不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 }
+
+// TestSortByStabilityAndLargeList verifies that list.sort_by preserves equal-key order (stable)
+// and handles larger lists efficiently with O(N log N) bottom-up merge sort.
+func TestSortByStabilityAndLargeList(t *testing.T) {
+	got, code := run(t, `
+class Item {
+    key:int
+    seq:int
+}
+
+method by_key(a:Item, b:Item):int {
+    return a.key - b.key
+}
+
+let items:list<Item> = [
+    new Item(key: 2, seq: 1),
+    new Item(key: 1, seq: 2),
+    new Item(key: 2, seq: 3),
+    new Item(key: 1, seq: 4),
+    new Item(key: 2, seq: 5)
+]
+items.sort_by(by_key)
+for (it:Item in items) {
+    console.print(it.key, it.seq)
+}
+
+method asc(a:int, b:int):int {
+    return a - b
+}
+
+let big:list<int> = []
+for (i:int from 0 until 2000) {
+    big.add(2000 - i)
+}
+big.sort_by(asc)
+console.print(big[0], big[999], big[1999])
+`)
+	want := "1 2\n1 4\n2 1\n2 3\n2 5\n1 1000 2000\n"
+	if got != want || code != 0 {
+		t.Fatalf("sort_by stability or large list failed:\n got %q code %d\nwant %q", got, code, want)
+	}
+}
+
+// TestSortByComparatorThrowNoLeak verifies that a throw from the comparator unwinds cleanly
+// and releases the merge-sort scratch buffer via the abandon handler.
+func TestSortByComparatorThrowNoLeak(t *testing.T) {
+	got, code := run(t, `
+method boom(a:int, b:int):int {
+    if (a == 3 || b == 3) {
+        throw (500, "cmp fail")
+    }
+    return a - b
+}
+
+let caught:int = 0
+for (r:int from 0 until 20) {
+    let xs:list<int> = [5, 3, 1, 4, 2]
+    try {
+        xs.sort_by(boom)
+    } catch (c, m, at) {
+        if (c == 500) {
+            caught = caught + 1
+        }
+    }
+}
+console.print(caught)
+`)
+	want := "20\n"
+	if got != want || code != 0 {
+		t.Fatalf("sort_by comparator throw failed:\n got %q code %d\nwant %q", got, code, want)
+	}
+}

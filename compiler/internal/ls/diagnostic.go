@@ -28,6 +28,7 @@ package ls
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -39,6 +40,19 @@ import (
 	"neflang.org/nf/internal/parser"
 	"neflang.org/nf/internal/pkgload"
 )
+
+// sourceOverlay maps normDocKey(path) -> unsaved editor text.
+type sourceOverlay map[string]string
+
+// normDocKey normalizes a file path to a canonical slash-separated key with a lowercased
+// Windows drive letter so dependency graphs, overlays, and import sets match consistently.
+func normDocKey(p string) string {
+	p = filepath.ToSlash(filepath.Clean(p))
+	if len(p) >= 2 && p[1] == ':' {
+		p = strings.ToLower(p[:1]) + p[1:]
+	}
+	return p
+}
 
 // unit is one file taking part in this check pass, carrying its own text lines and token
 // widths.
@@ -114,11 +128,18 @@ func relatedInfo(fe *front, r check.RelatedInfo) (DiagnosticRelatedInformation, 
 // part gets a key in the returned table, even a clean one, so the editor can erase last round's
 // squiggles.
 func Diagnostics(path, text string) map[string][]Diagnostic {
-	fe := frontEnd(path, text)
+	diags, _, _ := diagnosticsWithOverlay(path, text, nil)
+	return diags
+}
+
+// diagnosticsWithOverlay runs Diagnostics using in-memory overlay texts for open imported files,
+// also returning the normalized keys of every encountered import and whether lex/parse failed early.
+func diagnosticsWithOverlay(path, text string, overlay sourceOverlay) (map[string][]Diagnostic, map[string]struct{}, bool) {
+	fe := frontEndWithOverlay(path, text, overlay)
 	out := map[string][]Diagnostic{path: {}}
 	if fe.early != nil {
 		out[path] = []Diagnostic{*fe.early}
-		return out
+		return out, fe.imported, true
 	}
 	checkErrs := fe.checkErrs
 	for _, e := range checkErrs {
@@ -150,7 +171,7 @@ func Diagnostics(path, text string) map[string][]Diagnostic {
 			out[p] = []Diagnostic{}
 		}
 	}
-	return out
+	return out, fe.imported, false
 }
 
 // lowerDiags runs lowering once and turns its positioned refusals into squiggles. The caller
@@ -194,13 +215,22 @@ type front struct {
 	entry     *unit
 	missing   []plain
 	early     *Diagnostic
+	imported  map[string]struct{} // normDocKey of every local or package-facade import encountered
 }
 
 // frontEnd is the single load shared by squiggles, completion and hover: all three want the
 // same text and the same import resolution, and writing it three times would drift.
 func frontEnd(path, text string) *front {
+	return frontEndWithOverlay(path, text, nil)
+}
+
+func frontEndWithOverlay(path, text string, overlay sourceOverlay) *front {
 	entry := &unit{lines: splitLines(text)}
-	fe := &front{units: map[string]*unit{path: entry}, entry: entry}
+	fe := &front{
+		units:    map[string]*unit{path: entry},
+		entry:    entry,
+		imported: map[string]struct{}{},
+	}
 	toks, err := lexer.Lex(text)
 	if err != nil {
 		d := entry.at(errPos(err), errCol(err), errText(err))
@@ -215,7 +245,7 @@ func frontEnd(path, text string) *front {
 		return fe
 	}
 	fe.prog = &check.Program{Entry: path, Files: []*ast.File{f}}
-	fe.missing = loadImports(fe.prog, fe.units, map[string]bool{path: true}, pkgload.New(), f, "")
+	fe.missing = loadImports(fe.prog, fe.units, map[string]bool{normDocKey(path): true}, fe.imported, pkgload.New(), f, "", overlay)
 	// The fact table is kept for lowering's own decision: Diagnostics runs lower only when checking has fully passed.
 	fe.checkErrs, fe.facts = check.RunWithFacts(fe.prog, true)
 	return fe
@@ -245,7 +275,7 @@ type plain struct {
 // the most common case, and what is wanted then is one hint, not a screen full of "no such name
 // xxx". root is the package root this file belongs to (empty for the project's own files), and
 // whole-module imports are resolved by pk.
-func loadImports(prog *check.Program, units map[string]*unit, seen map[string]bool, pk *pkgload.Loader, f *ast.File, root string) []plain {
+func loadImports(prog *check.Program, units map[string]*unit, seen map[string]bool, imported map[string]struct{}, pk *pkgload.Loader, f *ast.File, root string, overlay sourceOverlay) []plain {
 	var missing []plain
 	if prog.PkgRefs == nil {
 		prog.PkgRefs = map[string]string{}
@@ -260,18 +290,20 @@ func loadImports(prog *check.Program, units map[string]*unit, seen map[string]bo
 				missing = append(missing, plain{line: imp.PathPos.Line, col: imp.PathPos.Col, msg: err.Error()})
 				continue
 			}
-			if seen[facade] {
+			fKey := normDocKey(facade)
+			imported[fKey] = struct{}{}
+			if seen[fKey] {
 				continue
 			}
-			if g, u, ok := parseFile(pk, facade); ok {
+			if g, u, ok := parseFile(pk, facade, overlay); ok {
 				g.Path = facade
-				seen[facade] = true
+				seen[fKey] = true
 				prog.PkgRoots[facade] = newRoot
 				units[facade] = u
 				prog.Files = append(prog.Files, g)
-				missing = append(missing, loadImports(prog, units, seen, pk, g, newRoot)...)
+				missing = append(missing, loadImports(prog, units, seen, imported, pk, g, newRoot, overlay)...)
 			} else {
-				seen[facade] = true
+				seen[fKey] = true
 			}
 			continue
 		}
@@ -281,13 +313,17 @@ func loadImports(prog *check.Program, units map[string]*unit, seen map[string]bo
 			continue
 		}
 		target := check.ResolveImportPath(f.Path, imp.Path)
-		if seen[target] {
+		tKey := normDocKey(target)
+		// Record the dependency edge before parseFile so syntax errors in an open imported file
+		// still keep the reverse dependency subscription alive for recovery.
+		imported[tKey] = struct{}{}
+		if seen[tKey] {
 			continue
 		}
-		seen[target] = true
+		seen[tKey] = true
 		bad := plain{line: imp.PathPos.Line, col: imp.PathPos.Col, msg: "cannot read file " + imp.Path}
 
-		g, u, ok := parseFile(pk, target)
+		g, u, ok := parseFile(pk, target, overlay)
 		if !ok {
 			missing = append(missing, bad)
 			continue
@@ -303,18 +339,29 @@ func loadImports(prog *check.Program, units map[string]*unit, seen map[string]bo
 		}
 		units[target] = u
 		prog.Files = append(prog.Files, g)
-		missing = append(missing, loadImports(prog, units, seen, pk, g, root)...)
+		missing = append(missing, loadImports(prog, units, seen, imported, pk, g, next, overlay)...)
 	}
 	return missing
 }
 
-// parseFile reads one source file and runs lex and parse. An unreadable file or a failure
-// returns a false ok: the editor side only wants to know whether this import line has anything
-// to draw.
-func parseFile(pk *pkgload.Loader, path string) (*ast.File, *unit, bool) {
-	src, ok := pk.ReadSource(path)
-	if !ok {
-		return nil, nil, false
+// parseFile reads one source file and runs lex and parse. When overlay contains an open
+// in-memory copy for path, it is always used and never falls back to disk even on syntax error.
+func parseFile(pk *pkgload.Loader, path string, overlay sourceOverlay) (*ast.File, *unit, bool) {
+	var src string
+	if overlay != nil {
+		if mem, ok := overlay[normDocKey(path)]; ok {
+			src = mem
+		} else if disk, ok := pk.ReadSource(path); ok {
+			src = disk
+		} else {
+			return nil, nil, false
+		}
+	} else {
+		disk, ok := pk.ReadSource(path)
+		if !ok {
+			return nil, nil, false
+		}
+		src = disk
 	}
 	toks, lerr := lexer.Lex(src)
 	if lerr != nil {

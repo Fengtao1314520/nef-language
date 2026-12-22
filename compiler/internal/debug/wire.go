@@ -31,10 +31,14 @@ import (
 // Message is one line on that wire. Whichever field is relevant is filled, the rest stay
 // empty.
 type Message struct {
-	Event  string `json:"event,omitempty"`  // ready | stopped | exit
-	Cmd    string `json:"cmd,omitempty"`    // start｜continue｜step｜stack｜locals｜globals｜expand｜breakpoints｜terminate
+	Event  string `json:"event,omitempty"`  // ready | stopped | thread | exit
+	Cmd    string `json:"cmd,omitempty"`    // start | threads | continue | step | pause | stack | locals | globals | evaluate | expand | memory | breakpoints | terminate
 	Reply  bool   `json:"reply,omitempty"`  // true: this is a reply, not a spontaneously reported event
-	Reason string `json:"reason,omitempty"` // breakpoint｜step｜exit
+	Reason string `json:"reason,omitempty"` // breakpoint | step | pause | exception | started | exited | exit
+
+	ThreadID   int          `json:"threadId,omitempty"`   // logical thread ID for events and thread-scoped commands
+	AllThreads bool         `json:"allThreads,omitempty"` // stopped: allThreadsStopped; continue: resume all stopped threads
+	Threads    []ThreadInfo `json:"threads,omitempty"`    // reply to Cmd=="threads"
 
 	Mode  string `json:"mode,omitempty"`  // the three step modes: over | in | out
 	Frame int    `json:"frame,omitempty"` // which frame to inspect

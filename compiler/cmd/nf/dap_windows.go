@@ -46,12 +46,19 @@ import (
 
 var procReadProcessMemo = kernel32.NewProc("ReadProcessMemory")
 
-// procGetThreadID is used by the host callback. The callback is called directly by whichever
-// thread reaches the checkpoint, so asking "who am I" here is enough to recognise a caller that is
-// not the program's own thread.
+// procGetThreadID identifies which OS thread reached a statement checkpoint.
 var procGetThreadID = kernel32.NewProc("GetCurrentThreadId")
 
-// mainThreadID is the program thread's number, written after creating it and before resuming it.
+// procOpenThread and procCloseHandle watch worker threads for exit so finished threads are
+// removed from the live thread table and reported via DAP "thread" exited events.
+var (
+	procOpenThread  = kernel32.NewProc("OpenThread")
+	procCloseHandle = kernel32.NewProc("CloseHandle")
+)
+
+const threadSynchronize = 0x00100000
+
+// mainThreadID is the program's main thread OS ID, written after creating it and before resuming it.
 var mainThreadID atomic.Uintptr
 
 // procReader reads the VirtualAlloc'd block inside this process. It goes through
@@ -185,49 +192,69 @@ func cmdDebuggee(args []string) int {
 			tgt.Statics[int(slot)] = base + uintptr(ji.Img.DataAt) + uintptr(off)
 		}
 	}
-	var mu sync.Mutex  // while stopped, the parent asks for stacks and variables, sharing this state with the callback
-	var wmu sync.Mutex // two writers on one wire: the callback reports a stop, the command side sends replies
+	var mu sync.Mutex  // protects Session and gates; never held during network I/O or blocking waits
+	var wmu sync.Mutex // serializes wire writes across callbacks, exit watchers, and command replies
 	send := func(m debug.Message) {
 		wmu.Lock()
 		defer wmu.Unlock()
 		debug.WriteMessage(conn, m)
 	}
-	resume := make(chan struct{}, 1)
+	gates := map[int]chan struct{}{1: make(chan struct{}, 1)}
 	startGate := make(chan struct{})
 
-	// Host callback: under the Windows calling convention the first three integer arguments are in rcx, rdx and r8,
-	// The host callback: under the Windows calling convention the first three integer arguments
-	// arrive in rcx, rdx and r8, so when the pointer returned by NewCallback is called this side
-	// receives (checkpoint id, this frame's rbp). The throw query carries a different id
-	// (debug.ThrowID); on that path the second and third arguments are "the first byte after the
-	// statement that threw" and "that frame's frame base": the first looks up the existing
-	// checkpoint table for position and function name, the second is the frame the stack and locals
-	// are read from.
-	//
-	// The first thing it does is compare thread numbers: nf dap follows the program's own thread
-	// only. The checkpoint instruction sits in every thread's code,
-	// and answering "is this me" inside the product would cost every thread two more memory reads,
-	// while whether to stop was the host's decision anyway - so the check lives on the callback
-	// side. A caller that is not the program's thread is released immediately: it neither takes the
-	// lock nor writes on the wire, and that thread keeps running.
-	cb := syscall.NewCallback(func(id, arg2, arg3 uintptr) uintptr {
-		if tid, _, _ := procGetThreadID.Call(); tid != mainThreadID.Load() {
-			return 0
+	watchThreadExit := func(logicalID int, osTID uint32) {
+		h, _, _ := syscall.SyscallN(procOpenThread.Addr(), threadSynchronize, 0, uintptr(osTID))
+		if h != 0 {
+			syscall.SyscallN(procWaitForSingle.Addr(), h, waitInfinite)
+			syscall.SyscallN(procCloseHandle.Addr(), h)
 		}
 		mu.Lock()
+		sess.UnregisterThread(logicalID, osTID)
+		delete(gates, logicalID)
+		mu.Unlock()
+		send(debug.Message{Event: "thread", Reason: "exited", ThreadID: logicalID})
+	}
+
+	// Host callback invoked at every statement checkpoint and uncaught throw by any OS thread
+	// executing JIT code (both main and thread.start workers). Each stopped thread parks on its
+	// own capacity-1 channel without ever using Win32 SuspendThread.
+	cb := syscall.NewCallback(func(id, arg2, arg3 uintptr) uintptr {
+		rawTID, _, _ := procGetThreadID.Call()
+		osTID := uint32(rawTID)
+
+		mu.Lock()
+		th, created := sess.EnsureThread(osTID)
+		tid := th.ID
+		if created {
+			gates[tid] = make(chan struct{}, 1)
+		}
 		var act debug.Action
 		if int(id) == debug.ThrowID {
 			top, _ := tgt.SiteAtAddr(arg2)
-			act = sess.OnThrow(top, arg3, tgt.Depth(arg3))
+			act = sess.OnThrowThread(tid, top, arg3, tgt.Depth(arg3))
 		} else {
-			act = sess.OnHit(int(id), arg2, tgt.Depth(arg2))
+			act = sess.OnHitThread(tid, int(id), arg2, tgt.Depth(arg2))
 		}
-		reason := sess.Reason()
-		site, _ := sess.Site()
+		reason := sess.ReasonOf(tid)
+		site, _ := sess.SiteOf(tid)
+		ch := gates[tid]
 		mu.Unlock()
-		if act == debug.Stop {
-			send(debug.Message{Event: "stopped", Reason: reason, File: site.File, Line: site.Line, Col: site.Col})
-			<-resume
+
+		if created {
+			send(debug.Message{Event: "thread", Reason: "started", ThreadID: tid})
+			go watchThreadExit(tid, osTID)
+		}
+		if act == debug.Stop && ch != nil {
+			send(debug.Message{
+				Event:      "stopped",
+				Reason:     reason,
+				ThreadID:   tid,
+				AllThreads: false,
+				File:       site.File,
+				Line:       site.Line,
+				Col:        site.Col,
+			})
+			<-ch
 		}
 		return 0
 	})
@@ -250,6 +277,11 @@ func cmdDebuggee(args []string) int {
 			switch m.Cmd {
 			case "start":
 				close(startGate)
+			case "threads":
+				mu.Lock()
+				threads := sess.Threads()
+				mu.Unlock()
+				send(debug.Message{Cmd: "threads", Reply: true, Threads: threads})
 			case "breakpoints":
 				mu.Lock()
 				verified := sess.SetBreakpoints(normPath(m.File), m.Lines)
@@ -257,12 +289,12 @@ func cmdDebuggee(args []string) int {
 				send(debug.Message{Cmd: "breakpoints", Reply: true, Verified: verified})
 			case "stack":
 				mu.Lock()
-				frames := stackOf(tgt, sess)
+				frames := stackOf(tgt, sess, m.ThreadID)
 				mu.Unlock()
 				send(debug.Message{Cmd: "stack", Reply: true, Frames: frames})
 			case "locals":
 				mu.Lock()
-				vars := localsOf(tgt, sess, m.Frame)
+				vars := localsOf(tgt, sess, m.ThreadID, m.Frame)
 				mu.Unlock()
 				send(debug.Message{Cmd: "locals", Reply: true, Vars: vars})
 			case "globals":
@@ -275,21 +307,36 @@ func cmdDebuggee(args []string) int {
 			case "pause":
 				// Every statement checks back here while running, so the pause flag is visible on the next statement.
 				mu.Lock()
-				sess.Pause()
+				sess.PauseThread(m.ThreadID)
 				mu.Unlock()
 			case "continue":
 				mu.Lock()
-				sess.Continue()
+				resumed := sess.ContinueThread(m.ThreadID, m.AllThreads)
+				var toWake []chan struct{}
+				for _, tid := range resumed {
+					if ch := gates[tid]; ch != nil {
+						toWake = append(toWake, ch)
+					}
+				}
 				mu.Unlock()
-				release(resume)
+				for _, ch := range toWake {
+					release(ch)
+				}
 			case "step":
 				mu.Lock()
-				sess.Step(m.Mode)
+				var ch chan struct{}
+				if sess.StepThread(m.ThreadID, m.Mode) {
+					if th, ok := sess.ThreadState(m.ThreadID); ok {
+						ch = gates[th.ID]
+					}
+				}
 				mu.Unlock()
-				release(resume)
+				if ch != nil {
+					release(ch)
+				}
 			case "evaluate":
 				mu.Lock()
-				value, found := evaluateOf(tgt, sess, m.Frame, m.Name)
+				value, found := evaluateOf(tgt, sess, m.ThreadID, m.Frame, m.Name)
 				mu.Unlock()
 				send(debug.Message{Cmd: "evaluate", Reply: true, Value: value, Found: found})
 			case "expand":
@@ -327,6 +374,9 @@ func cmdDebuggee(args []string) int {
 		return 1
 	}
 	mainThreadID.Store(uintptr(tid))
+	mu.Lock()
+	sess.RegisterMain(tid)
+	mu.Unlock()
 	syscall.SyscallN(procResumeThread.Addr(), uintptr(th))
 	// A normal program termination calls ExitProcess itself and takes the whole process with it; reaching the two lines below means it returned on its own.
 	syscall.SyscallN(procWaitForSingle.Addr(), uintptr(th), waitInfinite)
@@ -360,13 +410,14 @@ func normPath(p string) string {
 // for. The top frame uses the position of the checkpoint that stopped: a return address says
 // where execution continues in the CALLER, so looking it up would report the previous line as
 // the current position.
-func stackOf(tgt *debug.Target, sess *debug.Session) []debug.FrameInfo {
-	if !sess.Stopped() {
+func stackOf(tgt *debug.Target, sess *debug.Session, tid int) []debug.FrameInfo {
+	th, ok := sess.ThreadState(tid)
+	if !ok || !th.Stopped {
 		return nil
 	}
-	top, _ := sess.Site()
+	top, _ := sess.SiteOf(th.ID)
 	var out []debug.FrameInfo
-	for _, f := range tgt.Stack(sess.RBP, top) {
+	for _, f := range tgt.Stack(th.RBP, top) {
 		out = append(out, debug.FrameInfo{ID: f.Number, Name: f.Name, File: f.File, Line: f.Line, Col: f.Col})
 	}
 	// The frame above the top-level statements' `nef.top.<path>` belongs to the runtime
@@ -382,13 +433,14 @@ func stackOf(tgt *debug.Target, sess *debug.Session) []debug.FrameInfo {
 	return out
 }
 
-// localsOf returns the current values of the names in frame n.
-func localsOf(tgt *debug.Target, sess *debug.Session, n int) []debug.VarInfo {
-	if !sess.Stopped() {
+// localsOf returns the current values of the names in frame n of thread tid.
+func localsOf(tgt *debug.Target, sess *debug.Session, tid, n int) []debug.VarInfo {
+	th, ok := sess.ThreadState(tid)
+	if !ok || !th.Stopped {
 		return nil
 	}
-	top, _ := sess.Site()
-	frames := tgt.Stack(sess.RBP, top)
+	top, _ := sess.SiteOf(th.ID)
+	frames := tgt.Stack(th.RBP, top)
 	if n < 0 || n >= len(frames) {
 		return nil
 	}
@@ -419,12 +471,13 @@ func compoundType(t string) bool {
 // static slots if the frame has no such name, and say "unknown" if neither side knows it.
 // Expressions cannot be evaluated - that would mean running the checker and the lowering at the
 // moment of the stop, and this version has no such thing.
-func evaluateOf(tgt *debug.Target, sess *debug.Session, n int, name string) (string, bool) {
-	if !sess.Stopped() {
+func evaluateOf(tgt *debug.Target, sess *debug.Session, tid, n int, name string) (string, bool) {
+	th, ok := sess.ThreadState(tid)
+	if !ok || !th.Stopped {
 		return "", false
 	}
-	top, _ := sess.Site()
-	frames := tgt.Stack(sess.RBP, top)
+	top, _ := sess.SiteOf(th.ID)
+	frames := tgt.Stack(th.RBP, top)
 	if n < 0 || n >= len(frames) {
 		return "", false
 	}

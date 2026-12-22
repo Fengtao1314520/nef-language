@@ -1443,7 +1443,7 @@ func (c *fc) mapStore(recv, key, val ir.Val, hasVal bool, vt check.Type, keySrc 
 		}
 		c.f.Emit(&ir.Store{Base: vp, Off: 0, S: val, T: c.rt(vt)})
 	}
-	if c.argOwnedByCaller(keySrc, kt) {
+	if c.argOwnedByCaller(keySrc, kt) || (kt.Kind == check.Str && !staticText(keySrc, kt) && !isStaticIRVal(key)) {
 		if err := c.releaseIfAny(key, kt); err != nil {
 			return err
 		}
@@ -2518,7 +2518,7 @@ func (c *fc) claim(slot ir.Val, x *ast.Decl, t check.Type, copied bool) (own, bo
 		return own{}, false
 	}
 	if !copied && !c.fresh(x.Value, t) && !c.takenFromCell(x.Value, t) && !c.takenFromField(x.Value) &&
-		!c.handedBack(x.Value) && !staticText(x.Value, t) {
+		!c.handedBack(x.Value) && !staticText(x.Value, t) && !c.movedFrom(x.Value) {
 		return own{}, false
 	}
 	d, err := c.l.descOf(t)
@@ -2526,6 +2526,29 @@ func (c *fc) claim(slot ir.Val, x *ast.Decl, t check.Type, copied bool) (own, bo
 		return own{}, false
 	}
 	return own{slot: slot, desc: d, name: x.NameText, direct: t.Kind == check.Str, closer: closerOf(t)}, true
+}
+
+// isStaticIRVal reports whether `v` is a compile-time constant or static string pool literal.
+func isStaticIRVal(v ir.Val) bool {
+	switch v.(type) {
+	case ir.K, ir.S:
+		return true
+	}
+	return false
+}
+
+// movedFrom reports whether `e` (after stripping any `as` conversions) names an owned variable
+// whose ownership was statically moved out and not retained by a non-consuming callee.
+func (c *fc) movedFrom(e ast.Expr) bool {
+	n, ok := unwrappedConvert(e).(*ast.Name)
+	if !ok {
+		return false
+	}
+	b, ok := c.l.f.Binds[n]
+	if !ok || b.Decl == nil || b.Param != nil || b.Decl.Shared {
+		return false
+	}
+	return c.l.f.Moved[b.Decl] && !c.l.f.Consumed[b.Decl]
 }
 
 // staticText reports whether `e` is a static string literal (`let s:string = "abc"`).

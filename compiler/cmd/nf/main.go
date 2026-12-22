@@ -100,9 +100,14 @@ func run(args []string) int {
 
 func cmdCheck(args []string) int {
 	format := "text"
+	lint := false
 	var checkArgs []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--lint" {
+			lint = true
+			continue
+		}
 		if arg == "--format" {
 			if i+1 >= len(args) {
 				fmt.Fprintln(os.Stderr, "--format requires a value (text or json)")
@@ -157,8 +162,13 @@ func cmdCheck(args []string) int {
 	}
 	errs := check.Run(prog)
 	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Error() < errs[j].Error() })
+	var warns []*check.Error
+	if lint {
+		warns = check.Lint(prog)
+		sort.SliceStable(warns, func(i, j int) bool { return warns[i].Error() < warns[j].Error() })
+	}
 	if format == "json" {
-		report := newCheckReport(entry, len(errs))
+		report := newCheckReport(entry, len(errs)+len(warns))
 		report.FilesChecked = len(prog.Files)
 		for _, e := range errs {
 			related := make([]checkRelated, 0, len(e.Related))
@@ -181,7 +191,28 @@ func cmdCheck(args []string) int {
 				Related:  related,
 			})
 		}
-		report.ErrorCount = len(report.Diagnostics)
+		report.ErrorCount = len(errs)
+		for _, w := range warns {
+			related := make([]checkRelated, 0, len(w.Related))
+			for _, r := range w.Related {
+				related = append(related, checkRelated{
+					File:    filepath.ToSlash(r.File),
+					Line:    r.Line,
+					Col:     r.Col,
+					Message: r.Msg,
+				})
+			}
+			report.Diagnostics = append(report.Diagnostics, checkDiagnostic{
+				Stage:    "lint",
+				Severity: "warning",
+				Code:     extractDiagCode(w.Msg),
+				File:     filepath.ToSlash(w.File),
+				Line:     w.Line,
+				Col:      w.Col,
+				Message:  w.Msg,
+				Related:  related,
+			})
+		}
 		if err := writeCheckReport(report); err != nil {
 			fmt.Fprintf(os.Stderr, "cannot write JSON report: %v\n", err)
 			return 1
@@ -193,6 +224,15 @@ func cmdCheck(args []string) int {
 	}
 	for _, e := range errs {
 		fmt.Fprintln(os.Stderr, e.Error())
+		for _, r := range e.Related {
+			fmt.Fprintf(os.Stderr, "  note: %s:%d:%d: %s\n", filepath.ToSlash(r.File), r.Line, r.Col, r.Msg)
+		}
+	}
+	for _, w := range warns {
+		fmt.Fprintf(os.Stderr, "%s:%d:%d: warning: %s\n", filepath.ToSlash(w.File), w.Line, w.Col, w.Msg)
+		for _, r := range w.Related {
+			fmt.Fprintf(os.Stderr, "  note: %s:%d:%d: %s\n", filepath.ToSlash(r.File), r.Line, r.Col, r.Msg)
+		}
 	}
 	if len(errs) > 0 {
 		fmt.Fprintf(os.Stderr, "found %d error(s)\n", len(errs))

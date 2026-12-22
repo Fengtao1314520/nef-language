@@ -200,3 +200,44 @@ console.print(length(log), log[0])
 		t.Fatalf("shared 那一个名字的覆盖不对：\n got %q 码 %d\nwant %q", got, code, want)
 	}
 }
+
+// TestDictOverwriteStringKeyNoLeak verifies that overwriting an existing dict<string, T>
+// entry using a local string variable key releases the extra retained key reference.
+func TestDictOverwriteStringKeyNoLeak(t *testing.T) {
+	const tmpl = `let d:dict<string, int> = {}
+for (i:int from 0 until @N@) {
+    let raw:string = "key:val"
+    let key:string = raw.slice(0, 3)
+    d[key] = i
+}
+console.print(d["key"])
+`
+	const few, many = 100, 1000
+	a := heapAt(t, strings.ReplaceAll(tmpl, "@N@", "100"))
+	b := heapAt(t, strings.ReplaceAll(tmpl, "@N@", "1000"))
+	if slope := float64(b-a) / float64(many-few); slope >= 4 {
+		t.Fatalf("dict overwrite with local string key leaked %g bytes/iter", slope)
+	}
+}
+
+// TestUnboxMovedObjectNoLeak verifies that unboxing a moved object handle transfers ownership
+// to the destination variable so the unboxed instance is freed at scope exit.
+func TestUnboxMovedObjectNoLeak(t *testing.T) {
+	const tmpl = `class Box {
+    v:int
+}
+for (i:int from 0 until @N@) {
+    let xs:list<object> = [new Box(v: i) as object]
+    let own:object = xs.remove_at(0)
+    let back:Box = own as Box
+    let _:int = back.v
+}
+console.print("ok")
+`
+	const few, many = 100, 1000
+	a := heapAt(t, strings.ReplaceAll(tmpl, "@N@", "100"))
+	b := heapAt(t, strings.ReplaceAll(tmpl, "@N@", "1000"))
+	if slope := float64(b-a) / float64(many-few); slope >= 4 {
+		t.Fatalf("unboxing moved object leaked %g bytes/iter", slope)
+	}
+}

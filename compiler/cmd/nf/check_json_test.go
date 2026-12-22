@@ -201,3 +201,43 @@ func TestCheckFormatFlagValidationAndPlacement(t *testing.T) {
 		t.Fatalf("default text contract changed: stdout %q stderr %q exit %d", stdout, stderr, code)
 	}
 }
+
+func TestCheckTextRelatedAndLint(t *testing.T) {
+	dir := t.TempDir()
+	moveErr := writeCheckSource(t, dir, "move_err.nf", "let xs:list<int> = [1]\nlet ys:list<int> = xs\nconsole.print(length(xs))\n")
+	stdout, stderr, code := runCheckCaptured(t, moveErr)
+	if code != 1 || stdout != "" {
+		t.Fatalf("expected exit 1 and empty stdout, got %d %q", code, stdout)
+	}
+	if !strings.Contains(stderr, "  note: ") || !strings.Contains(stderr, "found 1 error(s)") {
+		t.Fatalf("expected indented related note in text mode, got:\n%s", stderr)
+	}
+
+	dupConst := writeCheckSource(t, dir, "dup_const.nf", "const A:int = 10\nconst B:int = 10\nconsole.print(A, B)\n")
+	// Without --lint, no warning is emitted and exit is 0.
+	stdout, stderr, code = runCheckCaptured(t, dupConst)
+	if code != 0 || stderr != "" || stdout != "checked 1 file(s)\n" {
+		t.Fatalf("without --lint: stdout %q stderr %q exit %d", stdout, stderr, code)
+	}
+	// With --lint in text mode, warning is non-blocking (exit 0).
+	stdout, stderr, code = runCheckCaptured(t, "--lint", dupConst)
+	if code != 0 || stdout != "checked 1 file(s)\n" {
+		t.Fatalf("with --lint text: stdout %q stderr %q exit %d", stdout, stderr, code)
+	}
+	if !strings.Contains(stderr, "warning: duplicate const value 10") || !strings.Contains(stderr, "  note: ") {
+		t.Fatalf("expected warning + note on stderr, got:\n%s", stderr)
+	}
+	// With --lint in JSON mode, warning has severity="warning" and error_count remains 0 (exit 0).
+	stdout, stderr, code = runCheckCaptured(t, dupConst, "--lint", "--format", "json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("with --lint json: stderr %q exit %d", stderr, code)
+	}
+	report := decodeCheckReport(t, stdout)
+	if report.ErrorCount != 0 || len(report.Diagnostics) != 1 {
+		t.Fatalf("unexpected lint json report: %+v", report)
+	}
+	d := report.Diagnostics[0]
+	if d.Stage != "lint" || d.Severity != "warning" || len(d.Related) != 1 {
+		t.Fatalf("unexpected lint diagnostic: %+v", d)
+	}
+}

@@ -60,17 +60,95 @@ type refSite struct {
 // counts the declaration itself. An unrecognised name, or a standard-library or built-in name
 // (no declaration written in source), returns nothing.
 func References(path, text string, at Position, includeDecl bool) []Location {
-	sym, prog, facts, ok := symbolUnderCursor(path, text, at)
+	return referencesWithWorkspace(path, text, at, includeDecl, nil, nil)
+}
+
+func referencesWithWorkspace(path, text string, at Position, includeDecl bool, overlay sourceOverlay, workspace map[string]string) []Location {
+	sym, prog, facts, ok := symbolUnderCursorWithOverlay(path, text, at, overlay)
 	if !ok {
 		return nil
 	}
-	sites := collectSites(prog, facts, path, text, sym, includeDecl)
-	return sitesToLocations(sites, path, text)
+	sites, texts := collectWorkspaceSites(path, text, sym, prog, facts, includeDecl, overlay, workspace)
+	return sitesToLocationsWithTexts(sites, texts)
+}
+
+func collectWorkspaceSites(path, text string, sym symbol, prog *check.Program, facts *check.Facts, includeDecl bool, overlay sourceOverlay, workspace map[string]string) ([]refSite, map[string]string) {
+	texts := map[string]string{path: text}
+	for k, v := range workspace {
+		texts[k] = v
+	}
+	type siteKey struct {
+		file string
+		line int
+		col  int
+		name string
+	}
+	seen := map[siteKey]bool{}
+	var out []refSite
+	addAll := func(list []refSite) {
+		for _, s := range list {
+			sk := siteKey{file: normDocKey(s.file), line: s.line, col: s.col, name: s.name}
+			if seen[sk] {
+				continue
+			}
+			seen[sk] = true
+			out = append(out, s)
+		}
+	}
+	addAll(collectSites(prog, facts, path, text, sym, includeDecl))
+
+	if sym.kind == symLocal || len(workspace) == 0 {
+		return out, texts
+	}
+	curKey := normDocKey(path)
+	declKey := ""
+	if sym.file != "" {
+		declKey = normDocKey(sym.file)
+	}
+	wPaths := make([]string, 0, len(workspace))
+	for wp := range workspace {
+		wPaths = append(wPaths, wp)
+	}
+	sort.Strings(wPaths)
+	for _, wp := range wPaths {
+		if normDocKey(wp) == curKey {
+			continue
+		}
+		wt := workspace[wp]
+		if !strings.Contains(wt, "import") {
+			continue
+		}
+		fe := frontEndWithOverlay(wp, wt, overlay)
+		if fe.early != nil || fe.prog == nil || fe.facts == nil {
+			continue
+		}
+		_, importsCur := fe.imported[curKey]
+		importsDecl := declKey != "" && func() bool { _, ok := fe.imported[declKey]; return ok }()
+		if !importsCur && !importsDecl {
+			continue
+		}
+		addAll(collectSites(fe.prog, fe.facts, wp, wt, sym, includeDecl))
+	}
+	return out, texts
+}
+
+func sameGlobalDecl(sym symbol, declFile string, decl *ast.Decl) bool {
+	if decl == nil {
+		return false
+	}
+	if decl == sym.node {
+		return true
+	}
+	return sym.file != "" && normDocKey(declFile) == normDocKey(sym.file) && decl.Where() == sym.at
 }
 
 // symbolUnderCursor recognises the name under the cursor as a symbol, also returning this
 // run's program and conclusion tables.
 func symbolUnderCursor(path, text string, at Position) (symbol, *check.Program, *check.Facts, bool) {
+	return symbolUnderCursorWithOverlay(path, text, at, nil)
+}
+
+func symbolUnderCursorWithOverlay(path, text string, at Position, overlay sourceOverlay) (symbol, *check.Program, *check.Facts, bool) {
 	e, ok := edgeOf(text, at)
 	if !ok {
 		return symbol{}, nil, nil, false
@@ -85,10 +163,11 @@ func symbolUnderCursor(path, text string, at Position) (symbol, *check.Program, 
 	if name == "" {
 		return symbol{}, nil, nil, false
 	}
-	prog, facts := inspect(path, text)
-	if facts == nil {
+	fe := frontEndWithOverlay(path, text, overlay)
+	if fe.early != nil || fe.facts == nil {
 		return symbol{}, nil, nil, false
 	}
+	prog, facts := fe.prog, fe.facts
 	ln, bc := at.Line+1, e.word+1
 	if sym, ok := declSymbolAt(prog, facts, path, text, ln, bc, name); ok {
 		return sym, prog, facts, true
@@ -657,17 +736,25 @@ func collectSites(prog *check.Program, facts *check.Facts, entry, text string, s
 // not matter, columns are converted to UTF-16 against that file's line text. The file in hand
 // uses the text the editor pushed; the copy on disk may be the version from the last save.
 func sitesToLocations(sites []refSite, entry, text string) []Location {
+	return sitesToLocationsWithTexts(sites, map[string]string{entry: text})
+}
+
+func sitesToLocationsWithTexts(sites []refSite, texts map[string]string) []Location {
 	if len(sites) == 0 {
 		return nil
 	}
-	lines := map[string][]string{entry: splitLines(text)}
+	lines := map[string][]string{}
+	for p, src := range texts {
+		lines[normDocKey(p)] = splitLines(src)
+	}
 	out := make([]Location, 0, len(sites))
 	for _, site := range sites {
-		ls, ok := lines[site.file]
+		k := normDocKey(site.file)
+		ls, ok := lines[k]
 		if !ok {
 			src, _ := pkgload.New().ReadSource(site.file)
 			ls = splitLines(src)
-			lines[site.file] = ls
+			lines[k] = ls
 		}
 		if site.line < 1 || site.line > len(ls) {
 			continue
@@ -789,7 +876,7 @@ func (w *refWalk) walkFile(f *ast.File) {
 			case symType:
 				match = nm.TypeNm == sym.key
 			case symGlobal:
-				match = nm.Decl != nil && nm.Decl == sym.node
+				match = sameGlobalDecl(sym, nm.From, nm.Decl)
 			}
 			if match {
 				w.addAt(in.Pos, in.Name)
@@ -855,7 +942,7 @@ func (w *refWalk) walkFile(f *ast.File) {
 			w.declTypeSym(n.Pos, n.NameText, key)
 			w.walkType(n.Typ)
 		case *ast.Decl:
-			if w.withDecl && sym.kind == symGlobal && n == sym.node {
+			if w.withDecl && sym.kind == symGlobal && sameGlobalDecl(sym, w.file, n) {
 				if np, ok := namePosAfter(w.toks, n.Pos); ok {
 					w.addAt(np, n.NameText)
 				}
@@ -1151,10 +1238,10 @@ func (w *refWalk) walkExpr(e ast.Expr) {
 // declaration's file and position recorded in the import table.
 func (w *refWalk) globalUseMatch(n *ast.Name, b check.Bind) bool {
 	if b.Decl != nil {
-		return b.Decl == w.sym.node
+		return sameGlobalDecl(w.sym, w.file, b.Decl)
 	}
 	nm, ok := w.facts.Imported[check.NameKey(w.file, n.Text)]
-	return ok && nm.From == w.sym.file && nm.At == w.sym.at
+	return ok && normDocKey(nm.From) == normDocKey(w.sym.file) && nm.At == w.sym.at
 }
 
 // typeNameUse records one written type name (the one after a struct literal or new, the one

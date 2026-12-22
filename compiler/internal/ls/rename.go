@@ -49,7 +49,11 @@ func PrepareRename(path, text string, at Position) *Range {
 // or a result that does not compile. A program that already does not compile gets no after-check
 // (there is no clean baseline to compare against); only the first two refusals apply.
 func Rename(path, text string, at Position, newName string) (*WorkspaceEdit, string) {
-	sym, prog, facts, ok := symbolUnderCursor(path, text, at)
+	return renameWithWorkspace(path, text, at, newName, nil, nil)
+}
+
+func renameWithWorkspace(path, text string, at Position, newName string, overlay sourceOverlay, workspace map[string]string) (*WorkspaceEdit, string) {
+	sym, prog, facts, ok := symbolUnderCursorWithOverlay(path, text, at, overlay)
 	if !ok {
 		return nil, "no source declaration for this name; rename refused"
 	}
@@ -59,7 +63,7 @@ func Rename(path, text string, at Position, newName string) (*WorkspaceEdit, str
 	if msg := checkNewName(newName); msg != "" {
 		return nil, msg
 	}
-	sites := collectSites(prog, facts, path, text, sym, true)
+	sites, texts := collectWorkspaceSites(path, text, sym, prog, facts, true, overlay, workspace)
 	if len(sites) == 0 {
 		return nil, "this name has no declaration in source and cannot be renamed"
 	}
@@ -69,11 +73,16 @@ func Rename(path, text string, at Position, newName string) (*WorkspaceEdit, str
 		}
 	}
 
-	// Each site becomes one edit. The current file uses the text pushed by the editor; other files are read from disk.
-	texts := map[string]string{path: text}
 	changes := map[string][]TextEdit{}
 	for _, site := range sites {
 		src, have := texts[site.file]
+		if !have && overlay != nil {
+			if mem, ok := overlay[normDocKey(site.file)]; ok {
+				texts[site.file] = mem
+				src = mem
+				have = true
+			}
+		}
 		if !have {
 			s, ok := pkgload.New().ReadSource(site.file)
 			if !ok {

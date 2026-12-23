@@ -40,7 +40,7 @@
 
 ## interface
 
-- 接口体内字段和方法声明都能写。方法声明不写 `method`，只写签名：`add(v:float):float`。写上这个关键字就是编译错误。
+- 接口体内字段和方法声明都能写。方法声明统一写 `method`（与 `class` 保持一致），只写签名不写函数体：`method add(v:float):float`。省略 `method` 是编译错误。
 - `base` 后面只跟一个 `interface`。`interface` 自身可以再 `base` 另一个接口，字段与方法声明一并继承过来。
 - 继承下来的字段自动拥有，实现者体内不再重写。
 - 声明的每个方法都必须写出实现，漏一个是编译错误；参数名、参数类型、参数个数与返回类型这四项都要与声明完全一致。接口声明 `add(v:float):float`，实现写成 `add(value:float):float`，参数名与声明不一致，同样是编译错误。这样只看接口声明就能确定调用怎么写，不必查看实现。
@@ -89,8 +89,8 @@ console.print(xs[1], length(xs))   // 乙 2
 | --- | --- |
 | 可见性 | 字段没有内外之分，定义了就能读能改，不设 `public` 与 `private`。跨文件的可见性靠 `export` 决定 |
 | 自引用 | 字段不能引用自己所在的类型：`struct Node { next:Node }` 是编译错误，这样的定义无法确定宽度 |
-| 构造函数 | 没有。`new C()` 之后所有字段一律取该类型的默认值（`0`、`0.0`、`false`、`null`）。`new C(r: 2.0)` 这种按名称给出初值的写法，字段较多时才有意义：**传入的是可变的那一种就立即交出**，原来的名称随之失效（与装入容器时遵循同一条规则）；传入文本是共用同一块，传入值类型是整份拷贝，原来的名称照常可以使用 |
-| 初值写法 | 在括号里按名称给出：`new Circle(r: 2.0, name: "大圆")`。使用了这种形式就必须给齐所有字段 |
+| 构造函数 | 没有。`new C()` 之后所有字段一律取该类型的默认值（`0`、`0.0`、`false`、`null`）。`new C(r: 2.0)` 这种按名称给出初值的写法支持部分字段按名初始化，未填写字段取默认值：**传入的是可变的那一种就立即交出**，原来的名称随之失效（与装入容器时遵循同一条规则）；传入文本是共用同一块，传入值类型是整份拷贝，原来的名称照常可以使用 |
+| 初值写法 | 在括号里按名称给出：`new Circle(r: 2.0, name: "大圆")` 或只写部分字段 `new Circle(r: 2.0)` |
 | 构造值写法 | `new` 只用在 `class` 上，`struct` 用字面量 |
 | 判空 | 字段读出的默认值是 `null` 时，使用之前要先判断 |
 
@@ -161,7 +161,7 @@ console.print(noneOf(1))    // 报：cannot infer type parameter 'Element' for '
 
 ```nf-bad
 interface Display {
-    show<Item>(v:Item):Item    // 报：interface method declaration cannot have type parameters
+    method show<Item>(v:Item):Item    // 报：interface method declaration cannot have type parameters
 }
 ```
 

@@ -880,17 +880,18 @@ func (c *fc) listLit(x *ast.ListLit, t check.Type) (ir.Val, check.Type, error) {
 // handle method lowered via `stdContainer`.
 func containerAction(name string) bool {
 	switch name {
-	case "length", "list.add", "list.remove", "list.sort", "list.sort_by", "list.index_of",
+	case "length", "list.add", "list.remove", "list.sort", "list.sort_by", "list.index_of", "list.contains",
 		"list.first", "list.last", "list.clear",
 		"list.reverse", "list.add_all", "list.to_set", "list.slice", "list.insert_at", "list.remove_at",
-		"dict.set", "dict.remove", "dict.contains", "dict.keys", "dict.values", "dict.get", "dict.take",
-		"hashset.add", "hashset.remove", "hashset.contains",
+		"dict.set", "dict.remove", "dict.contains", "dict.keys", "dict.values", "dict.get", "dict.take", "dict.clear",
+		"hashset.add", "hashset.remove", "hashset.contains", "hashset.clear",
 		"hashset.union", "hashset.intersect", "hashset.difference",
 		"bytes.slice", "bytes.to_base64",
 		"socket.send", "socket.send_all", "socket.recv_into", "socket.peer_address",
 		"socket.close", "listener.accept", "listener.close",
 		"process.wait", "process.close",
 		"httpstream.read", "httpstream.header", "httpstream.header_all", "httpstream.close",
+		"filereader.read_line", "filereader.close",
 		"response.header", "response.header_all",
 		"thread.wait", "thread.number":
 		return true
@@ -904,9 +905,9 @@ func containerAction(name string) bool {
 // borrows its key and releases an unused default value directly.
 func stdBorrowsArgs(name string) bool {
 	switch name {
-	case "list.add", "list.remove", "dict.set", "dict.remove", "dict.contains", "dict.take",
-		"hashset.add", "hashset.remove", "hashset.contains",
-		"list.sort", "list.index_of", "dict.keys", "dict.values",
+	case "list.add", "list.remove", "dict.set", "dict.remove", "dict.contains", "dict.take", "dict.clear",
+		"hashset.add", "hashset.remove", "hashset.contains", "hashset.clear",
+		"list.sort", "list.index_of", "list.contains", "dict.keys", "dict.values",
 		"list.first", "list.last", "list.clear",
 		"list.reverse", "list.add_all", "list.to_set", "list.slice", "list.insert_at", "list.remove_at",
 		"hashset.union", "hashset.intersect", "hashset.difference",
@@ -1014,7 +1015,8 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		c.f.Emit(&ir.Call{Fn: "@list_sort_by", Args: []ir.Val{recv, fn, ir.K(way)},
 			FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}})
 		return nil, t, nil
-	case "list.index_of":
+	case "list.index_of", "list.contains":
+		cOuter, cFrom := c.openWindow()
 		v, vt, err := c.expr(x.Args[0])
 		if err != nil {
 			return nil, t, err
@@ -1027,6 +1029,12 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@list_index_of",
 			Args: []ir.Val{recv, c.bitsOf(v, vt), ir.K(same)},
 			FT:   []ir.T{ir.TInt, ir.TInt, ir.TInt}, RT: ir.TInt})
+		c.closeWindow(cOuter, cFrom)
+		if ref.Std == "list.contains" {
+			has := c.f.Temp()
+			c.f.Emit(&ir.Cmp{Op: ">=", D: has, A: d, B: ir.K(0), T: ir.TInt})
+			return has, t, nil
+		}
 		return d, t, nil
 	case "dict.keys", "dict.values":
 		which := check.Type{}
@@ -1090,17 +1098,59 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		c.f.Emit(&ir.Jump{To: loop})
 		c.f.Emit(&ir.Lbl{At: done})
 		return nil, t, nil
+	case "dict.clear", "hashset.clear":
+		var keyT, valT check.Type
+		if len(rt.Args) > 0 {
+			keyT = rt.Args[0]
+		}
+		if ref.Std == "dict.clear" && len(rt.Args) > 1 {
+			valT = rt.Args[1]
+		}
+		if reclaimable(keyT) || (ref.Std == "dict.clear" && reclaimable(valT)) {
+			cur := c.f.Temp()
+			c.f.Emit(&ir.Load{D: cur, Base: recv, Off: runtime.CellData, T: ir.TInt})
+			top, done := c.f.Fresh(), c.f.Fresh()
+			c.f.Emit(&ir.Lbl{At: top})
+			bk := c.f.Temp()
+			c.f.Emit(&ir.Call{D: bk, HasD: true, Fn: "@map_next",
+				Args: []ir.Val{recv, cur}, FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+			c.f.Emit(&ir.Jz{V: bk, To: done})
+			c.f.Emit(&ir.Bin{Op: "+", D: cur, A: bk, B: ir.K(runtime.BucketPad), T: ir.TInt})
+			if reclaimable(keyT) {
+				k := c.f.Temp()
+				c.f.Emit(&ir.Load{D: k, Base: bk, Off: runtime.BucketKey, T: ir.TInt})
+				if err := c.releaseIfAny(k, keyT); err != nil {
+					return nil, t, err
+				}
+			}
+			if ref.Std == "dict.clear" && reclaimable(valT) {
+				v := c.f.Temp()
+				c.f.Emit(&ir.Load{D: v, Base: bk, Off: runtime.BucketVal, T: ir.TInt})
+				if err := c.releaseIfAny(v, valT); err != nil {
+					return nil, t, err
+				}
+			}
+			c.f.Emit(&ir.Jump{To: top})
+			c.f.Emit(&ir.Lbl{At: done})
+		}
+		c.f.Emit(&ir.Call{Fn: "@map_clear", Args: []ir.Val{recv}, FT: []ir.T{ir.TInt}})
+		return nil, t, nil
+		// Read-only borrow: list.slice, bytes.slice, socket.recv_into, dict.get.
 	case "dict.get":
 		// Borrow `key`; if present, release the unused `default` value and return the table entry,
 		// otherwise return `default`. Disable outer temporary tracking because `d` merges two slots.
 		defer c.noBorrow()()
-		kv, kt, err := c.expr(x.Args[0])
+		if err := c.preEvalArgs(x, ref); err != nil {
+			return nil, t, err
+		}
+		args := orderedExprs(x, ref)
+		kv, kt, err := c.expr(args[0])
 		if err != nil {
 			return nil, t, err
 		}
 		c.guardNotNull(kv)
 		key := c.bitsOf(kv, kt)
-		dv, dt, err := c.expr(x.Args[1])
+		dv, dt, err := c.expr(args[1])
 		if err != nil {
 			return nil, t, err
 		}
@@ -1172,11 +1222,15 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 			FT:   []ir.T{ir.TInt, ir.TInt, ir.TInt, ir.TInt}, RT: ir.TInt})
 		return d, t, nil
 	case "list.slice":
-		lo, _, err := c.expr(x.Args[0])
+		if err := c.preEvalArgs(x, ref); err != nil {
+			return nil, t, err
+		}
+		args := orderedExprs(x, ref)
+		lo, _, err := c.expr(args[0])
 		if err != nil {
 			return nil, t, err
 		}
-		hi, _, err := c.expr(x.Args[1])
+		hi, _, err := c.expr(args[1])
 		if err != nil {
 			return nil, t, err
 		}
@@ -1189,11 +1243,15 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 			FT:   []ir.T{ir.TInt, ir.TInt, ir.TInt, ir.TInt, ir.TInt}, RT: ir.TInt})
 		return d, t, nil
 	case "bytes.slice":
-		lo, _, err := c.expr(x.Args[0])
+		if err := c.preEvalArgs(x, ref); err != nil {
+			return nil, t, err
+		}
+		args := orderedExprs(x, ref)
+		lo, _, err := c.expr(args[0])
 		if err != nil {
 			return nil, t, err
 		}
-		hi, _, err := c.expr(x.Args[1])
+		hi, _, err := c.expr(args[1])
 		if err != nil {
 			return nil, t, err
 		}
@@ -1263,6 +1321,14 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		// the already-closed handle as a no-op.
 		c.f.Emit(&ir.Call{Fn: "@http_stream_close", Args: []ir.Val{recv}, FT: []ir.T{ir.TInt}})
 		return nil, t, nil
+	case "filereader.read_line":
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@file_reader_line", Args: []ir.Val{recv},
+			FT: []ir.T{ir.TInt}, RT: ir.TInt})
+		return d, t, nil
+	case "filereader.close":
+		c.f.Emit(&ir.Call{Fn: "@file_reader_close", Args: []ir.Val{recv}, FT: []ir.T{ir.TInt}})
+		return nil, t, nil
 	case "listener.accept":
 		d := c.f.Temp()
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@net_accept", Args: []ir.Val{recv},
@@ -1275,7 +1341,11 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		} else if ref.Std == "socket.recv_into" {
 			fn = "@net_recv_into"
 		}
-		blk, _, err := c.expr(x.Args[0])
+		if err := c.preEvalArgs(x, ref); err != nil {
+			return nil, t, err
+		}
+		argsExpr := orderedExprs(x, ref)
+		blk, _, err := c.expr(argsExpr[0])
 		if err != nil {
 			return nil, t, err
 		}
@@ -1285,8 +1355,8 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		if ref.Std == "socket.recv_into" {
 			// Optional byte offset defaults to 0.
 			var off ir.Val = ir.K(0)
-			if len(x.Args) > 1 {
-				off, _, err = c.expr(x.Args[1])
+			if len(argsExpr) > 1 && argsExpr[1] != nil {
+				off, _, err = c.expr(argsExpr[1])
 				if err != nil {
 					return nil, t, err
 				}
@@ -1328,20 +1398,24 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 			FT: []ir.T{ir.TInt}, RT: ir.TInt})
 		return d, t, nil
 	case "list.insert_at":
-		at, _, err := c.expr(x.Args[0])
-		if err != nil {
-			return nil, t, err
-		}
 		insOuter, insFrom := c.openWindow()
-		v, vt, err := c.expr(x.Args[1])
+		if err := c.preEvalArgs(x, ref); err != nil {
+			return nil, t, err
+		}
+		args := orderedExprs(x, ref)
+		at, _, err := c.expr(args[0])
 		if err != nil {
 			return nil, t, err
 		}
-		v, err = c.cellValue(v, vt, x.Args[1])
+		v, vt, err := c.expr(args[1])
 		if err != nil {
 			return nil, t, err
 		}
-		c.shareText(v, x.Args[1], vt)
+		v, err = c.cellValue(v, vt, args[1])
+		if err != nil {
+			return nil, t, err
+		}
+		c.shareText(v, args[1], vt)
 		c.closeWindow(insOuter, insFrom, v)
 		c.f.Emit(&ir.Call{Fn: "@list_insert",
 			Args: []ir.Val{recv, at, c.bitsOf(v, vt)}, FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}})
@@ -1468,32 +1542,36 @@ func (c *fc) mapAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	}
 	c.guardNotNull(recv)
 	mapOuter, mapFrom := c.openWindow()
-	k, kt, err := c.expr(x.Args[0])
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
+	args := orderedExprs(x, ref)
+	k, kt, err := c.expr(args[0])
 	if err != nil {
 		return nil, t, err
 	}
 	key := c.bitsOf(k, kt)
 	switch ref.Std {
 	case "dict.set":
-		v, vt, err := c.expr(x.Args[1])
+		v, vt, err := c.expr(args[1])
 		if err != nil {
 			return nil, t, err
 		}
-		v, err = c.cellValue(v, vt, x.Args[1])
+		v, err = c.cellValue(v, vt, args[1])
 		if err != nil {
 			return nil, t, err
 		}
-		c.shareText(k, x.Args[0], kt)
-		c.shareText(v, x.Args[1], vt)
+		c.shareText(k, args[0], kt)
+		c.shareText(v, args[1], vt)
 		c.closeWindow(mapOuter, mapFrom, k, v)
-		if err := c.mapStore(recv, key, c.bitsOf(v, vt), true, vt, x.Args[0], kt); err != nil {
+		if err := c.mapStore(recv, key, c.bitsOf(v, vt), true, vt, args[0], kt); err != nil {
 			return nil, t, err
 		}
 		return nil, t, nil
 	case "hashset.add":
-		c.shareText(k, x.Args[0], kt)
+		c.shareText(k, args[0], kt)
 		c.closeWindow(mapOuter, mapFrom, k)
-		if err := c.mapStore(recv, key, ir.K(0), false, check.Type{}, x.Args[0], kt); err != nil {
+		if err := c.mapStore(recv, key, ir.K(0), false, check.Type{}, args[0], kt); err != nil {
 			return nil, t, err
 		}
 		return nil, t, nil
@@ -1818,7 +1896,7 @@ func (l *L) function(file *ast.File, owner string, fn *ast.Func, globals map[str
 		}
 		c.bind(p.NameText, v, shape)
 		// Register borrowed reference parameters in the runtime borrow table for the duration of the frame.
-		if l.f.ParamBorrow[p] {
+		if l.f.IsParamBorrow(p) {
 			c.borrowIn(v)
 		}
 		f.Params++
@@ -1873,6 +1951,11 @@ func (c *fc) shareText(v ir.Val, src ast.Expr, t check.Type) {
 	c.f.Emit(&ir.Call{Fn: "@str_retain", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
 }
 
+type preArg struct {
+	v ir.Val
+	t check.Type
+}
+
 type fc struct {
 	l        *L
 	f        *ir.Func
@@ -1902,6 +1985,8 @@ type fc struct {
 	temps  []own
 	// stdWin records the `borrow` depth of the innermost read-only-borrow call or binary operator window.
 	stdWin int
+	// pre holds source-order pre-evaluated expressions for calls that use named arguments.
+	pre map[ast.Expr]preArg
 	// posSet caches the last source location emitted via `ir.SetPos` to avoid redundant updates.
 	posSet ast.Pos
 }
@@ -2185,6 +2270,8 @@ func closerOf(t check.Type) string {
 		return "@proc_close"
 	case check.HttpStream:
 		return "@http_stream_close_quiet"
+	case check.FileReader:
+		return "@file_reader_close_quiet"
 	}
 	return ""
 }
@@ -2308,7 +2395,7 @@ func (c *fc) argOwnedByCaller(src ast.Expr, t check.Type) bool {
 		if !ok || b.Decl == nil {
 			return false
 		}
-		return c.l.f.Moved[b.Decl] && !c.l.f.Consumed[b.Decl]
+		return c.l.f.IsMoved(b.Decl) && !c.l.f.IsConsumed(b.Decl)
 	}
 	return c.fresh(src, t) || c.takenFromCell(src, t)
 }
@@ -2318,10 +2405,10 @@ func (c *fc) takenFromCell(src ast.Expr, t check.Type) bool {
 	return takenFromCellOf(c.l, src, t)
 }
 
-// takenFromField reports whether `src` is a class field read recorded in `Facts.Taken`
+// takenFromField reports whether `src` is a class field read recorded in `Facts.Ownership.Taken`
 // whose source field slot is zeroed upon ownership transfer.
 func (c *fc) takenFromField(src ast.Expr) bool {
-	return c.l.f.Taken[unwrappedConvert(src)]
+	return c.l.f.IsFieldTaken(unwrappedConvert(src))
 }
 
 func takenFromCellOf(l *L, src ast.Expr, t check.Type) bool {
@@ -2418,7 +2505,7 @@ func returnsProvablyNew(l *L, body []ast.Stmt) bool {
 // handsBackOne reports whether return expression `e` yields a uniquely owned heap allocation.
 func (l *L) handsBackOne(e ast.Expr, t check.Type) bool {
 	root := unwrappedConvert(e)
-	if l.f.Taken[root] {
+	if l.f.IsFieldTaken(root) {
 		return true
 	}
 	switch x := root.(type) {
@@ -2436,7 +2523,7 @@ func (l *L) handsBackOne(e ast.Expr, t check.Type) bool {
 		if b.Decl != nil && b.Decl.Shared {
 			return false // `export shared` globals live until process exit.
 		}
-		return l.f.Moved[b.Decl]
+		return l.f.IsMoved(b.Decl)
 	case *ast.Call:
 		ref, ok := l.f.Calls[x]
 		if !ok {
@@ -2493,7 +2580,7 @@ func (c *fc) handedBack(e ast.Expr) bool {
 		if i >= len(fn.Params) {
 			break
 		}
-		if !c.l.f.Back[fn.Params[i]] {
+		if !c.l.f.IsBack(fn.Params[i]) {
 			continue
 		}
 		at := c.l.f.Types[arg]
@@ -2501,7 +2588,7 @@ func (c *fc) handedBack(e ast.Expr) bool {
 			return true
 		}
 		if n, ok := arg.(*ast.Name); ok {
-			if b, ok := c.l.f.Binds[n]; ok && b.Decl != nil && b.Param == nil && c.l.f.Moved[b.Decl] {
+			if b, ok := c.l.f.Binds[n]; ok && b.Decl != nil && b.Param == nil && c.l.f.IsMoved(b.Decl) {
 				return true
 			}
 		}
@@ -2514,7 +2601,7 @@ func (c *fc) handedBack(e ast.Expr) bool {
 // permanently (`Moved && !Consumed`), and aliased initializers are excluded so no heap
 // block can be freed by two owners.
 func (c *fc) claim(slot ir.Val, x *ast.Decl, t check.Type, copied bool) (own, bool) {
-	if x.Shared || !reclaimable(t) || (c.l.f.Moved[x] && !c.l.f.Consumed[x]) {
+	if x.Shared || !reclaimable(t) || (c.l.f.IsMoved(x) && !c.l.f.IsConsumed(x)) {
 		return own{}, false
 	}
 	if !copied && !c.fresh(x.Value, t) && !c.takenFromCell(x.Value, t) && !c.takenFromField(x.Value) &&
@@ -2548,7 +2635,7 @@ func (c *fc) movedFrom(e ast.Expr) bool {
 	if !ok || b.Decl == nil || b.Param != nil || b.Decl.Shared {
 		return false
 	}
-	return c.l.f.Moved[b.Decl] && !c.l.f.Consumed[b.Decl]
+	return c.l.f.IsMoved(b.Decl) && !c.l.f.IsConsumed(b.Decl)
 }
 
 // staticText reports whether `e` is a static string literal (`let s:string = "abc"`).
@@ -2642,11 +2729,49 @@ func (c *fc) rt(t check.Type) ir.T {
 // expr lowers expression `e` and registers any newly allocated result in the active
 // read-only-borrow window via `noteFreshValue`.
 func (c *fc) expr(e ast.Expr) (ir.Val, check.Type, error) {
+	if pv, ok := c.pre[e]; ok {
+		delete(c.pre, e)
+		return pv.v, pv.t, nil
+	}
 	v, t, err := c.exprAt(e)
 	if err == nil {
 		c.noteFreshValue(e, v, t)
 	}
 	return v, t, err
+}
+
+// preEvalArgs evaluates x.Args in strict source order and stores results in c.pre so
+// subsequent parameter-ordered lookups read pre-evaluated slots without changing side-effect order.
+func (c *fc) preEvalArgs(x *ast.Call, ref check.CallRef) error {
+	if ref.ArgOrder == nil {
+		return nil
+	}
+	if c.pre == nil {
+		c.pre = map[ast.Expr]preArg{}
+	}
+	for _, a := range x.Args {
+		v, t, err := c.expr(a)
+		if err != nil {
+			return err
+		}
+		c.pre[a] = preArg{v: v, t: t}
+	}
+	return nil
+}
+
+// orderedExprs returns x.Args mapped into formal parameter order via ref.ArgOrder (with nil
+// entries for omitted defaulted parameters), or x.Args unchanged when ref.ArgOrder is nil.
+func orderedExprs(x *ast.Call, ref check.CallRef) []ast.Expr {
+	if ref.ArgOrder == nil {
+		return x.Args
+	}
+	out := make([]ast.Expr, len(ref.ArgOrder))
+	for j, idx := range ref.ArgOrder {
+		if idx >= 0 && idx < len(x.Args) {
+			out[j] = x.Args[idx]
+		}
+	}
+	return out
 }
 
 func (c *fc) exprAt(e ast.Expr) (ir.Val, check.Type, error) {
@@ -2927,8 +3052,8 @@ func (c *fc) returnKeep(v ast.Expr, t check.Type) map[string]bool {
 	if !flowsHandle(t) {
 		return nil
 	}
-	// Ownership-transferring class field reads (`Facts.Taken`) already cleared the source field.
-	if e := unwrappedConvert(v); c.l.f.Taken[e] {
+	// Ownership-transferring class field reads (`Facts.Ownership.Taken`) already cleared the source field.
+	if e := unwrappedConvert(v); c.l.f.IsFieldTaken(e) {
 		return nil
 	}
 	switch v.(type) {
@@ -3208,7 +3333,7 @@ func (c *fc) fieldRead(x *ast.Member, t check.Type) (ir.Val, check.Type, error) 
 	c.guardNotNull(base)
 	d := c.f.Temp()
 	c.f.Emit(&ir.Load{D: d, Base: base, Off: int(off), T: c.rt(t), Size: c.l.narrow(t)})
-	if c.l.f.Taken[x] {
+	if c.l.f.IsFieldTaken(x) {
 		c.f.Emit(&ir.Store{Base: base, Off: int(off), S: ir.K(0), T: ir.TInt})
 		c.noteBorrowed(d, t)
 	}
@@ -3233,7 +3358,7 @@ func (c *fc) selfField(x *ast.Name, off int64, t check.Type) (ir.Val, check.Type
 	}
 	d := c.f.Temp()
 	c.f.Emit(&ir.Load{D: d, Base: recv, Off: int(off), T: c.rt(t), Size: c.l.narrow(t)})
-	if c.l.f.Taken[x] {
+	if c.l.f.IsFieldTaken(x) {
 		c.f.Emit(&ir.Store{Base: recv, Off: int(off), S: ir.K(0), T: ir.TInt})
 		c.noteBorrowed(d, t)
 	}
@@ -3517,7 +3642,7 @@ func (c *fc) call(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 	if err != nil {
 		return nil, t, err
 	}
-	rest, restT, err := c.argsOf(x.Args, ref.Func)
+	rest, restT, err := c.argsOf(x.Args, ref.Func, ref.ArgOrder)
 	if err != nil {
 		return nil, t, err
 	}
@@ -3635,45 +3760,87 @@ func (c *fc) callValue(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	return d, t, nil
 }
 
-func (c *fc) argsOf(list []ast.Expr, fnName string) ([]ir.Val, []ir.T, error) {
+func (c *fc) argsOf(list []ast.Expr, fnName string, argOrder []int) ([]ir.Val, []ir.T, error) {
 	// Open a window and remove every handed-over slot at the end. Ownership is decided by takeArg and the move
 	// account: if the callee takes the value, freeing it here would destroy a still-live owner. What remains, such as
 	// the `src[0]` read in `wear(src[0])`, is released in reverse order. The whole call was outside that account before.
 	outer, from := c.openWindow()
-	vals, kinds, err := c.args(list)
+	rawVals, rawKinds, err := c.args(list)
 	if err != nil {
 		return nil, nil, err
 	}
 	fn, ok := c.l.f.Funcs[fnName]
 	if !ok {
-		c.closeWindow(outer, from, vals...)
-		return vals, kinds, nil
+		c.closeWindow(outer, from, rawVals...)
+		return rawVals, rawKinds, nil
 	}
-	for i := len(vals); i < len(fn.Params); i++ {
-		p := fn.Params[i]
-		if p.Default == nil {
-			return nil, nil, fmt.Errorf("in call to %s: argument %d (%s) has no default value", fnName, i+1, p.NameText)
-		}
-		// The checker fixes which default expressions are legal at the declaration: literals, const names, and their arithmetic.
-		// Missing arguments already have values on callee entry, so lower the expression here; its arithmetic has no calls and will not revisit the call graph.
-		//
-		// The default expression is written in the callee file, so lowering it temporarily switches to that scope:
-		// the file-local top-level table and the file path (imported consts are keyed by (file, name), so a wrong path cannot find them),
-		// while hiding caller locals; otherwise a caller local named `STEP` would shadow the callee `const STEP`.
+	evalDefault := func(p *ast.Param) (ir.Val, ir.T, error) {
 		backScopes, backGlob, backPath := c.scopes, c.glob, c.filePath
 		c.scopes = []map[string]ir.Val{{}}
 		c.glob, c.filePath = c.l.funcGlobals[fnName], c.l.funcFile[fnName]
 		v, vt, err := c.expr(p.Default)
 		c.scopes, c.glob, c.filePath = backScopes, backGlob, backPath
 		if err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
 		v, err = c.copyVal(v, vt)
 		if err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
-		vals = append(vals, v)
-		kinds = append(kinds, c.rt(vt))
+		return v, c.rt(vt), nil
+	}
+	var vals []ir.Val
+	var kinds []ir.T
+	var srcs []ast.Expr
+	if argOrder != nil {
+		vals = make([]ir.Val, len(fn.Params))
+		kinds = make([]ir.T, len(fn.Params))
+		srcs = make([]ast.Expr, len(fn.Params))
+		for j, p := range fn.Params {
+			srcIdx := -1
+			if j < len(argOrder) {
+				srcIdx = argOrder[j]
+			}
+			if srcIdx >= 0 && srcIdx < len(rawVals) {
+				vals[j] = rawVals[srcIdx]
+				kinds[j] = rawKinds[srcIdx]
+				srcs[j] = list[srcIdx]
+				continue
+			}
+			if p.Default == nil {
+				return nil, nil, fmt.Errorf("in call to %s: argument %d (%s) has no default value", fnName, j+1, p.NameText)
+			}
+			dv, dk, err := evalDefault(p)
+			if err != nil {
+				return nil, nil, err
+			}
+			vals[j] = dv
+			kinds[j] = dk
+			srcs[j] = p.Default
+		}
+	} else {
+		vals = rawVals
+		kinds = rawKinds
+		for i := len(vals); i < len(fn.Params); i++ {
+			p := fn.Params[i]
+			if p.Default == nil {
+				return nil, nil, fmt.Errorf("in call to %s: argument %d (%s) has no default value", fnName, i+1, p.NameText)
+			}
+			dv, dk, err := evalDefault(p)
+			if err != nil {
+				return nil, nil, err
+			}
+			vals = append(vals, dv)
+			kinds = append(kinds, dk)
+		}
+		srcs = make([]ast.Expr, len(vals))
+		for i := range vals {
+			if i < len(list) {
+				srcs[i] = list[i]
+			} else if i < len(fn.Params) {
+				srcs[i] = fn.Params[i].Default
+			}
+		}
 	}
 	// Handed-over slots are released here unless the callee takes them. Named ones were already registered
 	// at their declarations (`claim` checks Facts.Consumed); this pass handles unnamed values only:
@@ -3683,14 +3850,10 @@ func (c *fc) argsOf(list []ast.Expr, fnName string) ([]ir.Val, []ir.T, error) {
 		if i >= len(fn.Params) {
 			break
 		}
-		src := fn.Params[i].Default
-		if i < len(list) {
-			src = list[i]
-		}
-		if c.l.f.Moved[fn.Params[i]] {
+		if c.l.f.IsMoved(fn.Params[i]) {
 			continue // Handed over: returned, stored in a field, placed in a container, or passed on; another owner exists
 		}
-		c.takeArg(vals[i], src)
+		c.takeArg(vals[i], srcs[i])
 	}
 	c.closeWindow(outer, from, vals...) // Handed-over slots move to the outer account; temporary reads are released here
 	return vals, kinds, nil
@@ -3930,7 +4093,11 @@ func (c *fc) mathAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: fn, RT: ir.TInt})
 		return back(d), t, nil
 	}
-	v0, t0, err := c.expr(x.Args[0])
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
+	argsExpr := orderedExprs(x, ref)
+	v0, t0, err := c.expr(argsExpr[0])
 	if err != nil {
 		return nil, t, err
 	}
@@ -3947,7 +4114,7 @@ func (c *fc) mathAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 	case "math.round":
 		return call1("@math_round", bits(v0)), t, nil
 	case "math.smaller", "math.larger":
-		v1, _, err := c.expr(x.Args[1])
+		v1, _, err := c.expr(argsExpr[1])
 		if err != nil {
 			return nil, t, err
 		}
@@ -3964,7 +4131,7 @@ func (c *fc) mathAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		}
 		return call2(fn, v0, v1), t, nil
 	case "math.power", "math.power_int":
-		v1, _, err := c.expr(x.Args[1])
+		v1, _, err := c.expr(argsExpr[1])
 		if err != nil {
 			return nil, t, err
 		}
@@ -3999,7 +4166,7 @@ func (c *fc) mathAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		c.f.Emit(&ir.Call{Fn: "@set_seed", Args: []ir.Val{v0}, FT: []ir.T{ir.TInt}})
 		return nil, t, nil
 	case "math.random":
-		v1, _, err := c.expr(x.Args[1])
+		v1, _, err := c.expr(argsExpr[1])
 		if err != nil {
 			return nil, t, err
 		}
@@ -4042,6 +4209,7 @@ func (c *fc) osAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 		"file.write_at":                 "@file_write_at",
 		"file.read_bytes":               "@file_read_bytes",
 		"file.write_bytes":              "@file_write_bytes",
+		"file.open_lines":               "@file_open_lines",
 		"file.make_directory":           "@file_mkdir",
 		"file.is_directory":             "@file_is_dir",
 		"file.rename":                   "@file_rename",
@@ -4073,8 +4241,11 @@ func (c *fc) osAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 	case "file.list_names_paths":
 		mark = ir.K(1)
 	}
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
 	var args []ir.Val
-	for _, e := range x.Args {
+	for _, e := range orderedExprs(x, ref) {
 		v, _, err := c.expr(e)
 		if err != nil {
 			return nil, t, err
@@ -4118,8 +4289,15 @@ func (c *fc) netAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	case "process.start":
 		fn = "@proc_start"
 	}
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
 	var args []ir.Val
-	for _, e := range x.Args {
+	for _, e := range orderedExprs(x, ref) {
+		if e == nil {
+			args = append(args, ir.K(0))
+			continue
+		}
 		v, vt, err := c.expr(e)
 		if err != nil {
 			return nil, t, err
@@ -4151,8 +4329,16 @@ func (c *fc) netAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 // ProcessResult block; like httpAction, this function owns only the block and returns it to the
 // caller, whose lexical scope becomes its owner.
 func (c *fc) processRun(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
+	ref := c.l.f.Calls[x]
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
 	var args []ir.Val
-	for _, e := range x.Args {
+	for _, e := range orderedExprs(x, ref) {
+		if e == nil {
+			args = append(args, ir.K(0))
+			continue
+		}
 		v, vt, err := c.expr(e)
 		if err != nil {
 			return nil, t, err
@@ -4185,6 +4371,46 @@ func (c *fc) processRun(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 	return d, t, nil
 }
 
+// processExec lowers process.exec(path, args = [], timeout_ms = 0) to @proc_exec.
+func (c *fc) processExec(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
+	ref := c.l.f.Calls[x]
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
+	var pathV, argsV, msV ir.Val = ir.K(0), ir.K(0), ir.K(0)
+	for i, e := range orderedExprs(x, ref) {
+		if e == nil {
+			continue
+		}
+		v, vt, err := c.expr(e)
+		if err != nil {
+			return nil, t, err
+		}
+		if v == nil {
+			return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(e))
+		}
+		if !vt.ByValue() {
+			c.guardNotNull(v)
+		}
+		switch i {
+		case 0:
+			pathV = v
+		case 1:
+			argsV = v
+		case 2:
+			msV = v
+		}
+	}
+	tag, ok := c.l.tagOf(t)
+	if !ok {
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+	}
+	d := c.f.Temp()
+	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@proc_exec", Args: []ir.Val{pathV, argsV, msV, ir.K(tag)},
+		FT: []ir.T{ir.TInt, ir.TInt, ir.TInt, ir.TInt}, RT: ir.TInt})
+	return d, t, nil
+}
+
 // threadAction lowers thread.start(function, argument). It differs from the three above in two
 // places. The first position wants the entry address of that function: the checker records a
 // written function name in FuncRefs, so c.expr yields ir.Fn(canonical name), which the emit step
@@ -4201,11 +4427,16 @@ func (c *fc) processRun(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 // joined in as one text. A non-literal pattern is refused here as a backstop - the checker
 // already rejects it.
 func (c *fc) timeFormatUtc(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
-	sec, _, err := c.expr(x.Args[0])
+	ref := c.l.f.Calls[x]
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
+	argsExpr := orderedExprs(x, ref)
+	sec, _, err := c.expr(argsExpr[0])
 	if err != nil {
 		return nil, t, err
 	}
-	lit, ok := x.Args[1].(*ast.Lit)
+	lit, ok := argsExpr[1].(*ast.Lit)
 	if !ok || lit.Kind != "string" {
 		return nil, t, fmt.Errorf("time.format_utc requires a string literal format")
 	}
@@ -4309,31 +4540,55 @@ func (c *fc) timeFormatUtc(x *ast.Call, t check.Type) (ir.Val, check.Type, error
 // threadAction lowers `thread.start(function, argument)`: the handle is an entry in the
 // thread table, and the second argument is given away rather than borrowed read-only.
 func (c *fc) threadAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
-	target, vt, err := c.expr(x.Args[0])
+	if ref.ArgOrder != nil {
+		if c.pre == nil {
+			c.pre = map[ast.Expr]preArg{}
+		}
+		argIdx := -1
+		if len(ref.ArgOrder) > 1 {
+			argIdx = ref.ArgOrder[1]
+		}
+		for i, a := range x.Args {
+			var restore func()
+			if i == argIdx {
+				restore = c.noBorrow()
+			}
+			v, vt, err := c.expr(a)
+			if restore != nil {
+				restore()
+			}
+			if err != nil {
+				return nil, t, err
+			}
+			c.pre[a] = preArg{v: v, t: vt}
+		}
+	}
+	argsExpr := orderedExprs(x, ref)
+	target, vt, err := c.expr(argsExpr[0])
 	if err != nil {
 		return nil, t, err
 	}
 	if target == nil {
-		return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(x.Args[0]))
+		return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(argsExpr[0]))
 	}
 	if vt.Kind != check.FuncVal && vt.Kind != check.FuncT {
 		return nil, t, fmt.Errorf("thread.start requires a function as the first argument, got %s", vt)
 	}
 	back := c.noBorrow()
-	arg, at, err := c.expr(x.Args[1])
+	arg, at, err := c.expr(argsExpr[1])
 	if err != nil {
 		back()
 		return nil, t, err
 	}
 	back()
 	if arg == nil {
-		return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(x.Args[1]))
+		return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(argsExpr[1]))
 	}
 	if !at.ByValue() {
 		c.guardNotNull(arg)
 	}
 	d := c.f.Temp()
-	c.shareText(arg, x.Args[1], at) // The thread uses the caller block; mark it shared so neither side frees it
+	c.shareText(arg, argsExpr[1], at) // The thread uses the caller block; mark it shared so neither side frees it
 	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@thread_start", Args: []ir.Val{target, arg},
 		FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
 	return d, t, nil
@@ -4358,14 +4613,22 @@ func (c *fc) threadAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 // the headers and the body are each read once by the system.
 func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
 	// Lower arguments in written order: when an expression contains a call, that order is the execution order.
-	vals := make([]ir.Val, len(x.Args))
-	kinds := make([]check.Type, len(x.Args))
-	for i, ax := range x.Args {
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
+	argsExpr := orderedExprs(x, ref)
+	vals := make([]ir.Val, len(argsExpr))
+	kinds := make([]check.Type, len(argsExpr))
+	has := make([]bool, len(argsExpr))
+	for i, ax := range argsExpr {
+		if ax == nil {
+			continue
+		}
 		v, vt, err := c.expr(ax)
 		if err != nil {
 			return nil, t, err
 		}
-		vals[i], kinds[i] = v, vt
+		vals[i], kinds[i], has[i] = v, vt, true
 	}
 
 	// Writing a tree in the body position: the whole tree renders to one text first, and that
@@ -4379,7 +4642,7 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		bodySlot = 2
 	}
 	var sentBody ir.Val
-	if bodySlot >= 0 && bodySlot < len(kinds) && kinds[bodySlot].Kind == check.Json {
+	if bodySlot >= 0 && bodySlot < len(kinds) && has[bodySlot] && kinds[bodySlot].Kind == check.Json {
 		ensureJSON(c.l)
 		txt := c.f.Temp()
 		c.f.Emit(&ir.Call{D: txt, HasD: true, Fn: fnJSONRender, Args: []ir.Val{vals[bodySlot]},
@@ -4398,22 +4661,15 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		}
 	}
 
-	// All three members land in the same stretch of code. The two wrappers pass 0 for the
-	// method and both switches: seeing 0 in the method position, the runtime picks GET or POST by
-	// whether there is a body - the same route as before this member was added. The header slot
-	// also defaults to 0 ("append no headers"); only when the third (get) or fourth (post)
-	// argument is given is the caller's `list<string>` handed down.
-	// 30000 ms is the documented default for the timeout position; 0 keeps its runtime
-	// meaning of "no timeout" when the caller writes it explicitly.
 	var url, send, method, headers, ignoreV, maxV ir.Val = ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0), ir.K(0)
 	var ms ir.Val = ir.K(30000)
 	switch ref.Std {
 	case "http.get": // (url, headers, timeout_ms)
 		url = vals[0]
-		if len(vals) > 1 {
+		if len(vals) > 1 && has[1] {
 			headers = vals[1]
 		}
-		if len(vals) > 2 {
+		if len(vals) > 2 && has[2] {
 			ms = vals[2]
 		}
 		if !kinds[0].ByValue() {
@@ -4421,10 +4677,10 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		}
 	case "http.post": // (url, body, headers, timeout_ms)
 		url, send = vals[0], vals[1]
-		if len(vals) > 2 {
+		if len(vals) > 2 && has[2] {
 			headers = vals[2]
 		}
-		if len(vals) > 3 {
+		if len(vals) > 3 && has[3] {
 			ms = vals[3]
 		}
 		if !kinds[0].ByValue() {
@@ -4441,22 +4697,19 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 		if !kinds[1].ByValue() {
 			c.guardNotNull(url)
 		}
-		// The trailing positions are optional: the checker fills the defaults, but lowering
-		// must not index past what the call site wrote.
-		if len(vals) > 2 {
-			// `null` is the default body and means "send nothing", so no null guard here.
+		if len(vals) > 2 && has[2] {
 			send = vals[2]
 		}
-		if len(vals) > 3 {
+		if len(vals) > 3 && has[3] {
 			headers = vals[3]
 		}
-		if len(vals) > 4 {
+		if len(vals) > 4 && has[4] {
 			ms = vals[4]
 		}
-		if len(vals) > 5 {
+		if len(vals) > 5 && has[5] {
 			ignoreV = vals[5]
 		}
-		if len(vals) > 6 {
+		if len(vals) > 6 && has[6] {
 			maxV = vals[6]
 		}
 	}
@@ -4492,9 +4745,15 @@ func (c *fc) httpAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, c
 // but stops before reading the body, then transfers the three system handles into a
 // generational table slot. The returned value owns that slot until close() or scope exit.
 func (c *fc) httpStreamAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
 	var url, headers ir.Val = ir.K(0), ir.K(0)
 	var ms ir.Val = ir.K(30000)
-	for i, ax := range x.Args {
+	for i, ax := range orderedExprs(x, ref) {
+		if ax == nil {
+			continue
+		}
 		v, vt, err := c.expr(ax)
 		if err != nil {
 			return nil, t, err
@@ -4540,8 +4799,11 @@ func (c *fc) textFunc(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 	if fn == "" {
 		return nil, t, fmt.Errorf("unsupported standard library call %s in backend", ref.Std)
 	}
+	if err := c.preEvalArgs(x, ref); err != nil {
+		return nil, t, err
+	}
 	var args []ir.Val
-	for _, e := range x.Args {
+	for _, e := range orderedExprs(x, ref) {
 		v, vt, err := c.expr(e)
 		if err != nil {
 			return nil, t, err
@@ -4637,6 +4899,8 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	case "process.run":
 		// The synchronous form returns a built-in struct filled by one runtime call.
 		return c.processRun(x, t)
+	case "process.exec":
+		return c.processExec(x, t)
 	case "bytes.allocate":
 		// The bytes.allocate(capacity) case builds a contiguous byte block whose length is fixed after creation.
 		// A negative size throws code 10030 from @bytes_new (the container default error-code check) because the value
@@ -4654,7 +4918,7 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 		"file.write", "file.append", "file.exists", "file.remove",
 		"file.size", "file.modified", "file.is_readonly", "file.list_names", "file.list_names_paths",
 		"file.read_bytes_from", "file.write_at",
-		"file.read_bytes", "file.write_bytes",
+		"file.read_bytes", "file.write_bytes", "file.open_lines",
 		"file.make_directory", "file.is_directory", "file.rename", "file.remove_directory",
 		"file.copy", "file.ensure_directories",
 		"file.list_names_tree", "file.remove_tree",
@@ -4742,14 +5006,18 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	}
 	var args []ir.Val
 	if ref.Std == "text.join" || ref.Std == "bytes.join" {
-		lst, err := val(x.Args[0], false)
+		if err := c.preEvalArgs(x, ref); err != nil {
+			return nil, t, err
+		}
+		argsExpr := orderedExprs(x, ref)
+		lst, err := val(argsExpr[0], false)
 		if err != nil {
 			return nil, t, err
 		}
 		c.guardNotNull(lst)
 		args = []ir.Val{lst}
 		if ref.Std == "text.join" {
-			sep, err := val(x.Args[1], textArgs[1])
+			sep, err := val(argsExpr[1], textArgs[1])
 			if err != nil {
 				return nil, t, err
 			}
@@ -4764,8 +5032,11 @@ func (c *fc) stdAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 		if err != nil {
 			return nil, t, err
 		}
+		if err := c.preEvalArgs(x, ref); err != nil {
+			return nil, t, err
+		}
 		args = append(args, recv)
-		for i, e := range x.Args {
+		for i, e := range orderedExprs(x, ref) {
 			v, err := val(e, i < len(textArgs) && textArgs[i])
 			if err != nil {
 				return nil, t, err

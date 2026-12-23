@@ -82,7 +82,7 @@ func TestRenameRefusesWhenResultBreaks(t *testing.T) {
 
 func TestRenameInterfaceFamily(t *testing.T) {
 	const text = `interface Shape {
-    perim():float
+    method perim():float
 }
 
 class Circle base Shape {

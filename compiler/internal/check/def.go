@@ -406,12 +406,13 @@ func (c *Checker) checkFuncBody(fi funcInfo) {
 			c.declareKind(f.Name, f.Typ, f.Pos, nil, BindField)
 		}
 	}
+	pruneBorrow := c.isStaticPureReadLeaf(fi)
 	for _, p := range m.Params {
 		c.declareKind(p.NameText, c.resolveType(p.Typ, p.Pos), m.Where(), p, BindParam)
 		if pt := c.resolveType(p.Typ, p.Pos); !pt.ByValue() && pt.Kind != Str && !IsSystemHandle(pt.Kind) &&
 			!c.threadTake[p] {
-			if c.facts != nil {
-				c.facts.ParamBorrow[p] = true
+			if c.facts != nil && !pruneBorrow {
+				c.facts.Ownership.decl(p).ParamBorrow = true
 			}
 			// Reference parameters are read-only borrows unless the parameter is a string
 			// (immutable shared storage), a system handle (ownership transferred), or a
@@ -420,9 +421,11 @@ func (c *Checker) checkFuncBody(fi funcInfo) {
 		}
 	}
 	c.openScope() // Function body opens an inner scope so parameter redeclarations are rejected.
+	savedNarrow := c.pushNarrow()
 	for _, s := range m.Body {
 		c.stmt(s)
 	}
+	c.popNarrow(savedNarrow)
 	c.closeScope()
 	if fi.ret.Kind != NoRet && !c.allPathsReturn(m.Body) {
 		c.fail(endPos(m.Body, m.Where()), "missing return in '%s' (expected %s)", m.NameText, fi.ret)

@@ -10,17 +10,17 @@
 | 函数 | 多返回值 | 用 `struct` 或 `class` 把几样装在一起 |
 | 泛型 | 约束（`where`／`extends`） | 类型参数不设条件，用到什么由实参决定 |
 | 泛型 | `interface` 方法带类型参数、`type` 别名带尖括号 | 改用具名类型 |
-| 容器 | `list.contains`、`dict.items`、`hashset.is_subset` | `xs.index_of(v) >= 0` 等现有成员 |
+| 容器 | `dict.items`、`hashset.is_subset` | 遍历键后按需取用或手动判断 |
 | 文本 | Unicode 大小写表；大小写与空白只认六个 ASCII 字节 | 需要按 Unicode 处理时自己写 |
 | 数值 | 双曲函数、`atan2`、`hypot` | 用现有的三角与幂函数组合 |
 | 时间 | 时区数据库、按日历换算时区 | `time.utc_offset()` 给一个分钟数，自己加减 |
-| 文件 | POSIX 权限位、移动文件、按行读出 | `is_readonly` 问 Windows 只读标记；`rename` 在同卷内移动 |
+| 文件 | POSIX 权限位、跨卷移动文件 | `is_readonly` 问 Windows 只读标记；`rename` 在同卷内移动；逐行读出用 `file.open_lines` |
 | 正则 | `{m,n}`、非贪婪量词、`\b`／`\B`、反向引用、`(?...)`、捕获组与 `$1` 替换 | 只有 `*`、`+`、`?` 与字符组；要这些写法就自己拆开处理 |
 | 网络 | UDP、原始套接字、按行读写、服务端并发、锁与条件变量 | TCP 加 `bytes`；线程之间只交一次值 |
 | HTTP | 自定义根证书、异步与定时、用户名密码与百分号还原 | 用现有同步请求；超时用毫秒参数；分块取正文用 `http.stream` 返回的 `HttpStream` |
-| 进程 | 异步读取子进程输出、等待多个子进程 | `process.run` 同步取回 stdout/stderr 并可指定工作目录；其余仍是启动、等待、结束 |
+| 进程 | 异步读取子进程输出、等待多个子进程 | `process.run` / `process.exec` 同步取回 stdout/stderr（支持工作目录或参数列表+超时）；其余仍是启动、等待、结束 |
 | 线程 | 取消、等待多个、共享可变内存 | 每条线程交进一个值、等一个返回值 |
-| 包 | 版本范围、锁文件、`install`／`publish` 命令 | 版本写死在 `nf.json` 里，包以源码分发 |
+| 包 | 版本范围、`install`／`publish` 命令 | 版本写在 `nf.json` 里，包以源码分发，并用 `nf lock` 生成 `nf.lock.json` 做哈希校验 |
 
 ## 检查的边界
 

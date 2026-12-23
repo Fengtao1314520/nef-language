@@ -30,24 +30,26 @@ import (
 // it is written back in place. When lexing fails the formatter leaves the text alone, so the
 // original is printed and the exit code stays 0 - fmt is not a checker.
 func cmdFmt(args []string) int {
-	write := false
-	var path string
-	for _, a := range args {
-		switch a {
-		case "-w":
-			write = true
-		default:
-			if path != "" {
-				fmt.Fprintln(os.Stderr, "nf fmt expects one .nf file")
-				return 2
-			}
-			path = a
-		}
+	p, err := parseCLI(args, []cliFlag{
+		{Name: "-w"},
+	}, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
 	}
-	if path == "" {
+	if p.Help {
+		return printSubHelp("fmt")
+	}
+	if len(p.Pos) == 0 {
 		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
+	if len(p.Pos) > 1 {
+		fmt.Fprintln(os.Stderr, "nf fmt expects one .nf file")
+		return 2
+	}
+	write := p.Bools["-w"]
+	path := p.Pos[0]
 	src, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)

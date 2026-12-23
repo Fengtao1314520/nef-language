@@ -357,18 +357,28 @@ func TestTokensSubcommandPrintsStream(t *testing.T) {
 func TestDeepRecursionSameInBothModes(t *testing.T) {
 	nf := nfExe(t)
 	src := filepath.Join(moduleDir(t), "testdata", "stack", "deep.nf")
-	ran, code := runNf(t, nf, src)
-	if ran != stackLine || code != 1 {
-		t.Fatalf("直跑收尾不对：\n got %q 码 %d\nwant %q 码 1", ran, code, stackLine)
+	cmd := exec.Command(nf, src)
+	var ranOut, ranErr strings.Builder
+	cmd.Stdout = &ranOut
+	cmd.Stderr = &ranErr
+	err := cmd.Run()
+	code := 0
+	if ee, ok := err.(*exec.ExitError); ok {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("running nf failed: %v", err)
+	}
+	if ranOut.String() != "" || ranErr.String() != stackLine || code != 1 {
+		t.Fatalf("直跑收尾不对：\n stdout %q stderr %q 码 %d\nwant stderr %q 码 1", ranOut.String(), ranErr.String(), code, stackLine)
 	}
 	built := filepath.Join(t.TempDir(), "deep.exe")
 	if _, code := runNf(t, nf, "build", src, "-o", built); code != 0 {
 		t.Fatalf("编产物没成功，退出码 %d", code)
 	}
 	r := exetest.RunPath(t, built)
-	if r.Stdout != ran || r.Code != code {
-		t.Fatalf("两条路收尾不一样：直跑 %q 码 %d；产物 %q 码 %d",
-			ran, code, r.Stdout, r.Code)
+	if r.Stdout != ranOut.String() || r.Stderr != ranErr.String() || r.Code != code {
+		t.Fatalf("两条路收尾不一样：直跑 out=%q err=%q 码 %d；产物 out=%q err=%q 码 %d",
+			ranOut.String(), ranErr.String(), code, r.Stdout, r.Stderr, r.Code)
 	}
 }
 

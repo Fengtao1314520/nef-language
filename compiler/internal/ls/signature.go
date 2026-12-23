@@ -11,6 +11,8 @@
 package ls
 
 import (
+	"strings"
+
 	"neflang.org/nf/internal/check"
 	"neflang.org/nf/internal/lexer"
 )
@@ -41,11 +43,11 @@ func SignatureHelpInfo(path, text string, at Position) *SignatureHelp {
 	if src.facts == nil {
 		return nil
 	}
-	open, commas, ok := src.enclosingCall(at)
+	ctx, ok := src.callContext(at)
 	if !ok {
 		return nil
 	}
-	label, params := src.calleeSignature(open)
+	label, params := src.calleeSignature(ctx.open)
 	if label == "" {
 		return nil
 	}
@@ -53,7 +55,16 @@ func SignatureHelpInfo(path, text string, at Position) *SignatureHelp {
 	for _, p := range params {
 		sig.Parameters = append(sig.Parameters, ParameterInformation{Label: p})
 	}
-	active := commas
+	active := ctx.commas
+	if ctx.activeName != "" {
+		if idx := paramIndexByName(params, ctx.activeName); idx >= 0 {
+			active = idx
+		}
+	} else if len(ctx.usedNamed) > 0 {
+		if idx := firstUnusedParam(params, ctx.posCount, ctx.usedNamed); idx >= 0 {
+			active = idx
+		}
+	}
 	if len(params) == 0 {
 		active = 0
 	} else if active > len(params)-1 {
@@ -62,10 +73,29 @@ func SignatureHelpInfo(path, text string, at Position) *SignatureHelp {
 	return &SignatureHelp{Signatures: []SignatureInformation{sig}, ActiveParameter: active}
 }
 
+type callCtx struct {
+	open       int
+	commas     int
+	activeName string
+	usedNamed  map[string]bool
+	posCount   int
+	atArgStart bool
+}
+
 // enclosingCall walks back from the cursor to the left parenthesis around it, counting the
 // same-level commas on the way. It returns that parenthesis's index in the token list.
 func (s source) enclosingCall(at Position) (int, int, bool) {
+	ctx, ok := s.callContext(at)
+	if !ok {
+		return 0, 0, false
+	}
+	return ctx.open, ctx.commas, true
+}
+
+func (s source) callContext(at Position) (callCtx, bool) {
 	depth, commas := 0, 0
+	open := -1
+	lastSep := -1
 	for i := len(s.toks) - 1; i >= 0; i-- {
 		t := s.toks[i]
 		if t.Kind == lexer.EOF {
@@ -82,16 +112,126 @@ func (s source) enclosingCall(at Position) (int, int, bool) {
 			depth++
 		case "(":
 			if depth == 0 {
-				return i, commas, true
+				open = i
+				if lastSep < 0 {
+					lastSep = i
+				}
+				goto found
 			}
 			depth--
 		case ",":
 			if depth == 0 {
 				commas++
+				if lastSep < 0 {
+					lastSep = i
+				}
 			}
 		}
 	}
-	return 0, 0, false
+	return callCtx{}, false
+
+found:
+	ctx := callCtx{open: open, commas: commas, usedNamed: map[string]bool{}}
+	// Scan tokens from open+1 up to cursor to collect already-used parameter names and current arg state.
+	d := 0
+	argStart := open + 1
+	seenNamed := false
+	for i := open + 1; i < len(s.toks); i++ {
+		t := s.toks[i]
+		if t.Kind == lexer.EOF || !s.tokenBefore(t, at) {
+			break
+		}
+		if t.Kind == lexer.NL {
+			continue
+		}
+		if t.Kind == lexer.Op {
+			switch t.Text {
+			case "(", "[", "{":
+				d++
+			case ")", "]", "}":
+				d--
+			case ",":
+				if d == 0 {
+					if nm := leadingNamedArg(s.toks[argStart:i]); nm != "" {
+						ctx.usedNamed[nm] = true
+						seenNamed = true
+					} else if !seenNamed {
+						ctx.posCount++
+					}
+					argStart = i + 1
+				}
+			}
+		}
+	}
+	curSlice := nonNLTokensBefore(s.toks[argStart:], s, at)
+	ctx.activeName = leadingNamedArg(curSlice)
+	if len(curSlice) == 0 || (len(curSlice) == 1 && curSlice[0].Kind == lexer.Name) {
+		ctx.atArgStart = true
+	}
+	return ctx, true
+}
+
+func nonNLTokensBefore(toks []lexer.Tok, s source, at Position) []lexer.Tok {
+	var out []lexer.Tok
+	for _, t := range toks {
+		if t.Kind == lexer.EOF || !s.tokenBefore(t, at) {
+			break
+		}
+		if t.Kind == lexer.NL {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func leadingNamedArg(toks []lexer.Tok) string {
+	var sig []lexer.Tok
+	for _, t := range toks {
+		if t.Kind == lexer.NL {
+			continue
+		}
+		sig = append(sig, t)
+		if len(sig) == 2 {
+			break
+		}
+	}
+	if len(sig) == 2 && sig[0].Kind == lexer.Name && sig[1].Kind == lexer.Op && sig[1].Text == ":" {
+		return sig[0].Text
+	}
+	return ""
+}
+
+func paramNameOfLabel(label string) string {
+	if strings.HasPrefix(label, "...") {
+		return ""
+	}
+	if i := strings.IndexByte(label, ':'); i > 0 {
+		return strings.TrimSpace(label[:i])
+	}
+	return strings.TrimSpace(label)
+}
+
+func paramIndexByName(params []string, name string) int {
+	for i, p := range params {
+		if paramNameOfLabel(p) == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func firstUnusedParam(params []string, posCount int, used map[string]bool) int {
+	for i, p := range params {
+		if i < posCount {
+			continue
+		}
+		nm := paramNameOfLabel(p)
+		if nm != "" && !used[nm] {
+			return i
+		}
+	}
+	return -1
 }
 
 // tokenBefore says a token lies wholly to the left of the cursor. The protocol counts columns
@@ -113,13 +253,42 @@ func (s source) calleeSignature(open int) (string, []string) {
 	if open <= 0 || open >= len(s.toks) {
 		return "", nil
 	}
-	name := s.toks[open-1]
+	nameIdx := open - 1
+	// Skip explicit generic type arguments `<...>` before `(`.
+	if s.toks[nameIdx].Kind == lexer.Op && s.toks[nameIdx].Text == ">" {
+		depth := 1
+		nameIdx--
+		for nameIdx > 0 && depth > 0 {
+			if s.toks[nameIdx].Kind == lexer.Op {
+				if s.toks[nameIdx].Text == ">" || s.toks[nameIdx].Text == ">>" {
+					if s.toks[nameIdx].Text == ">>" {
+						depth += 2
+					} else {
+						depth++
+					}
+				} else if s.toks[nameIdx].Text == "<" {
+					depth--
+				}
+			}
+			nameIdx--
+		}
+		if depth != 0 {
+			return "", nil
+		}
+	}
+	if nameIdx < 0 {
+		return "", nil
+	}
+	name := s.toks[nameIdx]
 	if name.Kind != lexer.Name {
 		return "", nil
 	}
+	if nameIdx >= 1 && s.toks[nameIdx-1].Kind == lexer.Name && s.toks[nameIdx-1].Text == "new" {
+		return "", nil
+	}
 	// `group.action(` and `value.method(`: the name before the dot decides which route to take.
-	if open >= 3 && s.toks[open-2].Kind == lexer.Op && s.toks[open-2].Text == "." {
-		recv := s.toks[open-3]
+	if nameIdx >= 2 && s.toks[nameIdx-1].Kind == lexer.Op && s.toks[nameIdx-1].Text == "." {
+		recv := s.toks[nameIdx-2]
 		if recv.Kind != lexer.Name {
 			return "", nil
 		}
@@ -134,10 +303,6 @@ func (s source) calleeSignature(open int) (string, []string) {
 		if label := check.MemberSignature(t, name.Text); label != "" {
 			return label, check.MemberParameters(t, name.Text)
 		}
-		// Which instance a generic method call landed on is recorded by position during checking (`Cell<int>.take<string>`):
-		// the hint needs that instance's signature, not the template's.
-		// The checker recorded which instance this generic method call lands on, by position
-		// (`Cell<int>.take<string>`): parameter help wants that signature, not the template's.
 		if key, ok := s.facts.CallAt(name.Line, name.Col); ok {
 			if label := s.facts.Signature(key); label != "" {
 				return label, s.facts.SignatureParams(key)
@@ -151,8 +316,6 @@ func (s source) calleeSignature(open int) (string, []string) {
 		return s.facts.Signature(key), s.facts.SignatureParams(key)
 	}
 	if key, ok := s.facts.CallAt(name.Line, name.Col); ok {
-		// The same applies to top-level functions: `twice(1)` should hint `twice(v: int): int`.
-		// Top-level functions follow the same rule: twice(1) should read twice(v: int): int.
 		if label := s.facts.Signature(key); label != "" {
 			return label, s.facts.SignatureParams(key)
 		}

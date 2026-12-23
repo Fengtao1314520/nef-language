@@ -44,12 +44,16 @@ const Manifest = "nf.json"
 // Suffix is the file extension of a packed Nef package archive.
 const Suffix = ".nfpack"
 
-// Meta represents a parsed nf.json manifest. Project-root manifests populate Deps,
-// whereas manifests inside .nfpack archives also carry Name, Version, and Files checksums.
+// Meta represents a parsed nf.json manifest. Project-root manifests may specify
+// Entry, TestDir, Compiler, and Deps, whereas manifests inside .nfpack archives also
+// carry Name, Version, and Files checksums.
 type Meta struct {
-	Name    string            `json:"name"`
-	Version string            `json:"version"`
-	Deps    map[string]string `json:"deps"` // exact package name -> version mapping
+	Name     string            `json:"name"`
+	Version  string            `json:"version"`
+	Entry    string            `json:"entry,omitempty"`
+	TestDir  string            `json:"test_dir,omitempty"`
+	Compiler string            `json:"compiler,omitempty"`
+	Deps     map[string]string `json:"deps"` // exact package name -> version mapping
 	// Files lists byte counts and SHA-256 checksums for every source file in an archive.
 	// Written by `nf pack` and verified on load; omitted in project-root manifests.
 	Files []Entry `json:"files,omitempty"`

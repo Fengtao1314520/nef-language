@@ -557,6 +557,7 @@ const (
 	KindProc       // child Process handle closed via @proc_close
 	KindThread     // Thread<T> handle joined and released via @thread_join at scope exit
 	KindHttpStream // single-owner WinHTTP session/connection/request triple, closed via @http_stream_close
+	KindFileReader // single-owner streaming line reader handle, closed via @file_reader_close_quiet
 )
 
 // Field describes one struct or class field within a runtime type descriptor.

@@ -5,7 +5,11 @@
 // what the left half established.
 package check
 
-import "testing"
+import (
+	"testing"
+
+	"neflang.org/nf/internal/ast"
+)
 
 const narrowHead = `class Cat {
     lives:int
@@ -82,4 +86,90 @@ if (o is Pair) {
     console.print(o.left + o.right)
 }
 `)
+}
+
+func TestIsNarrowingElseOrAndGuards(t *testing.T) {
+	// Negated condition narrows in `else` and `else if`
+	expectOK(t, narrowHead+`
+method show(o:object, p:object) {
+    if (!(o is Cat)) {
+        console.print("not cat")
+    } else if (!(p is Dog)) {
+        console.print(o.lives)
+    } else {
+        console.print(o.lives, p.bones)
+    }
+}
+`)
+	// `||` propagates negated left condition to the right operand
+	expectOK(t, narrowHead+`
+method checkCat(o:object):boolean {
+    return !(o is Cat) || o.lives > 0
+}
+`)
+	// Guard clause `if (!(o is C)) { return }` narrows for the rest of the function
+	expectOK(t, narrowHead+`
+method catLives(o:object):int {
+    if (!(o is Cat)) {
+        return 0
+    }
+    return o.lives
+}
+`)
+	// Guard clause with `||`: `if (o == null || !(o is Cat)) { return }`
+	expectOK(t, narrowHead+`
+method catName(o:object):string {
+    if (o == null || !(o is Cat)) {
+        return ""
+    }
+    return o.name
+}
+`)
+	// Guard clause inside an `if` block must not leak past the enclosing block
+	expectErr(t, narrowHead+`
+method bad(o:object, flag:boolean):int {
+    if (flag) {
+        if (!(o is Cat)) {
+            return 0
+        }
+        console.print(o.lives)
+    }
+    return o.lives
+}
+`, "object has no member lives")
+	// Reassignment invalidates narrowing
+	expectErr(t, narrowHead+`
+method reassigned(o:object):int {
+    if (!(o is Cat)) {
+        return 0
+    }
+    o = new Dog(bones: 2) as object
+    return o.lives
+}
+`, "object has no member lives")
+}
+
+func TestNullGuardRecordsNonNullFact(t *testing.T) {
+	src := narrowHead + `
+method f(x:Cat):int {
+    if (x == null) {
+        return 0
+    }
+    return x.lives
+}
+`
+	prog := &Program{Files: []*ast.File{mustFile(t, "t.nf", src)}, Entry: "t.nf"}
+	errs, facts := RunWithFacts(prog, true)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", msgs(errs))
+	}
+	found := false
+	for n, nn := range facts.NonNull {
+		if n.Text == "x" && nn {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected Facts.NonNull to record x as non-null after `if (x == null) { return }`")
+	}
 }

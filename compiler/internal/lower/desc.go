@@ -146,6 +146,10 @@ func (l *L) descOf(t check.Type) (ir.D, error) {
 		// Streaming HTTP handles are single-owner table entries, closed like process handles.
 		d().Kind = ir.KindHttpStream
 		d().Name = l.msg("HttpStream")
+	case check.FileReader:
+		// Streaming line readers are single-owner table entries, closed like HttpStream handles.
+		d().Kind = ir.KindFileReader
+		d().Name = l.msg("FileReader")
 	case check.Thread:
 		// Thread handles format as `Thread<T>` and record the result descriptor in Elem
 		// so nef.destroy can join the thread and release an unconsumed return value.

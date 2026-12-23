@@ -501,6 +501,44 @@ func TestHoverRendersEnglishDocAndExample(t *testing.T) {
 	}
 }
 
+func TestCompletionOffersNamedArguments(t *testing.T) {
+	const src = `method connect(host:string, port:int = 443, timeout:int = 5000, secure:boolean = false) {
+}
+connect("example.com", timeout: 10000, )
+`
+	// Cursor right after `, ` before `)`
+	items := Completion("/p/named.nf", src, Position{Line: 2, Character: 39})
+	got := labels(items)
+	if !hasLabel(got, "port: ") || !hasLabel(got, "secure: ") {
+		t.Errorf("expected remaining named parameter completions (port:, secure:), got %v", got)
+	}
+	if hasLabel(got, "host: ") || hasLabel(got, "timeout: ") {
+		t.Errorf("already supplied parameters (host, timeout) should not be suggested again: %v", got)
+	}
+}
+
+func TestHoverShowsParamWriteSummary(t *testing.T) {
+	const src = `
+method count(xs:list<int>):int {
+    return length(xs)
+}
+method push(xs:list<int>, v:int) {
+    xs.add(v)
+}
+let nums:list<int> = [1]
+console.print(count(nums))
+push(nums, 2)
+`
+	hCount := Hover("/p/w.nf", src, cursorOn(src, "count(nums)"))
+	if hCount == nil || !strings.Contains(hCount.Contents.Value, "does not mutate parameters") {
+		t.Fatalf("expected hover on pure-read count to report non-mutating parameters, got %+v", hCount)
+	}
+	hPush := Hover("/p/w.nf", src, cursorOn(src, "push(nums"))
+	if hPush == nil || !strings.Contains(hPush.Contents.Value, "mutates parameters: xs") {
+		t.Fatalf("expected hover on mutating push to list mutated parameter xs, got %+v", hPush)
+	}
+}
+
 // A standard-library group is not a declaration, so no signature line can be built: hover lists the actions it offers instead of saying "console: standard library group".
 func TestHoverOnAStdGroupListsItsActions(t *testing.T) {
 	const src = "console.read()\n"

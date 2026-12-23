@@ -155,9 +155,12 @@ func consumedOf(t *testing.T, src, name string) bool {
 	if len(errs) > 0 {
 		t.Fatalf("%s 这一段不该报错：%v", name, msgs(errs))
 	}
-	for node := range facts.Moved {
+	for node, ow := range facts.Ownership.Decls {
+		if !ow.Moved {
+			continue
+		}
 		if d, ok := node.(*ast.Decl); ok && d.NameText == name {
-			return facts.Consumed[node]
+			return ow.Consumed
 		}
 	}
 	t.Fatalf("%s 没记进交出记录（Moved）", name)
@@ -433,16 +436,16 @@ func TestSwitchOnFloatRejected(t *testing.T) {
 }
 
 func TestInterfaceImplementation(t *testing.T) {
-	missing := "interface A {\n    add(v:float):float\n}\nclass C base A {\n    f:float\n}\n"
+	missing := "interface A {\n    method add(v:float):float\n}\nclass C base A {\n    f:float\n}\n"
 	expectErr(t, missing, "type 'C' does not implement interface 'A': missing method 'add'")
-	nameMismatch := "interface A {\n    add(v:float):float\n}\nclass C base A {\n    f:float\n    method add(w:float):float { return w }\n}\n"
+	nameMismatch := "interface A {\n    method add(v:float):float\n}\nclass C base A {\n    f:float\n    method add(w:float):float { return w }\n}\n"
 	expectErr(t, nameMismatch, "method 'C.add' parameter 1 must be named 'v'")
-	// `method` inside an interface is a syntax-level error.
-	expectParseErr(t, "interface A {\n    method add(v:float):float\n}\n")
+	// Omitting `method` inside an interface is a syntax-level error.
+	expectParseErr(t, "interface A {\n    add(v:float):float\n}\n")
 }
 
 func TestStructCannotImplementMethods(t *testing.T) {
-	src := "interface A {\n    add(v:float):float\n}\nstruct S base A {\n    f:float\n}\n"
+	src := "interface A {\n    method add(v:float):float\n}\nstruct S base A {\n    f:float\n}\n"
 	expectErr(t, src, "struct 'S' cannot implement interface 'A' because structs cannot have methods")
 }
 
@@ -497,7 +500,9 @@ func TestAsAndIs(t *testing.T) {
 
 func TestNewOnlyOnClass(t *testing.T) {
 	expectErr(t, "struct P {\n    x:int\n}\nlet p:P = new P()\n", "new is only for classes, got P of kind struct")
-	expectErr(t, "class C {\n    a:int\n    b:int\n}\nlet c:C = new C(a: 1)\n", "new C with initializers must set every field; b is missing")
+	expectOK(t, "class C {\n    a:int\n    b:int\n    s:string\n}\nlet c:C = new C(a: 1)\nconsole.print(c.a, c.b)\n")
+	expectErr(t, "class C {\n    a:int\n}\nlet c:C = new C(a: 1, a: 2)\n", "duplicate field 'a'")
+	expectErr(t, "class C {\n    a:int\n}\nlet c:C = new C(z: 1)\n", "type C has no field z")
 }
 
 func TestBreakOutsideLoop(t *testing.T) {
@@ -666,15 +671,23 @@ func TestLoopBodyCheckedTwice(t *testing.T) {
 }
 
 func TestSharedGlobals(t *testing.T) {
-	// Using `export shared` in place is legal.
+	// Using `export shared` in place is legal and emits a deprecation warning.
 	ok := twoFiles(t,
 		"import { bag } from \"./b.nf\"\nbag.add(\"书包\")\nconsole.print(length(bag), bag[0])\n",
 		"export shared bag:list<string> = []\n")
 	if len(ok) > 0 {
 		t.Fatalf("shared 就地用不该报错：%v", msgs(ok))
 	}
+	prog := &Program{Files: []*ast.File{mustFile(t, "t.nf", "export shared bag:list<string> = []\nbag.add(\"甲\")\n")}, Entry: "t.nf"}
+	errs, facts := RunWithFacts(prog, true)
+	if len(errs) > 0 {
+		t.Fatalf("shared 就地用不该报错：%v", msgs(errs))
+	}
+	if len(facts.Warnings) == 0 || !strings.Contains(facts.Warnings[0].Msg, "deprecated") {
+		t.Fatalf("expected deprecation warning for export shared, got %+v", facts.Warnings)
+	}
 	// It cannot be passed as an argument.
-	errs := twoFiles(t,
+	errs = twoFiles(t,
 		"import { eat } from \"./b.nf\"\nlet xs:list<string> = []\n",
 		"export method eat(s:list<string>) { }\nexport shared bag:list<string> = []\n")
 	_ = errs
@@ -689,6 +702,7 @@ func TestSharedGlobals(t *testing.T) {
 func TestTopLevelLetCannotBeExported(t *testing.T) {
 	expectErr(t, "export let count:int = 0\nconsole.print(count)\n", "cannot export top-level 'let'; use 'export shared' for shared mutable state")
 	expectOK(t, "export const LIMIT:int = 100\nconsole.print(LIMIT)\n")
+	expectOK(t, "export const HOST:string = \"127.0.0.1\"\nconsole.print(HOST)\n")
 }
 
 func TestSharedMustPairWithExport(t *testing.T) {

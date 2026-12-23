@@ -100,7 +100,7 @@ func TestInterfaceImplementationMethodSummary(t *testing.T) {
 	// A method declared to satisfy an interface is summarized like any other class method:
 	// clearing the container parameter must be visible at the concrete call site.
 	expectErr(t, `interface Sink {
-    drain(xs:list<Bytes>, one:Bytes)
+    method drain(xs:list<Bytes>, one:Bytes)
 }
 class Real base Sink {
     method drain(xs:list<Bytes>, one:Bytes) {

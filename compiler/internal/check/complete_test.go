@@ -86,11 +86,11 @@ func TestContainerAndTextMembers(t *testing.T) {
 		want  []string
 		notWt []string
 	}{
-		{"list", list, []string{"add", "sort", "first", "insert_at", "remove_at", "slice", "to_set"},
-			[]string{"contains", "keys", "values", "get", "union", "trim"}},
-		{"dict", dict, []string{"set", "get", "keys", "values", "contains", "remove"},
+		{"list", list, []string{"add", "clear", "contains", "sort", "first", "insert_at", "remove_at", "slice", "to_set"},
+			[]string{"keys", "values", "get", "union", "trim"}},
+		{"dict", dict, []string{"set", "get", "keys", "values", "clear", "contains", "remove"},
 			[]string{"first", "last", "sort", "union", "add_all", "insert_at"}},
-		{"hashset", set, []string{"add", "contains", "union", "intersect", "difference", "remove"},
+		{"hashset", set, []string{"add", "clear", "contains", "union", "intersect", "difference", "remove"},
 			[]string{"get", "keys", "values", "first", "index_of"}},
 		{"string", str, []string{"trim", "split", "replace", "starts_with", "index_of", "to_bytes", "to_upper"},
 			[]string{"add", "remove", "keys", "union", "length"}},

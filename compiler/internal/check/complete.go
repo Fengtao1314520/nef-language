@@ -48,7 +48,7 @@ type Member struct {
 var stdMemberNames = []string{
 	"accept", "add", "add_all", "clear", "close", "contains", "difference", "ends_with",
 	"first", "get", "header", "header_all", "index_of", "insert_at", "intersect", "kind", "keys", "last", "last_index_of",
-	"pad_end", "pad_start", "peer_address", "read", "recv_into", "remove", "remove_at", "repeat", "replace", "reverse",
+	"pad_end", "pad_start", "peer_address", "read", "read_line", "recv_into", "remove", "remove_at", "repeat", "replace", "reverse",
 	"send", "send_all", "set", "slice", "sort", "sort_by", "split", "starts_with", "take", "take_at", "to_base64", "to_boolean",
 	"to_bytes", "to_int", "to_json", "to_list", "to_float", "to_set", "to_text", "to_upper",
 	"to_lower", "trim", "trim_end", "trim_start", "union", "values", "number", "wait",
@@ -73,7 +73,7 @@ func MembersOn(receiver string, t Type, f *Facts) []Member {
 		return groupFunctions(receiver)
 	}
 	switch t.Kind {
-	case List, Dict, Set, Str, Bytes, Socket, Listener, Process, Thread, HttpStream:
+	case List, Dict, Set, Str, Bytes, Socket, Listener, Process, Thread, HttpStream, FileReader:
 		out := make([]Member, 0, len(stdMemberNames))
 		for _, name := range stdMemberNames {
 			mm := stdMember(t, name)
@@ -293,7 +293,7 @@ func StdParameters(dotName string) []string {
 
 // kindOfGroup maps a built-in receiver group name (such as "list" or "string") to its Kind.
 func kindOfGroup(group string) (Kind, bool) {
-	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream} {
+	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream, FileReader} {
 		if containerGroup(k) == group {
 			return k, true
 		}

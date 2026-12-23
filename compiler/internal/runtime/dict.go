@@ -619,3 +619,33 @@ func mapNext(b *rt) {
 	a.Mark(done)
 	b.epilogue()
 }
+
+// @map_clear(RCX = table) -> void.
+// Resets all bucket slots to stateEmpty (0), clears cLen and cTomb, and increments cVer
+// so active iterators detect concurrent modification. Owned entries must be released before calling.
+func mapClear(b *rt) {
+	a := b.a
+	b.prologue()
+	a.MovLoad(x64.RDI, x64.RCX, cData)
+	a.MovLoad(x64.RDX, x64.RCX, cCap)
+	a.MovImm(x64.R8, stride)
+	a.Imul(x64.RDX, x64.R8)
+	a.Add(x64.RDX, x64.RDI) // end pointer
+	a.Xor(x64.RAX, x64.RAX)
+	loop := b.label()
+	done := b.label()
+	a.Mark(loop)
+	a.Cmp(x64.RDI, x64.RDX)
+	a.Jcc(x64.AE, done)
+	a.MovStore(x64.RDI, bState, x64.RAX)
+	a.MovStore(x64.RDI, bKey, x64.RAX)
+	a.MovStore(x64.RDI, bVal, x64.RAX)
+	a.AddImm(x64.RDI, stride)
+	a.Jmp(loop)
+	a.Mark(done)
+	a.MovStore(x64.RCX, cLen, x64.RAX)
+	a.MovStore(x64.RCX, cTomb, x64.RAX)
+	a.MovImm(x64.R9, 1)
+	a.LockXadd(x64.RCX, cVer, x64.R9)
+	b.epilogue()
+}

@@ -91,6 +91,7 @@ var stdParamNames = map[string][]string{
 	"file.modified":           {"path"},
 	"file.read":               {"path"},
 	"file.read_bytes":         {"path"},
+	"file.open_lines":         {"path"},
 	"file.read_bytes_from":    {"path", "at", "count"},
 	"file.is_readonly":        {"path"},
 	"file.remove":             {"path"},
@@ -160,6 +161,7 @@ var stdParamNames = map[string][]string{
 	// Child processes
 	"process.start": {"command_line"},
 	"process.run":   {"command_line", "working_dir"},
+	"process.exec":  {"path", "args", "timeout_ms"},
 
 	// Threads
 	"thread.start": {"worker", "argument"},
@@ -168,6 +170,7 @@ var stdParamNames = map[string][]string{
 	"list.add":       {"value"},
 	"list.add_all":   {"other"},
 	"list.clear":     {},
+	"list.contains":  {"value"},
 	"list.first":     {},
 	"list.index_of":  {"value"},
 	"list.insert_at": {"index", "value"},
@@ -181,6 +184,7 @@ var stdParamNames = map[string][]string{
 	"list.to_set":    {},
 
 	"dict.set":      {"key", "value"},
+	"dict.clear":    {},
 	"dict.contains": {"key"},
 	"dict.get":      {"key", "fallback"},
 	"dict.keys":     {},
@@ -189,6 +193,7 @@ var stdParamNames = map[string][]string{
 	"dict.values":   {},
 
 	"hashset.add":        {"value"},
+	"hashset.clear":      {},
 	"hashset.contains":   {"value"},
 	"hashset.difference": {"other"},
 	"hashset.intersect":  {"other"},
@@ -248,6 +253,9 @@ var stdParamNames = map[string][]string{
 
 	"process.wait":  {},
 	"process.close": {},
+
+	"filereader.read_line": {},
+	"filereader.close":     {},
 
 	"thread.wait":   {},
 	"thread.number": {},

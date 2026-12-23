@@ -404,6 +404,9 @@ type Call struct {
 	Pos    Pos
 	Callee Expr // Name or Member
 	Args   []Expr
+	// ArgNames and ArgNamePos are parallel to Args when named arguments are used (empty string for positional args).
+	ArgNames   []string
+	ArgNamePos []Pos
 	// TypeArgs holds explicit type arguments at a generic call site (e.g., `twice<int>(1)`).
 	// When empty, type arguments are inferred from call arguments during type checking.
 	TypeArgs []Type

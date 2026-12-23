@@ -100,7 +100,7 @@ class Bag<Item> {
 func TestParseTypeParamsRefusals(t *testing.T) {
 	if _, err := parse(t, `
 interface AB {
-    add<Other>(v:Other):int
+    method add<Other>(v:Other):int
 }
 `); err == nil {
 		t.Errorf("接口里的方法声明带了类型参数，语法层没拦")

@@ -23,6 +23,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -34,6 +35,14 @@ import (
 func cmdDAP(args []string) int {
 	if len(args) > 0 && strings.HasSuffix(args[0], ".nf") {
 		return cmdDebuggee(args)
+	}
+	p, err := parseCLI(args, nil, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if p.Help {
+		return printSubHelp("dap")
 	}
 	if err := dap.Serve(os.Stdin, os.Stdout, startDebuggee); err != nil {
 		return 1

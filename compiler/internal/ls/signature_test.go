@@ -137,3 +137,26 @@ func TestServeAnswersSignatureHelp(t *testing.T) {
 		t.Fatalf("答复里没有那一行签名：%+v", help.Signatures)
 	}
 }
+
+func TestSignatureHelpNamedArguments(t *testing.T) {
+	const text = `method connect(host:string, port:int = 443, timeout:int = 5000, secure:boolean = false) {
+}
+connect("example.com", timeout: 10000, secure: true)
+`
+	// Cursor inside `timeout: 10000` -> ActiveParameter should be 2 (timeout).
+	help := SignatureHelpInfo("p.nf", text, Position{Line: 2, Character: 33})
+	if help == nil {
+		t.Fatal("expected signature help inside named argument")
+	}
+	if help.ActiveParameter != 2 {
+		t.Errorf("expected ActiveParameter=2 for timeout:, got %d", help.ActiveParameter)
+	}
+	// Cursor inside `secure: true` -> ActiveParameter should be 3 (secure).
+	help2 := SignatureHelpInfo("p.nf", text, Position{Line: 2, Character: 48})
+	if help2 == nil {
+		t.Fatal("expected signature help inside second named argument")
+	}
+	if help2.ActiveParameter != 3 {
+		t.Errorf("expected ActiveParameter=3 for secure:, got %d", help2.ActiveParameter)
+	}
+}

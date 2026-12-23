@@ -183,7 +183,14 @@ func cloneExpr(e Expr) Expr {
 	case *Test:
 		return &Test{Pos: x.Pos, What: cloneExpr(x.What), Typ: CloneType(x.Typ)}
 	case *Call:
-		return &Call{Pos: x.Pos, Callee: cloneExpr(x.Callee), Args: cloneExprs(x.Args)}
+		out := &Call{Pos: x.Pos, Callee: cloneExpr(x.Callee), Args: cloneExprs(x.Args), TypeArgs: cloneTypes(x.TypeArgs)}
+		if x.ArgNames != nil {
+			out.ArgNames = append([]string(nil), x.ArgNames...)
+		}
+		if x.ArgNamePos != nil {
+			out.ArgNamePos = append([]Pos(nil), x.ArgNamePos...)
+		}
+		return out
 	case *Index:
 		return &Index{Pos: x.Pos, What: cloneExpr(x.What), At: cloneExpr(x.At)}
 	case *Member:

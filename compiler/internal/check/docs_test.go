@@ -106,7 +106,7 @@ func resolvesAsMember(dotName string) bool {
 			continue
 		}
 		head, name := dotName[:i], dotName[i+1:]
-		for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream} {
+		for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream, FileReader} {
 			shape := Type{Kind: k, Name: head}
 			switch k {
 			case List, Set, Thread:

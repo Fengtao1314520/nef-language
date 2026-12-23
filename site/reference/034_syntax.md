@@ -22,16 +22,16 @@ title: 语法速查
 | `struct Point { x:int  y:int }` | 一组值，赋值时整份拷贝 |
 | `class Circle { r:float  method area():float { return 3.14159 * r * r } }` | 字段与方法组合，用 `new` 创建 |
 | `class Basket<Item> { v:Item }` | 带类型参数的定义；`struct`、函数与方法同样可以带，见[定义](/reference/040_definitions) |
-| `interface Shape { perim():float }` | 方法声明；接口体内的声明前面不写 `method` |
+| `interface Shape { method perim():float }` | 方法声明；接口体内的声明同样写 `method` |
 | `enum Day { mon, tue, wed }` | 只保存整数，默认从 0 开始递增 |
 | `type Names = list<string>` | 给一个已有的类型另起一个名字，不是一种新类型 |
 | `import { helper } from "./util.nf"` | 引用其他文件导出的名称 |
 | `import greet from "libs/greet"` | 引入一个包：整个包绑定一个名称，访问其中的成员写 `greet.make()` |
 | `export method helper(n:int):int { }` | 把紧随其后的名称对外导出 |
-| `export shared log:list<string> = []` | 跨文件共用一份可变的容器 |
-| `method total(xs:list<string>):int { }` | 参数前面不写任何记号：那一个位置只是借来使用，不接管持有关系，调用方的名称不失效。五种系统句柄的参数除外，那一个位置接手 |
+| `export shared log:list<string> = []` | 跨文件共用一份可变的容器（已废弃，后续版本将移除） |
+| `method total(xs:list<string>):int { }` | 参数前面不写任何记号：那一个位置只是借来使用，不接管持有关系，调用方的名称不失效。六种系统句柄的参数除外，那一个位置接手 |
 
-容易忽略的两处：`interface` 里的方法声明不写 `method`，写了是编译错误；`export shared` 必须成对，单独一个 `shared` 不成立。
+容易忽略的两处：`interface` 里的方法声明与 `class` 一致，需要写 `method`；`export shared` 必须成对（且已标记废弃，编译器会输出废弃警告）。
 
 ## 运算符
 
@@ -116,7 +116,7 @@ console.print(
 
 要得到这个数，就从零开始减：`0 - 9223372036854775807 - 1`。
 
-没有科学计数法。`1e9` 会被读成数字 `1` 后面跟一个名称 `e9`，编译器报 `invalid identifier suffix on numeric literal 1e`。
+`float` 字面量支持科学计数法（例如 `1e-6`、`1e9`、`1.5E3`）；`int` 仍只写十进制或十六进制，不带指数部分。
 
 也没有八进制。`0644` 立即报错，编译器不会把它按十进制的 `644` 悄悄收下。在这类写法差异里，字面量的值被悄悄改动是后果最严重的一种。
 
@@ -178,7 +178,7 @@ console.print(
 
 ## 保留名字
 
-35 个关键字，加上 38 个内建名称，一共 73 个词不能用作变量名、字段名、函数名和类型名：
+35 个关键字，加上 39 个内建名称，一共 74 个词不能用作变量名、字段名、函数名和类型名：
 
 | 类别 | 名单 |
 | --- | --- |
@@ -186,7 +186,7 @@ console.print(
 | 内建类型 | `boolean` `int` `float` `byte` `unicode` `string` `object` |
 | 容器 | `list` `dict` `hashset` |
 | 内建 `struct` | `Calendar` `Response` `ProcessResult` |
-| 内建引用类型 | `Json` `Bytes` `Socket` `Listener` `Process` `Thread` `HttpStream` |
+| 内建引用类型 | `Json` `Bytes` `Socket` `Listener` `Process` `Thread` `HttpStream` `FileReader` |
 | 内建函数 | `length` `exit` |
 | 标准库组名 | `console` `text` `number` `math` `time` `file` `path` `environment` `regular_expression` `json` `bytes` `net` `http` `process` `thread` |
 | 入口预置 | `args` |
@@ -207,7 +207,6 @@ console.print(
 | `+=`、`-=` 等复合赋值 | 写完整的 `x = x + 1` |
 | 三元 `? :` | 写完整的 `if` 与 `else`，或者把判断放进一个函数 |
 | 区间 `0..10` | `for (i:int from 0 until 10)` |
-| 科学计数法 `1e9` | `1_000_000_000.0` |
 | 八进制 `0644` | 不支持，立即报错。需要这个数值就写 `644`，需要十六进制就写 `0x284` |
 | `list<int> as object` 把容器装箱 | 装箱只接受 `class`、`struct` 和值类型，整个容器无法装入，在检查阶段就会报错；需要混合存放就逐个装入 |
 | 插值 `"共 {n} 件"` | 花括号连同里面的名称原样输出，不会被替换；需要拼接就写 `"共 " + number.to_string(n) + " 件"` |
@@ -215,9 +214,9 @@ console.print(
 | `throws` 标注 | 签名上不写任何标注，需要接收错误时写 `try` |
 | `import * as u` 给工程里的文件绑定一整块 | 工程里的文件使用具名导入，需要改名用 `as`；整块绑定名称只有在引入 `libs/` 里的包时才有：`import greet from "libs/greet"` |
 | `export default` | 只有具名 `export` |
-| `x in xs` 查询容器中是否存在某个值 | `hashset` 用 `s.contains(x)`，`list` 用 `xs.index_of(x) >= 0`；`in` 只出现在计数循环与容器遍历这两种写法里 |
+| `x in xs` 查询容器中是否存在某个值 | `hashset` 用 `s.contains(x)`，`list` 也提供 `xs.contains(x)`；`in` 只出现在计数循环与容器遍历这两种写法里 |
 | `let (a, b) = p` 解构赋值 | 一次绑定一个名称：`let a:int = p.x`、`let b:int = p.y` |
-| `f(param_name = value)` 命名实参 | 实参一律按位置传递，顺序就是声明中书写的顺序 |
+| `f(param_name = value)` 命名实参 | 命名实参使用冒号：`f(param_name: value)`，位置实参在前、命名实参在后 |
 | `xs[0][0] = 7` 这种连着两级下标写入 | 先把内层那一条取出，改完再放回去：`let row:list<int> = xs.remove_at(0)`，`row[0] = 7`，`xs.add(row)` |
 | 匿名函数、闭包 | 具名的顶层函数可以当值传递（`fn(参数类型):返回类型`，见[函数与调用](/reference/039_functions)）；没有匿名函数，函数值也不带走外面的名称 |
 | 构造函数 `init` | `new C(field: value)` 就是给出初值的写法；`init` 这个名字没有特殊含义，写了也不会在 `new` 之后自动执行 |

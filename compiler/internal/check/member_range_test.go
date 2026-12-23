@@ -78,16 +78,19 @@ func TestHeadTailClearOnlyOnList(t *testing.T) {
 		{"let s:hashset<int> = {1}\nconsole.print(s.first())\n", "hashset<int> has no member first"},
 		{"let d:dict<string, int> = {}\nconsole.print(d.last())\n", "dict<string, int> has no member last"},
 		{"let s:string = \"甲\"\ns.clear()\n", "string has no member clear"},
-		{"let s:hashset<int> = {1}\ns.clear()\n", "hashset<int> has no member clear"},
 	}
 	for _, c := range cases {
 		expectErr(t, c.src, c.want)
 	}
 	expectOK(t, `
 let xs:list<string> = ["甲", "乙"]
-console.print(xs.first(), xs.last())
+console.print(xs.first(), xs.last(), xs.contains("甲"))
 xs.clear()
 console.print(length(xs), xs.first())
+let s:hashset<int> = {1}
+s.clear()
+let d:dict<string, int> = {"a": 1}
+d.clear()
 `)
 }
 

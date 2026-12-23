@@ -263,10 +263,264 @@ func (c *Checker) summarizeWrites() {
 			c.writeRecv[r.key] = r.scan.recvWritten
 			c.writeRecvFields[r.key] = r.scan.recvFields
 		}
+		if !anyWritten(r.scan.written) && !r.scan.recvWritten {
+			// Checked via isStaticPureReadLeaf during body checking once fn AST is paired.
+			c.pureReadLeaf[r.key] = true
+		}
 		if c.facts != nil {
 			c.facts.Writes[r.key] = r.scan.written
 		}
 	}
+}
+
+func anyWritten(ws []bool) bool {
+	for _, w := range ws {
+		if w {
+			return true
+		}
+	}
+	return false
+}
+
+// isStaticPureReadLeaf reports whether fi is a statically pure-read leaf function whose
+// parameters can never collide with a runtime @free_guarded check, allowing ParamBorrow pruning.
+func (c *Checker) isStaticPureReadLeaf(fi funcInfo) bool {
+	if fi.fn == nil {
+		return false
+	}
+	if _, ok := c.pureReadLeaf[fi.key]; !ok && !strings.Contains(fi.key, "<") {
+		if len(fi.fn.Body) > 0 {
+			return false
+		}
+	}
+	if anyWritten(c.writes[fi.key]) || c.writeRecv[fi.key] {
+		return false
+	}
+	locals := map[string]bool{}
+	collectBodyLocals(fi.fn.Body, locals)
+	return pureReadStmts(fi.fn.Body, locals)
+}
+
+func collectBodyLocals(stmts []ast.Stmt, locals map[string]bool) {
+	for _, s := range stmts {
+		switch x := s.(type) {
+		case *ast.Decl:
+			locals[x.NameText] = true
+		case *ast.If:
+			for _, b := range x.Bodies {
+				collectBodyLocals(b, locals)
+			}
+			collectBodyLocals(x.Else, locals)
+		case *ast.While:
+			collectBodyLocals(x.Body, locals)
+		case *ast.For:
+			if x.Var != nil {
+				locals[x.Var.NameText] = true
+			}
+			collectBodyLocals(x.Body, locals)
+		case *ast.Switch:
+			for _, cs := range x.Cases {
+				collectBodyLocals(cs.Body, locals)
+			}
+		case *ast.Try:
+			if x.HasCatch {
+				locals[x.CodeName] = true
+				locals[x.MsgName] = true
+				locals[x.AtName] = true
+				if x.TraceName != "" {
+					locals[x.TraceName] = true
+				}
+			}
+			collectBodyLocals(x.Body, locals)
+			collectBodyLocals(x.Catch, locals)
+			collectBodyLocals(x.Finally, locals)
+		}
+	}
+}
+
+func pureReadStmts(stmts []ast.Stmt, locals map[string]bool) bool {
+	for _, s := range stmts {
+		switch x := s.(type) {
+		case *ast.Decl:
+			if !pureReadExpr(x.Value) {
+				return false
+			}
+		case *ast.Assign:
+			n, ok := x.Target.(*ast.Name)
+			if !ok || !locals[n.Text] {
+				return false
+			}
+			if !pureReadExpr(x.Value) {
+				return false
+			}
+		case *ast.Incdec:
+			n, ok := x.What.(*ast.Name)
+			if !ok || !locals[n.Text] {
+				return false
+			}
+		case *ast.ExprStmt:
+			if !pureReadExpr(x.E) {
+				return false
+			}
+		case *ast.Return:
+			if !pureReadExpr(x.Val) {
+				return false
+			}
+		case *ast.If:
+			for _, cond := range x.Conds {
+				if !pureReadExpr(cond) {
+					return false
+				}
+			}
+			for _, b := range x.Bodies {
+				if !pureReadStmts(b, locals) {
+					return false
+				}
+			}
+			if !pureReadStmts(x.Else, locals) {
+				return false
+			}
+		case *ast.While:
+			if !pureReadExpr(x.Cond) || !pureReadStmts(x.Body, locals) {
+				return false
+			}
+		case *ast.For:
+			if !pureReadExpr(x.From) || !pureReadExpr(x.Until) || !pureReadExpr(x.Iter) || !pureReadStmts(x.Body, locals) {
+				return false
+			}
+		case *ast.Switch:
+			if !pureReadExpr(x.Head) {
+				return false
+			}
+			for _, cs := range x.Cases {
+				for _, l := range cs.Labels {
+					if !pureReadExpr(l) {
+						return false
+					}
+				}
+				if !pureReadStmts(cs.Body, locals) {
+					return false
+				}
+			}
+		case *ast.Try:
+			if !pureReadStmts(x.Body, locals) || !pureReadStmts(x.Catch, locals) || !pureReadStmts(x.Finally, locals) {
+				return false
+			}
+		case *ast.Break, *ast.Continue:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func pureReadExpr(e ast.Expr) bool {
+	if e == nil {
+		return true
+	}
+	switch x := e.(type) {
+	case *ast.Lit, *ast.Name:
+		return true
+	case *ast.Binary:
+		return pureReadExpr(x.Left) && pureReadExpr(x.Right)
+	case *ast.Unary:
+		return pureReadExpr(x.What)
+	case *ast.Convert:
+		return pureReadExpr(x.What)
+	case *ast.Test:
+		return pureReadExpr(x.What)
+	case *ast.Index:
+		return pureReadExpr(x.What) && pureReadExpr(x.At)
+	case *ast.Member:
+		return pureReadExpr(x.What)
+	case *ast.ListLit:
+		for _, it := range x.Items {
+			if !pureReadExpr(it) {
+				return false
+			}
+		}
+		return true
+	case *ast.SetLit:
+		for _, it := range x.Items {
+			if !pureReadExpr(it) {
+				return false
+			}
+		}
+		return true
+	case *ast.MapLit:
+		for _, p := range x.Pairs {
+			if !pureReadExpr(p.Key) || !pureReadExpr(p.Value) {
+				return false
+			}
+		}
+		return true
+	case *ast.StructLit:
+		for _, f := range x.Fields {
+			if !pureReadExpr(f.Value) {
+				return false
+			}
+		}
+		return true
+	case *ast.New:
+		for _, f := range x.Fields {
+			if !pureReadExpr(f.Value) {
+				return false
+			}
+		}
+		return true
+	case *ast.Throw:
+		return pureReadExpr(x.Code) && pureReadExpr(x.Msg)
+	case *ast.Exit:
+		return pureReadExpr(x.Code) && pureReadExpr(x.Msg)
+	case *ast.Call:
+		if !isPureReadStdCall(x) {
+			return false
+		}
+		if m, ok := x.Callee.(*ast.Member); ok {
+			if !pureReadExpr(m.What) {
+				return false
+			}
+		}
+		for _, a := range x.Args {
+			if !pureReadExpr(a) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isPureReadStdCall(call *ast.Call) bool {
+	if n, ok := call.Callee.(*ast.Name); ok {
+		return n.Text == "length"
+	}
+	m, ok := call.Callee.(*ast.Member)
+	if !ok {
+		return false
+	}
+	if recv, ok := m.What.(*ast.Name); ok && isStdGroup(recv.Text) {
+		switch recv.Text {
+		case "console", "text", "number", "math", "time", "path", "regular_expression":
+			return true
+		case "json":
+			return m.NameText == "parse" || m.NameText == "explain" || m.NameText == "empty_object" || m.NameText == "empty_array"
+		case "bytes":
+			return true
+		}
+		return false
+	}
+	// Built-in pure-read receiver methods (never invoke user code or mutate containers).
+	switch m.NameText {
+	case "first", "last", "index_of", "contains", "slice", "to_set", "keys", "values", "get",
+		"union", "intersect", "difference",
+		"to_upper", "to_lower", "trim", "trim_start", "trim_end", "split", "starts_with", "ends_with",
+		"last_index_of", "repeat", "to_bytes", "pad_start", "pad_end", "replace", "to_list",
+		"to_base64", "kind", "to_text", "to_json", "to_int", "to_float", "to_boolean",
+		"header", "header_all", "peer_address", "number":
+		return true
+	}
+	return false
 }
 
 // unionInterfaceWrites gives an interface method the union of the writes performed by every
@@ -404,7 +658,7 @@ func scanExpr(e ast.Expr, sc *writeScan) {
 	case *ast.Call:
 		if m, ok := x.Callee.(*ast.Member); ok {
 			switch m.NameText {
-			case "clear", "remove", "set":
+			case "clear", "remove", "set", "add", "insert_at", "add_all", "remove_at", "sort", "sort_by", "reverse", "take", "take_at":
 				if n, ok := rootName(m.What); ok {
 					_, path := fieldPath(m.What)
 					sc.markField(n, path)
@@ -463,6 +717,30 @@ func scanExpr(e ast.Expr, sc *writeScan) {
 	}
 }
 
+func (c *Checker) funcParamsOfKey(key string) []*ast.Param {
+	if fi, ok := c.funcs[key]; ok && fi.fn != nil {
+		return fi.fn.Params
+	}
+	if dot := strings.LastIndexByte(key, '.'); dot > 0 {
+		if ti, ok := c.types[key[:dot]]; ok {
+			mName := key[dot+1:]
+			for _, m := range ti.objMethods() {
+				if m.NameText == mName {
+					return m.Params
+				}
+			}
+			if ti.iface != nil {
+				for _, m := range ti.iface.Methods {
+					if m.NameText == mName {
+						return m.Params
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // forwardOf resolves a call to a canonical callee key when the target is statically known.
 func (sc *writeScan) forwardOf(call *ast.Call) (writeForward, bool) {
 	fw := writeForward{}
@@ -482,6 +760,38 @@ func (sc *writeScan) forwardOf(call *ast.Call) (writeForward, bool) {
 	}
 	if fw.key == "" {
 		return writeForward{}, false
+	}
+	if len(call.ArgNames) > 0 {
+		if params := sc.res.c.funcParamsOfKey(fw.key); len(params) > 0 {
+			fw.args = make([]writeArg, len(params))
+			seenNamed := false
+			for i, a := range call.Args {
+				nm := ""
+				if i < len(call.ArgNames) {
+					nm = call.ArgNames[i]
+				}
+				if _, isName := a.(*ast.Name); !isName {
+					if nm != "" {
+						seenNamed = true
+					}
+					continue
+				}
+				if nm == "" {
+					if !seenNamed && i < len(params) {
+						fw.args[i] = sc.argOf(a)
+					}
+					continue
+				}
+				seenNamed = true
+				for j, p := range params {
+					if p.NameText == nm {
+						fw.args[j] = sc.argOf(a)
+						break
+					}
+				}
+			}
+			return fw, true
+		}
 	}
 	fw.args = make([]writeArg, len(call.Args))
 	for i, a := range call.Args {
@@ -668,8 +978,16 @@ func (c *Checker) checkBorrowedArgWrite(call *ast.Call, ref CallRef) {
 			slots = append(slots, borrowSlot{expr: m.What, idx: -1})
 		}
 	}
-	for i, a := range call.Args {
-		slots = append(slots, borrowSlot{expr: a, idx: i})
+	if ref.ArgOrder != nil {
+		for j, srcIdx := range ref.ArgOrder {
+			if srcIdx >= 0 && srcIdx < len(call.Args) {
+				slots = append(slots, borrowSlot{expr: call.Args[srcIdx], idx: j})
+			}
+		}
+	} else {
+		for i, a := range call.Args {
+			slots = append(slots, borrowSlot{expr: a, idx: i})
+		}
 	}
 	for _, from := range slots {
 		if _, ok := from.expr.(*ast.Index); !ok {

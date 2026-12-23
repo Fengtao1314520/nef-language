@@ -158,6 +158,18 @@ func diagnosticsWithOverlay(path, text string, overlay sourceOverlay) (map[strin
 	}
 	// A check may pass and still be rejected by lowering (for example, mismatched standard-library lists). Those rejections now carry line and column,
 	// so the editor can point at the place; when checking has already reported an error, lower's cascading errors are not added.
+	if fe.facts != nil {
+		for _, w := range fe.facts.Warnings {
+			file := w.File
+			u, ok := fe.units[file]
+			if !ok {
+				file, u = path, fe.entry
+			}
+			d := u.at(w.Line, w.Col, w.Msg)
+			d.Severity = SeverityWarning
+			out[file] = append(out[file], d)
+		}
+	}
 	if len(checkErrs) == 0 {
 		for file, ds := range lowerDiags(fe) {
 			out[file] = append(out[file], ds...)

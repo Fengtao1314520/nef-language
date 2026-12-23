@@ -55,6 +55,8 @@ var (
 	// typeHttpStream is the single-owner handle returned by http.stream: its runtime
 	// value is a generational index into a table of WinHTTP session/connection/request triples.
 	typeHttpStream = Type{Kind: HttpStream, Name: "HttpStream"}
+	// typeFileReader is the single-owner handle returned by file.open_lines.
+	typeFileReader = Type{Kind: FileReader, Name: "FileReader"}
 )
 
 func (c *Checker) expr(e ast.Expr) Type { return c.infer(e, typeAuto) }
@@ -299,6 +301,9 @@ func (c *Checker) nameExpr(n *ast.Name, want Type) Type {
 			c.facts.Narrow[n] = t
 		}
 	}
+	if c.isNarrowNonNull(n.Text, v) && c.facts != nil {
+		c.facts.NonNull[n] = true
+	}
 	if c.facts != nil {
 		decl, _ := v.node.(*ast.Decl)
 		param, _ := v.node.(*ast.Param)
@@ -402,8 +407,9 @@ func (c *Checker) noteMoved(n *ast.Name) {
 	if !ok || sv.node == nil {
 		return
 	}
-	c.facts.Moved[sv.node] = true
-	c.facts.Outs[sv.node]++
+	d := c.facts.Ownership.decl(sv.node)
+	d.Moved = true
+	d.Outs++
 }
 
 func (c *Checker) isConstName(name string) bool {
@@ -488,7 +494,7 @@ func (c *Checker) markFieldTaken(v ast.Expr, t Type) bool {
 			}
 		}
 		if c.facts != nil {
-			c.facts.Taken[x] = true
+			c.facts.Ownership.Taken[x] = true
 		}
 		return true
 	case *ast.Name:
@@ -497,7 +503,7 @@ func (c *Checker) markFieldTaken(v ast.Expr, t Type) bool {
 			return false
 		}
 		if c.facts != nil {
-			c.facts.Taken[x] = true
+			c.facts.Ownership.Taken[x] = true
 		}
 		return true
 	}
@@ -537,10 +543,13 @@ func (c *Checker) binary(b *ast.Binary) Type {
 		return typeBool
 	}
 	if b.Op == "||" {
-		// the right side runs only when the left is false, which says nothing about what o
-		// is; no narrowing.
+		// The right side is only reached when the left side is false, so negated facts from
+		// the left half (e.g. `!(o is Cat) || o.lives > 0` or `x == null || ...`) apply there.
 		c.exprExpected(b.Left, typeBool)
+		saved := c.pushNarrow()
+		c.noteNarrowFalse(b.Left)
 		c.exprExpected(b.Right, typeBool)
+		c.popNarrow(saved)
 		return typeBool
 	}
 	switch b.Op {
@@ -896,6 +905,8 @@ func containerGroup(k Kind) string {
 		return "thread"
 	case HttpStream:
 		return "httpstream"
+	case FileReader:
+		return "filereader"
 	}
 	return ""
 }
@@ -956,9 +967,6 @@ func stdMember(base Type, name string) member {
 			}
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: key}}, Ret: val}}
 		case "contains":
-			if base.Kind == List {
-				return member{}
-			}
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: key}}, Ret: typeBool}}
 		case "sort", "sort_by", "index_of":
 			if base.Kind != List {
@@ -992,12 +1000,11 @@ func stdMember(base Type, name string) member {
 			// if the key exists it is the value inside the container, otherwise it is the one the caller brought in; neither is a fresh copy.
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group},
 				sig: methodSig{Params: []Param{{Typ: key}, {Typ: val}}, Ret: val}}
-		case "first", "last", "clear":
+		case "clear":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}}
+		case "first", "last":
 			if base.Kind != List {
-				return member{} // Only list has first, last and clear-all members
-			}
-			if name == "clear" {
-				return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}}
+				return member{} // Only list has first and last members
 			}
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Ret: elem}}
 		case "reverse", "add_all", "to_set", "slice", "insert_at", "remove_at":
@@ -1160,6 +1167,13 @@ func stdMember(base Type, name string) member {
 		case "close":
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}}
 		}
+	case FileReader:
+		switch name {
+		case "read_line":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Ret: typeStr}}
+		case "close":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}}
+		}
 	case Thread:
 		// A thread handle has only two members: `wait()` waits for completion and returns whatever the function returned (its type follows
 		// the angle-bracket argument on the handle), and `id()` hands over the table entry. There is no `close()`: when the name reaches the end of its scope
@@ -1256,7 +1270,7 @@ func (c *Checker) canFromJson(t Type, seen map[string]bool) (string, bool) {
 		return "a JSON string can hold more than one code point; read it as string first", false
 	case Obj:
 		return "object has no declared shape", false
-	case Socket, Listener, Process, Thread, HttpStream:
+	case Socket, Listener, Process, Thread, HttpStream, FileReader:
 		return "that is an operating-system handle, not a JSON value", false
 	case FuncVal:
 		return "it is a code entry point, not a JSON value", false
@@ -1314,7 +1328,7 @@ func (c *Checker) canBeJson(t Type, seen map[string]bool, allowJson bool) (strin
 		return "", true
 	case Bytes:
 		return "bytes is contiguous memory and has no JSON representation; encode it with b.to_base64() before serializing", false
-	case Socket, Listener, Process, Thread, HttpStream:
+	case Socket, Listener, Process, Thread, HttpStream, FileReader:
 		return "that is an operating-system handle, not a value that can be written into the body", false
 	case FuncVal:
 		return "it is a code entry point, not a displayable value", false
@@ -1451,28 +1465,18 @@ func (c *Checker) call(call *ast.Call) Type {
 	if fi, ok := c.funcs[c.key(name)]; ok && fi.fn != nil {
 		c.markUsed(name)
 		if len(fi.fn.TypeParams) > 0 {
-			// A top-level function with type parameters: a call needs one instance of it.
-			// If angle brackets are written, match them as written; otherwise infer the argument types first and then match (reporting the existing diagnostic on failure).
-			// A top-level function with type parameters: this sentence wants one of its
-			// instances. Written brackets bind the parameters directly; without them the
-			// arguments are evaluated first so the parameters can be inferred, and a mismatch
-			// reports the existing sentence.
 			var argTypes []Type
 			if call.TypeArgs == nil {
-				for _, a := range call.Args {
-					argTypes = append(argTypes, c.expr(a))
-				}
+				argTypes = c.inferOrderedArgTypes(call, name, fi.fn.Params)
 			}
 			inst, ok := c.instantiateCallable(fi.file, fi.key, fi.fn, nil, "", call.TypeArgs, argTypes, call.Where())
 			if !ok {
 				return errType
 			}
-			c.recordCall(call, CallRef{Kind: CallUser, Func: inst.key})
-			return c.userCall(call, inst, name)
+			return c.finishUserCall(call, CallRef{Kind: CallUser, Func: inst.key}, inst, name)
 		}
 		// Record the canonical name at the definition site: `import { f as g }` and package-internal names must not give one function body two IR names.
-		c.recordCall(call, CallRef{Kind: CallUser, Func: fi.key})
-		return c.userCall(call, c.funcSig(c.key(name), fi), name)
+		return c.finishUserCall(call, CallRef{Kind: CallUser, Func: fi.key}, c.funcSig(c.key(name), fi), name)
 	}
 	if t, ok := stdFunc(name); ok {
 		c.recordCall(call, CallRef{Kind: CallStd, Std: name})
@@ -1568,35 +1572,20 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 		// The signature is computed on demand: checking walks files in load order, the entry file runs first, and the package file's funcInfo has not been computed yet.
 		// The call records the canonical name at the definition site (including the package root); the IR name emitted by the backend is the same.
 		if mm.fi.fn != nil && len(mm.fi.fn.TypeParams) > 0 {
-			// A generic function in a package: instances are generated at the same site as named calls, with the template's file carried by that funcInfo.
-			// A generic function reached through a package name: the same instantiation path as
-			// calling it by name, with the template's file coming from that funcInfo.
 			var argTypes []Type
 			if call.TypeArgs == nil {
-				for _, a := range call.Args {
-					argTypes = append(argTypes, c.expr(a))
-				}
+				argTypes = c.inferOrderedArgTypes(call, m.NameText, mm.fi.fn.Params)
 			}
 			inst, ok := c.instantiateCallable(mm.fi.file, mm.fi.key, mm.fi.fn, nil, "", call.TypeArgs, argTypes, call.Where())
 			if !ok {
 				return errType
 			}
-			c.recordCall(call, CallRef{Kind: CallUser, Func: inst.key})
-			return c.userCall(call, inst, m.NameText)
+			return c.finishUserCall(call, CallRef{Kind: CallUser, Func: inst.key}, inst, m.NameText)
 		}
-		c.recordCall(call, CallRef{Kind: CallUser, Func: mm.fi.key})
-		return c.userCall(call, c.funcSig(mm.fi.key, *mm.fi), m.NameText)
+		return c.finishUserCall(call, CallRef{Kind: CallUser, Func: mm.fi.key}, c.funcSig(mm.fi.key, *mm.fi), m.NameText)
 	case memberMethod:
 		recv := c.exprTypeOf(m.What)
 		if len(mm.sig.TypeParams) > 0 {
-			// A method with its own type parameters: the class's substitution table plus the method's own one are needed to resolve argument types.
-			// The key is the string "class instance name.method name.argument" (e.g. `Cell<int>.take<int>`); at lowering, two arguments mean two functions.
-			// A method with its own type parameters needs both maps - the class instance's and
-			// the method's own - before its parameters resolve. The key is
-			// `Cell<int>.take<int>`, so two argument lists become two functions at lowering.
-			// Which file holds the template: carried by the class instance record (if not found, this file; ordinary code never gets here).
-			// Which file holds the template: the class instance's record says; a missing one
-			// falls back to this file, which no ordinary spelling reaches.
 			var outer map[string]Type
 			file := c.file
 			if ti, ok := c.types[recv.Name]; ok {
@@ -1605,25 +1594,25 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 			}
 			var argTypes []Type
 			if call.TypeArgs == nil {
-				for _, a := range call.Args {
-					argTypes = append(argTypes, c.expr(a))
-				}
+				argTypes = c.inferOrderedArgTypes(call, m.NameText, mm.sig.Tmpl.Params)
 			}
 			inst, ok := c.instantiateCallable(file, recv.Name+"."+m.NameText, mm.sig.Tmpl, outer, recv.Name,
 				call.TypeArgs, argTypes, call.Where())
 			if !ok {
 				return errType
 			}
-			c.recordCall(call, CallRef{Kind: CallUser, Func: inst.key, Recv: recv})
-			return c.userCall(call, inst, m.NameText)
+			return c.finishUserCall(call, CallRef{Kind: CallUser, Func: inst.key, Recv: recv}, inst, m.NameText)
 		}
-		c.recordCall(call, CallRef{Kind: CallUser, Func: recv.Name + "." + m.NameText, Recv: recv})
-		if !omitsOnlyDefaults(call.Args, mm.sig.Params) {
-			c.fail(call.Where(), "%s takes %d argument(s), got %d", mm.sig.Name, len(mm.sig.Params), len(call.Args))
+		slotForArg, argForSlot, _ := c.resolveCallArgs(call, mm.sig.Name, mm.sig.Params, "", false)
+		var argOrder []int
+		if len(call.ArgNames) > 0 {
+			argOrder = argForSlot
 		}
+		c.recordCall(call, CallRef{Kind: CallUser, Func: recv.Name + "." + m.NameText, Recv: recv, ArgOrder: argOrder})
 		for i, a := range call.Args {
-			if i < len(mm.sig.Params) {
-				c.arg(a, mm.sig.Params[i].Typ, mm.sig.Params[i])
+			j := slotForArg[i]
+			if j >= 0 && j < len(mm.sig.Params) {
+				c.arg(a, mm.sig.Params[j].Typ, mm.sig.Params[j])
 			}
 		}
 		return mm.sig.Ret
@@ -1638,15 +1627,17 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 				c.fail(call.Where(), "cannot read %s from JSON: %s", target, why)
 				return errType
 			}
-			if len(call.Args) != 1 {
-				c.fail(call.Where(), "json.to_value takes 1 argument(s), got %d", len(call.Args))
-				return errType
+			slotForArg, argForSlot, _ := c.resolveCallArgs(call, mm.typ.Name, []Param{{Typ: typeJson}}, mm.typ.Name, false)
+			var argOrder []int
+			if len(call.ArgNames) > 0 {
+				argOrder = argForSlot
 			}
-			c.argBorrow(call.Args[0], typeJson)
-			c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, Type: target})
+			if len(call.Args) > 0 && slotForArg[0] == 0 {
+				c.argBorrow(call.Args[0], typeJson)
+			}
+			c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, Type: target, ArgOrder: argOrder})
 			return target
 		}
-		c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name})
 		if mm.typ.Name == "dict.take" && mm.sig.Ret.ByValue() {
 			// What is handed over here is the holding at that position. The copying form does not ask: a read puts it straight into your own hands,
 			// and what is in the bucket already belongs to the container. If that record is absent, write `remove`.
@@ -1656,24 +1647,48 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 		if mm.typ.Name == "thread.start" {
 			// The return type of this member follows the return type of the first argument's function; the generic path cannot work it out
 			// (threadStart in thread.go checks both positions itself).
-			return c.threadStart(call)
+			if len(call.ArgNames) == 0 {
+				c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name})
+				return c.threadStart(call)
+			}
+			_, argForSlot, ok := c.resolveCallArgs(call, mm.typ.Name, []Param{{Typ: Type{Kind: ErrT}}, {Typ: Type{Kind: ErrT}}}, mm.typ.Name, false)
+			c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, ArgOrder: argForSlot})
+			if !ok {
+				return errType
+			}
+			return c.threadStartOrdered(call, argForSlot)
 		}
-		if !mm.sig.VarArg && !omitsOnlyDefaults(call.Args, mm.sig.Params) {
-			c.fail(call.Where(), "%s takes %d argument(s), got %d", m.NameText, len(mm.sig.Params), len(call.Args))
+		var slotForArg, argForSlot []int
+		if mm.sig.VarArg {
+			if len(call.ArgNames) > 0 {
+				for i, nm := range call.ArgNames {
+					if nm != "" {
+						pos := call.Args[i].Where()
+						if i < len(call.ArgNamePos) && call.ArgNamePos[i].Line > 0 {
+							pos = call.ArgNamePos[i]
+						}
+						c.fail(pos, "variadic function '%s' does not support named arguments", mm.typ.Name)
+					}
+				}
+			}
+		} else {
+			slotForArg, argForSlot, _ = c.resolveCallArgs(call, m.NameText, mm.sig.Params, mm.typ.Name, false)
 		}
+		var argOrder []int
+		if len(call.ArgNames) > 0 {
+			argOrder = argForSlot
+		}
+		c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, ArgOrder: argOrder})
 		var got []Type
+		if !mm.sig.VarArg {
+			got = make([]Type, len(mm.sig.Params))
+		}
 		for i, a := range call.Args {
 			if mm.sig.VarArg {
-				// Variadic arguments (console.print and console.print_error) have no typed parameter slots: `length(whole container)` and `console.print(container)`
-				// now both work - the runtime type descriptor table and the printer resolve shapes at lowering, so the checker need not restrict them.
-				// A bare `null` and a call that returns nothing are rejected at compile time: there is no position with a declared type on this kind of destination,
-				// so that argument must bring its own value in.
 				t := c.expr(a)
 				if t.Kind == Null {
 					c.fail(a.Where(), bareNullMsg)
 				}
-				// A function value cannot be printed: that position holds an entry point in machine code, not a human-readable number.
-				// Like containers and boxes, this is stopped at checking time, leaving no "backend not implemented" error at code generation.
 				if t.Kind == FuncVal {
 					c.fail(a.Where(), "function values cannot be printed: they are code entry points, not displayable values")
 				}
@@ -1683,39 +1698,32 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 				c.refuseNoValue(a, t)
 				continue
 			}
-			if i < len(mm.sig.Params) {
-				if slot, ok := JsonValueArg[mm.typ.Name]; ok && i == slot {
+			j := slotForArg[i]
+			if j >= 0 && j < len(mm.sig.Params) {
+				if slot, ok := JsonValueArg[mm.typ.Name]; ok && j == slot {
 					c.jsonArg(a)
-					got = append(got, typeJson)
+					got[j] = typeJson
 					continue
 				}
-				if mm.takes || (mm.takesVal && i == len(mm.sig.Params)-1) {
-					c.arg(a, mm.sig.Params[i].Typ, mm.sig.Params[i])
-					got = append(got, mm.sig.Params[i].Typ)
+				if mm.takes || (mm.takesVal && j == len(mm.sig.Params)-1) {
+					c.arg(a, mm.sig.Params[j].Typ, mm.sig.Params[j])
+					got[j] = mm.sig.Params[j].Typ
 				} else {
-					p := mm.sig.Params[i].Typ
-					if JSONBodySlot(mm.typ.Name, i) && c.exprTypeOf(a).Kind == Json {
-						// The body position additionally accepts a tree: what is sent is the rendered text,
-						// and not a single byte of the tree is touched, so this is still a read-only borrow.
-						got = append(got, c.exprExpected(a, typeJson))
+					p := mm.sig.Params[j].Typ
+					if JSONBodySlot(mm.typ.Name, j) && c.exprTypeOf(a).Kind == Json {
+						got[j] = c.exprExpected(a, typeJson)
 						continue
 					}
 					t := c.argBorrow(a, p)
-					// A parameter slot with no declared type (ErrT: `number.to_string`, `length`, `math.absolute_value`, ...) is treated like the variadic side:
-					// that position must carry its own shape; bare `null` and a no-result call do not.
 					if p.Kind == ErrT && t.Kind == Null {
 						c.fail(a.Where(), bareNullMsg)
 					}
 					if p.Kind == ErrT {
 						c.refuseNoValue(a, t)
 					}
-					// Text passed to `number.to_string` would only be copied for nothing. This used to be reported at code generation,
-					// which turned a language rule into a missing backend feature.
 					if p.Kind == ErrT && t.Kind == Str && mm.typ.Name == "number.to_string" {
 						c.fail(a.Where(), "number.to_string does not accept string: text is already text and would only be copied")
 					}
-					// The `json.from_value` position follows the argument through the runtime type descriptor table: for types that cannot be written,
-					// say right here which level fails, instead of handing a null node to the runtime.
 					if mm.typ.Name == "json.from_value" && t.Kind != ErrT {
 						if t.Kind == Json {
 							c.fail(a.Where(), "a Json value is already a tree; use j.to_json() to render it as text")
@@ -1723,23 +1731,27 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 							c.fail(a.Where(), "cannot convert %s to JSON: %s", t, why)
 						}
 					}
-					got = append(got, t)
+					got[j] = t
 				}
 			}
 		}
-		// Group-name calls (the pair `text.to_int_in_base(text, base)`) go through this path, not the stdCall path:
-		// the base question has to be answered here or it will never run.
-		c.checkRadix(call, mm.typ.Name)
+		if !mm.sig.VarArg {
+			// Trim trailing omitted optional entries from got so polyReturn checks match supplied count.
+			nGot := 0
+			for j := range got {
+				if j < len(argForSlot) && argForSlot[j] >= 0 {
+					nGot = j + 1
+				}
+			}
+			got = got[:nGot]
+		}
+		c.checkRadixOrdered(call, mm.typ.Name, argForSlot)
 		if err := c.memberRange(call, m, mm); err != nil {
 			_ = err
 		}
 		if mm.sig.Poly != 0 {
 			return c.polyReturn(call, mm.typ.Name, mm.sig.Poly, got)
 		}
-		// The three read-position members follow the same ledger as a container subscript: they return the value already at that position, not a fresh one.
-		// `xs.first()`, `xs.last()` and `d.get(key, default)` are registered here as read-only borrows,
-		// and the four places that want to take the value reject them under the subscript rule. The default is no longer handed over:
-		// both outcomes of `d.get` are borrowed - the value inside the container if the key exists, the one the caller brought in if not.
 		if !mm.sig.Ret.ByValue() && readsPosition(mm.typ.Name) {
 			c.borrowRead[call] = true
 		}
@@ -1819,7 +1831,8 @@ func (c *Checker) arg(a ast.Expr, want Type, p Param) {
 		c.markMoved(n)
 		if p.Node != nil && c.facts != nil {
 			if sv, ok := c.lookup(n.Text); ok && sv.node != nil {
-				c.facts.Handoff[sv.node] = append(c.facts.Handoff[sv.node], p.Node)
+				d := c.facts.Ownership.decl(sv.node)
+				d.Handoff = append(d.Handoff, p.Node)
 			}
 		}
 	}
@@ -1846,28 +1859,164 @@ func omitsOnlyDefaults(args []ast.Expr, params []Param) bool {
 	return true
 }
 
-func (c *Checker) userCall(call *ast.Call, fi funcInfo, name string) Type {
-	params := fi.params
-	if len(call.Args) < len(params) {
-		ok := true
-		for i := len(call.Args); i < len(params); i++ {
-			if fi.fn.Params[i].Default == nil {
-				ok = false
+// resolveCallArgs maps source-order call arguments (positional and optional trailing named
+// arguments) to formal parameter indices while preserving exact error messages for
+// positional-only calls.
+func (c *Checker) resolveCallArgs(call *ast.Call, calleeName string, params []Param, stdKey string, isFunc bool) (slotForArg []int, argForSlot []int, ok bool) {
+	slotForArg = make([]int, len(call.Args))
+	for i := range slotForArg {
+		slotForArg[i] = -1
+	}
+	argForSlot = make([]int, len(params))
+	for j := range argForSlot {
+		argForSlot[j] = -1
+	}
+	ok = true
+	if len(call.ArgNames) == 0 {
+		for i := range call.Args {
+			if i < len(params) {
+				slotForArg[i] = i
+				argForSlot[i] = i
 			}
 		}
-		if !ok {
-			c.fail(call.Where(), "%s requires %d argument(s), got %d", name, len(params), len(call.Args))
+		if !omitsOnlyDefaults(call.Args, params) {
+			if isFunc {
+				if len(call.Args) < len(params) {
+					c.fail(call.Where(), "%s requires %d argument(s), got %d", calleeName, len(params), len(call.Args))
+				} else {
+					c.fail(call.Where(), "%s accepts %d argument(s), got %d", calleeName, len(params), len(call.Args))
+				}
+			} else {
+				c.fail(call.Where(), "%s takes %d argument(s), got %d", calleeName, len(params), len(call.Args))
+			}
+			ok = false
+		}
+		return slotForArg, argForSlot, ok
+	}
+
+	seenNamed := false
+	for i, a := range call.Args {
+		name := ""
+		if i < len(call.ArgNames) {
+			name = call.ArgNames[i]
+		}
+		if name == "" {
+			if seenNamed {
+				c.fail(a.Where(), "positional argument cannot follow a named argument")
+				ok = false
+				continue
+			}
+			if i >= len(params) {
+				if isFunc {
+					c.fail(call.Where(), "%s accepts %d argument(s), got %d", calleeName, len(params), len(call.Args))
+				} else {
+					c.fail(call.Where(), "%s takes %d argument(s), got %d", calleeName, len(params), len(call.Args))
+				}
+				ok = false
+				continue
+			}
+			slotForArg[i] = i
+			argForSlot[i] = i
+			continue
+		}
+		seenNamed = true
+		pos := a.Where()
+		if i < len(call.ArgNamePos) && call.ArgNamePos[i].Line > 0 {
+			pos = call.ArgNamePos[i]
+		}
+		matched := -1
+		for j, p := range params {
+			pName := p.Name
+			if pName == "" && stdKey != "" {
+				pName = stdParamName(stdKey, j)
+			}
+			if pName == name {
+				matched = j
+				break
+			}
+		}
+		if matched < 0 {
+			c.fail(pos, "unknown parameter '%s' in call to '%s'", name, calleeName)
+			ok = false
+			continue
+		}
+		if argForSlot[matched] != -1 {
+			c.fail(pos, "duplicate argument for parameter '%s'", name)
+			ok = false
+			continue
+		}
+		slotForArg[i] = matched
+		argForSlot[matched] = i
+	}
+	for j, p := range params {
+		if argForSlot[j] == -1 && p.Default == nil {
+			pName := p.Name
+			if pName == "" && stdKey != "" {
+				pName = stdParamName(stdKey, j)
+			}
+			c.fail(call.Where(), "missing required argument '%s' in call to '%s'", pName, calleeName)
+			ok = false
 		}
 	}
-	if len(call.Args) > len(params) {
-		c.fail(call.Where(), "%s accepts %d argument(s), got %d", name, len(params), len(call.Args))
+	return slotForArg, argForSlot, ok
+}
+
+// inferOrderedArgTypes evaluates call.Args in strict source order and maps their inferred
+// types into formal parameter slots for generic type inference.
+func (c *Checker) inferOrderedArgTypes(call *ast.Call, calleeName string, tmplParams []*ast.Param) []Type {
+	if len(call.ArgNames) == 0 {
+		out := make([]Type, len(call.Args))
+		for i, a := range call.Args {
+			out[i] = c.expr(a)
+		}
+		return out
 	}
+	raw := make([]Type, len(call.Args))
 	for i, a := range call.Args {
-		if i < len(params) {
-			c.arg(a, params[i].Typ, params[i])
+		raw[i] = c.expr(a)
+	}
+	out := make([]Type, len(tmplParams))
+	seenNamed := false
+	for i := range call.Args {
+		name := ""
+		if i < len(call.ArgNames) {
+			name = call.ArgNames[i]
+		}
+		if name == "" {
+			if !seenNamed && i < len(tmplParams) {
+				out[i] = raw[i]
+			}
+			continue
+		}
+		seenNamed = true
+		for j, p := range tmplParams {
+			if p.NameText == name {
+				out[j] = raw[i]
+				break
+			}
+		}
+	}
+	_ = calleeName
+	return out
+}
+
+func (c *Checker) finishUserCall(call *ast.Call, ref CallRef, fi funcInfo, name string) Type {
+	slotForArg, argForSlot, _ := c.resolveCallArgs(call, name, fi.params, "", true)
+	if len(call.ArgNames) > 0 {
+		ref.ArgOrder = argForSlot
+	}
+	c.recordCall(call, ref)
+	for i, a := range call.Args {
+		j := slotForArg[i]
+		if j >= 0 && j < len(fi.params) {
+			c.arg(a, fi.params[j].Typ, fi.params[j])
 		}
 	}
 	return fi.ret
+}
+
+func (c *Checker) userCall(call *ast.Call, fi funcInfo, name string) Type {
+	return c.finishUserCall(call, CallRef{Kind: CallUser, Func: fi.key}, fi, name)
 }
 
 // valueCall checks one call made through a function value: the number of arguments, their
@@ -1875,6 +2024,17 @@ func (c *Checker) userCall(call *ast.Call, fi funcInfo, name string) Type {
 // borrowed position is read once and its name stays usable; every other position is the same
 // rule as calling that function by name - hand it over and the name is void.
 func (c *Checker) valueCall(call *ast.Call, name string, fv Type) Type {
+	if len(call.ArgNames) > 0 {
+		for i, nm := range call.ArgNames {
+			if nm != "" {
+				pos := call.Args[i].Where()
+				if i < len(call.ArgNamePos) && call.ArgNamePos[i].Line > 0 {
+					pos = call.ArgNamePos[i]
+				}
+				c.fail(pos, "function values do not support named arguments")
+			}
+		}
+	}
 	n := len(fv.Args) - 1
 	if len(call.Args) < n {
 		c.fail(call.Where(), "%s requires %d argument(s), got %d", name, n, len(call.Args))
@@ -2246,13 +2406,6 @@ func (c *Checker) newExpr(n *ast.New) Type {
 		c.exprExpected(f.Value, want.Typ)
 		c.putInCell(f.Value, want.Typ)
 	}
-	if len(n.Fields) > 0 {
-		for _, want := range lay.fields {
-			if !seen[want.Name] {
-				c.fail(n.Where(), "new %s with initializers must set every field; %s is missing", name, want.Name)
-			}
-		}
-	}
 	return ret
 }
 
@@ -2478,6 +2631,7 @@ var stdFuncs = map[string]stdSig{
 	// while a contiguous memory block uses one byte per byte. The write member accepts the same category.
 	"file.read_bytes":               {params: []Param{{Typ: typeStr}}, ret: typeBytes},
 	"file.write_bytes":              {params: []Param{{Typ: typeStr}, {Typ: typeBytes}}},
+	"file.open_lines":               {params: []Param{{Typ: typeStr}}, ret: typeFileReader},
 	"file.write":                    {params: []Param{{Typ: typeStr}, {Typ: typeStr}}},
 	"file.append":                   {params: []Param{{Typ: typeStr}, {Typ: typeStr}}},
 	"file.exists":                   {params: []Param{{Typ: typeStr}}, ret: typeBool},
@@ -2638,6 +2792,11 @@ var stdFuncs = map[string]stdSig{
 		{Typ: typeStr},
 		{Typ: typeStr, Default: &ast.Lit{Kind: "string", Text: ""}},
 	}, ret: typeProcessResult},
+	"process.exec": {params: []Param{
+		{Typ: typeStr},
+		{Typ: Type{Kind: List, Name: "list", Args: []Type{typeStr}}, Default: &ast.ListLit{}},
+		{Typ: typeInt, Default: &ast.Lit{Kind: "int", Text: "0"}},
+	}, ret: typeProcessResult},
 	// The thread group has only this member on the group name. Its result type follows the first argument, so it does not go through all of
 	// stdCall (it branches off at the top of stdCall; see threadStart in thread.go):
 	// the table entry exists only so completion and documentation can list the name; both parameter positions are marked "follow the argument".
@@ -2699,18 +2858,19 @@ func hasLength(t Type) bool {
 }
 
 func (c *Checker) stdCall(call *ast.Call, name string, sig stdSig) Type {
-	if !sig.vararg && len(call.Args) != len(sig.params) {
-		c.fail(call.Where(), "%s takes %d argument(s), got %d", name, len(sig.params), len(call.Args))
-	}
-	// The pattern string of time.format_utc is expanded at compile time into a ready-made formatting call, so it must be hardcoded text.
-	if name == "time.format_utc" && len(call.Args) == 2 {
-		if lit, ok := call.Args[1].(*ast.Lit); !ok || lit.Kind != "string" {
-			c.fail(call.Args[1].Where(), "the format string of time.format_utc must be a literal")
-		}
-	}
-	var got []Type
 	if sig.vararg {
-		// The variadic side (console.print and console.print_error) has no typed parameter slots; every argument carries its own shape.
+		if len(call.ArgNames) > 0 {
+			for i, nm := range call.ArgNames {
+				if nm != "" {
+					pos := call.Args[i].Where()
+					if i < len(call.ArgNamePos) && call.ArgNamePos[i].Line > 0 {
+						pos = call.ArgNamePos[i]
+					}
+					c.fail(pos, "variadic function '%s' does not support named arguments", name)
+				}
+			}
+		}
+		var got []Type
 		for _, a := range call.Args {
 			t := c.expr(a)
 			if t.Kind == Null {
@@ -2724,32 +2884,49 @@ func (c *Checker) stdCall(call *ast.Call, name string, sig stdSig) Type {
 		}
 		return Type{Kind: NoRet}
 	}
-	for i, a := range call.Args {
-		if i >= len(sig.params) {
-			break
+	slotForArg, argForSlot, _ := c.resolveCallArgs(call, name, sig.params, name, false)
+	if len(call.ArgNames) > 0 && c.facts != nil {
+		ref := c.facts.Calls[call]
+		ref.ArgOrder = argForSlot
+		c.facts.Calls[call] = ref
+	}
+	// The pattern string of time.format_utc is expanded at compile time into a ready-made formatting call, so it must be hardcoded text.
+	if name == "time.format_utc" && len(argForSlot) == 2 && argForSlot[1] >= 0 {
+		pat := call.Args[argForSlot[1]]
+		if lit, ok := pat.(*ast.Lit); !ok || lit.Kind != "string" {
+			c.fail(pat.Where(), "the format string of time.format_utc must be a literal")
 		}
-		want := sig.params[i].Typ
+	}
+	got := make([]Type, len(sig.params))
+	for i, a := range call.Args {
+		j := slotForArg[i]
+		if j < 0 || j >= len(sig.params) {
+			continue
+		}
+		want := sig.params[j].Typ
 		if want.Kind == ErrT {
 			t := c.expr(a)
-			// ErrT means "this position has no declared type; follow the argument" (`length`, `number.to_string`, `math.absolute_value`, ...):
-			// a bare `null` cannot acquire a shape here either, and neither can a no-result call.
 			if t.Kind == Null {
 				c.fail(a.Where(), bareNullMsg)
 			}
 			c.refuseNoValue(a, t)
-			// `length` counts the three containers, text and byte blocks: this position follows the argument,
-			// and no other type has a length. This used to be reported only at code generation, which turned a language rule
-			// into a missing backend feature.
 			if name == "length" && t.Kind != ErrT && !hasLength(t) {
 				c.fail(a.Where(), "length cannot count %s: only list, dict, hashset, string, and bytes have a length", t)
 			}
-			got = append(got, t)
+			got[j] = t
 			continue
 		}
 		c.exprExpected(a, want)
-		got = append(got, want)
+		got[j] = want
 	}
-	c.checkRadix(call, name)
+	nGot := 0
+	for j := range got {
+		if j < len(argForSlot) && argForSlot[j] >= 0 {
+			nGot = j + 1
+		}
+	}
+	got = got[:nGot]
+	c.checkRadixOrdered(call, name, argForSlot)
 	if sig.poly == 0 && !sig.ret.ByValue() && readsPosition(name) {
 		c.borrowRead[call] = true
 	}
@@ -2795,21 +2972,31 @@ func (c *Checker) isReadBorrow(e ast.Expr) bool {
 // to a literal: at this moment the number is already known, so there is nothing to defer to
 // runtime and no answer to invent for "a computed radix".
 func (c *Checker) checkRadix(call *ast.Call, name string) {
+	c.checkRadixOrdered(call, name, nil)
+}
+
+func (c *Checker) checkRadixOrdered(call *ast.Call, name string, argForSlot []int) {
 	if name != "text.to_int_in_base" && name != "number.to_string_in_base" {
 		return
 	}
-	if len(call.Args) < 2 {
-		return // the arity error was already reported above
+	idx := 1
+	if argForSlot != nil {
+		if len(argForSlot) < 2 || argForSlot[1] < 0 {
+			return
+		}
+		idx = argForSlot[1]
+	} else if len(call.Args) < 2 {
+		return
 	}
-	lit, ok := call.Args[1].(*ast.Lit)
+	lit, ok := call.Args[idx].(*ast.Lit)
 	if !ok || lit.Kind != "int" {
-		c.fail(call.Args[1].Where(), "%s radix must be written as a number literal, not a computed expression", name)
+		c.fail(call.Args[idx].Where(), "%s radix must be written as a number literal, not a computed expression", name)
 		return
 	}
 	switch lit.Value {
 	case 2, 8, 10, 16:
 	default:
-		c.fail(call.Args[1].Where(), "%s radix must be 2, 8, 10, or 16, got %d", name, lit.Value)
+		c.fail(call.Args[idx].Where(), "%s radix must be 2, 8, 10, or 16, got %d", name, lit.Value)
 	}
 }
 

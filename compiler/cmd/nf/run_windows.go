@@ -31,7 +31,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"path/filepath"
 	"syscall"
 	"unsafe"
 
@@ -62,13 +61,50 @@ var (
 	procWriteProcessMemo = kernel32.NewProc("WriteProcessMemory")
 )
 
-// cmdRun compiles the .nf file named by args[0] and executes it directly; everything after
-// it counts as the program's arguments.
+// cmdRun compiles the .nf file (or project dir) named by args[0] and executes it directly;
+// everything after it counts as the program's arguments.
 func cmdRun(args []string) int {
-	entry := filepath.ToSlash(args[0])
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "expected a .nf file or project directory")
+		return 2
+	}
+	return execRunTarget(args[0], args[1:])
+}
+
+// cmdRunSub handles the explicit `nf run [flags] <file.nf|dir> [--] [script args...]`.
+func cmdRunSub(args []string) int {
+	p, err := parseCLI(args, nil, true)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if p.Help {
+		return printSubHelp("run")
+	}
+	var target string
+	var scriptArgs []string
+	if len(p.Pos) > 0 {
+		target = p.Pos[0]
+		scriptArgs = p.AfterDD
+	} else if p.HasDD && len(p.AfterDD) > 0 {
+		target = p.AfterDD[0]
+		scriptArgs = p.AfterDD[1:]
+	} else {
+		fmt.Fprintln(os.Stderr, "expected a .nf file or project directory")
+		return 2
+	}
+	return execRunTarget(target, scriptArgs)
+}
+
+func execRunTarget(target string, scriptArgs []string) int {
+	pk := pkgload.New()
+	entry, _, rerr := resolveEntryTarget(target, pk)
+	if rerr != nil {
+		fmt.Fprintln(os.Stderr, rerr)
+		return 1
+	}
 	prog := &check.Program{Entry: entry}
 	seen := map[string]bool{}
-	pk := pkgload.New()
 	if !load(prog, entry, seen, pk, "") {
 		return 1
 	}
@@ -95,7 +131,7 @@ func cmdRun(args []string) int {
 		return code
 	}
 	// Put the argument string in the spare area after the image and write its starting address into cmdW: @args then reads only this program's arguments.
-	cmd := commandLine(entry, args[1:])
+	cmd := commandLine(entry, scriptArgs)
 	if len(cmd) > hostSpare {
 		fmt.Fprintln(os.Stderr, "too many arguments for this build")
 		return 1

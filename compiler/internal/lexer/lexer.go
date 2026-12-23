@@ -68,7 +68,7 @@ type Tok struct {
 	Line int
 	Col  int
 
-	// IsFloat is set on Num tokens that contain a decimal point; scientific notation is not supported.
+	// IsFloat is set on Num tokens that contain a decimal point or scientific exponent.
 	IsFloat bool
 	// Digits holds the raw numeric literal for Num tokens, preserving '_' separators and any '0x' prefix.
 	Digits string
@@ -91,7 +91,7 @@ func init() {
 	}
 	for _, w := range strings.Fields("boolean int float byte unicode string object " +
 		"list dict hashset Calendar Json Bytes bytes Socket Listener Process Response Thread " +
-		"ProcessResult HttpStream " +
+		"ProcessResult HttpStream FileReader " +
 		"length exit " +
 		"console text number math time file path environment regular_expression json net http process thread " +
 		"args") {
@@ -300,10 +300,13 @@ func (l *Lexer) next() (Tok, error) {
 }
 
 // number scans a numeric literal: decimal digits, '_' separators, '0x' hexadecimal,
-// and an optional fractional part. Binary, octal, and scientific notation are not supported.
+// an optional fractional part, and an optional scientific exponent (`e`/`E`). Binary and octal
+// prefixes are not supported.
 func (l *Lexer) number(line, col int) (Tok, error) {
 	start := l.pos
+	isHex := false
 	if l.at(0) == '0' && (l.at(1) == 'x' || l.at(1) == 'X') {
+		isHex = true
 		l.advance()
 		l.advance()
 		// The prefix may be the last two bytes of the file: there is no digit to look at then,
@@ -326,7 +329,7 @@ func (l *Lexer) number(line, col int) (Tok, error) {
 		}
 	}
 	isFloat := false
-	if l.pos < len(l.src) && l.src[l.pos] == '.' {
+	if !isHex && l.pos < len(l.src) && l.src[l.pos] == '.' {
 		// A trailing '.' not followed by a digit belongs to a member access rather than a float literal.
 		if l.pos+1 < len(l.src) && isDigit(l.src[l.pos+1]) {
 			isFloat = true
@@ -334,6 +337,19 @@ func (l *Lexer) number(line, col int) (Tok, error) {
 			for l.pos < len(l.src) && (isDigit(l.src[l.pos]) || l.src[l.pos] == '_') {
 				l.advance()
 			}
+		}
+	}
+	if !isHex && l.pos < len(l.src) && (l.src[l.pos] == 'e' || l.src[l.pos] == 'E') {
+		isFloat = true
+		l.advance()
+		if l.pos < len(l.src) && (l.src[l.pos] == '+' || l.src[l.pos] == '-') {
+			l.advance()
+		}
+		if l.pos >= len(l.src) || !isDigit(l.src[l.pos]) {
+			return Tok{}, l.err("expected exponent digits in float literal")
+		}
+		for l.pos < len(l.src) && (isDigit(l.src[l.pos]) || l.src[l.pos] == '_') {
+			l.advance()
 		}
 	}
 	digits := string(l.src[start:l.pos])
@@ -366,6 +382,8 @@ func (l *Lexer) quoted(quote byte) (string, error) {
 		switch n := l.advance(); n {
 		case 'n':
 			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
 		case 't':
 			b.WriteByte('\t')
 		case '"':

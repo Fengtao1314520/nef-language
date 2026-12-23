@@ -60,7 +60,7 @@ export let count:int = 0     // 报：cannot export top-level 'let'; use 'export
 
 所以在被引入的文件顶层写 `let count:int = 0` 是有意义的：这条初始化语句在程序启动时执行一次，`count` 之后供本文件的函数使用，但它不能给别的文件使用。
 
-顶层也是一个作用域。`let`、`const` 都能写在顶层，顶层的值按声明的反序释放。`const` 只能与值类型搭配。
+顶层也是一个作用域。`let`、`const` 都能写在顶层，顶层的值按声明的反序释放。`const` 可搭配值类型与 `string`。
 
 只有一处与函数体不同：顶层的值要到**整个程序执行结束**才释放。为什么要这样设计、各文件的顶层按什么次序向前释放、`export shared` 为什么不参与，都写在[值与存放](/reference/038_memory)。
 
@@ -82,7 +82,9 @@ export let count:int = 0     // 报：cannot export top-level 'let'; use 'export
 
 不需要 `import`，也无法 `export`：`console`、`text`、`number`、`math`、`time`、`file`、`path`、`environment`、`regular_expression`、`json`、`bytes`。
 
-## export shared
+## export shared（已废弃）
+
+> **废弃提示**：`export shared` 当前仍保留兼容，但编译器会输出明确的废弃警告，后续版本将不再支持。常量请改用 `export const`（支持值类型与 `string`），可变状态建议通过参数或对象显式传递。
 
 要让几个文件共用一份可变的值，就写 `shared`。
 
@@ -150,10 +152,15 @@ console.print(p.left, greet.twice(21))
 
 | 字段 | 写什么 | 工程根那一份 | 包那一份 |
 | --- | --- | --- | --- |
-| `name` | 这个包叫什么 | 不读 | 必填，而且要跟门面文件的名字一致 |
-| `version` | 这一版是几号 | 不读 | 必填 |
+| `name` | 这个包叫什么 | 可选 | 必填，而且要跟门面文件的名字一致 |
+| `version` | 这一版是几号 | 可选 | 必填 |
+| `entry` | 工程入口 `.nf` 文件路径 | 供 `nf check .` / `build .` / `run .` 读取（缺省回退 `main.nf`） | 不读 |
+| `test_dir` | 工程测试目录路径 | 供 `nf test .` 自动发现测试文件 | 不读 |
+| `compiler` | 编译器版本约束（如 `>=1.0.0`、`^1.0.0`） | 编译与运行前校验 | 可选校验 |
 | `deps` | 包名对应哪一版 | 直接引的每个包写一版 | 本包直接用的每个依赖写一版 |
 | `files` | 每一条源文件的校验值 | 不写 | `nf pack` 写进去：每条记名字、字节数与 SHA-256 |
+
+工程根目录若存在 `nf.lock.json`（由 `nf lock` 生成），装载包时会自动核对依赖内容 SHA-256 哈希，防止同版本号源码被篡改。
 
 三份位置各有各的用处：
 

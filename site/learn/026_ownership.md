@@ -87,7 +87,7 @@ console.print(length(word))    // 1
 
 界线只有一条：**参数与被操作的对象都是只读借用；接手的是那五处写进位置的动作**（赋给一个名字、写进字段、写进容器的一个位置、装箱、`return`）。
 
-另外两处调用也接手：`Socket`、`Listener`、`Process`、`Thread`、`HttpStream` 这五类句柄的参数，以及 `thread.start` 的第二个入参。
+另外两处调用也接手：`Socket`、`Listener`、`Process`、`Thread`、`HttpStream`、`FileReader` 这六类句柄的参数，以及 `thread.start` 的第二个入参。
 
 如果每次调用都接管参数，容器将无法使用：向 `list` 添加一个元素就要把整份容器交出去。
 

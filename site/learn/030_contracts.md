@@ -12,8 +12,8 @@
 
 ```nf
 interface Shape {
-    area():float
-    name():string
+    method area():float
+    method name():string
 }
 
 class Circle base Shape {
@@ -31,11 +31,11 @@ console.print(c.name(), c.area())
 圆 12.56636
 ```
 
-前两行是方法声明：`area():float`、`name():string`，只有签名没有实现。`Circle base Shape` 把自己绑定到这份声明上，两个方法都必须写出实现。
+前两行是方法声明：`method area():float`、`method name():string`，只有签名没有实现。`Circle base Shape` 把自己绑定到这份声明上，两个方法都必须写出实现。
 
-接口中的方法声明不带 `method`，只保留签名。
+接口中的方法声明与 `class` 保持一致，统一写 `method`（但不写函数体）。
 
-加上 `method` 是编译错误：这个关键字只出现在带函数体的定义前面。
+省略 `method` 是编译错误：接口中的字段写成 `x:int`，方法声明一律以 `method` 开头。
 
 `base` 后面只能跟一个 `interface`。
 
@@ -79,7 +79,7 @@ console.print(one.show())     // 2
 
 ```nf-bad
 interface Shape {
-    area():float
+    method area():float
 }
 
 method total(s:Shape):float {    // 报：interface 'Shape' cannot be used as a concrete value or variable type

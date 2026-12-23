@@ -33,7 +33,7 @@ func TestEveryBuiltinParamHasADisplayName(t *testing.T) {
 	}
 
 	// Members on containers, text, byte blocks, sockets, listener handles, and process handles.
-	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream} {
+	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream, FileReader} {
 		group := containerGroup(k)
 		shape := Type{Kind: k, Name: group}
 		switch k {
@@ -89,7 +89,7 @@ func memberExists(group, name string) bool {
 	if group == "response" {
 		return stdMember(Type{Kind: Struct, Name: "Response"}, name).typ.Kind == FuncT
 	}
-	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream} {
+	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream, FileReader} {
 		if containerGroup(k) != group {
 			continue
 		}

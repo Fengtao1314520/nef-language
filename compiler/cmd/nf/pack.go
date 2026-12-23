@@ -46,27 +46,27 @@ import (
 
 // cmdPack handles `nf pack facade.nf [-o container.nfpack]`.
 func cmdPack(args []string) int {
-	out := ""
-	var rest []string
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-o" {
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "an output file name is required after -o")
-				return 2
-			}
-			out = filepath.ToSlash(args[i+1])
-			i++
-			continue
-		}
-		rest = append(rest, args[i])
+	p, err := parseCLI(args, []cliFlag{
+		{Name: "-o", TakesVal: true},
+	}, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
 	}
-	if len(rest) == 0 {
+	if p.Help {
+		return printSubHelp("pack")
+	}
+	out := ""
+	if v, ok := p.Values["-o"]; ok {
+		out = filepath.ToSlash(v)
+	}
+	if len(p.Pos) == 0 {
 		fmt.Fprintln(os.Stderr, "a facade file is required")
 		return 2
 	}
-	entry := filepath.ToSlash(rest[0])
+	entry := filepath.ToSlash(p.Pos[0])
 	if !strings.HasSuffix(entry, ".nf") {
-		fmt.Fprintf(os.Stderr, "%s: facade file name must be <package name>.nf\n", rest[0])
+		fmt.Fprintf(os.Stderr, "%s: facade file name must be <package name>.nf\n", p.Pos[0])
 		return 2
 	}
 	abs, err := filepath.Abs(entry)

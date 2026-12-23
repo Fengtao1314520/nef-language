@@ -99,6 +99,10 @@ func buildDestroy(l *L) {
 		{ir.KindHttpStream, func() {
 			b.emit(&ir.Call{Fn: "@http_stream_close_quiet", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
 		}},
+		// Unclosed file line readers release their OS file handle and read buffer at scope exit.
+		{ir.KindFileReader, func() {
+			b.emit(&ir.Call{Fn: "@file_reader_close_quiet", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+		}},
 		// Thread handles join once via @thread_join and release any unconsumed return value
 		// using the element descriptor stored in KindThread.
 		{ir.KindThread, func() {

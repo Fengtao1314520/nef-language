@@ -3,7 +3,7 @@
 
 
 interface Shape {
-    perim():float
+    method perim():float
 }
 
 class Circle base Shape {

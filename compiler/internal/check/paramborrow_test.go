@@ -12,7 +12,11 @@
 // too).
 package check
 
-import "testing"
+import (
+	"testing"
+
+	"neflang.org/nf/internal/ast"
+)
 
 func TestParamKeepsTheCallerName(t *testing.T) {
 	expectOK(t, "method q(s:string) { console.print(s) }\nlet a:string = \"甲\"\nq(a)\nq(a)\nconsole.print(a)\n")
@@ -83,7 +87,42 @@ func TestParamAcceptsEveryBorrowSource(t *testing.T) {
 // 127-3.1 both sides write the same shape, so the old refusal for a one-sided marker is void and
 // only the types and the parameter count still have to line up.
 func TestInterfaceParamShape(t *testing.T) {
-	expectOK(t, "interface A {\n    draw(s:string)\n}\nclass C base A {\n    f:float\n    method draw(s:string) { console.print(s) }\n}\n")
-	expectErr(t, "interface A {\n    draw(s:string)\n}\nclass C base A {\n    f:float\n    method draw(n:int) { console.print(n) }\n}\n",
+	expectOK(t, "interface A {\n    method draw(s:string)\n}\nclass C base A {\n    f:float\n    method draw(s:string) { console.print(s) }\n}\n")
+	expectErr(t, "interface A {\n    method draw(s:string)\n}\nclass C base A {\n    f:float\n    method draw(n:int) { console.print(n) }\n}\n",
 		"method 'C.draw' parameter 1 must be named 's'")
+}
+
+func TestParamBorrowPrunedForPureReadLeaf(t *testing.T) {
+	src := `
+method pure_sum(xs:list<int>):int {
+    let total:int = 0
+    for (v:int in xs) {
+        total = total + v
+    }
+    return total
+}
+method mut_push(xs:list<int>, v:int) {
+    xs.add(v)
+}
+method helper(xs:list<int>):int {
+    return pure_sum(xs)
+}
+let nums:list<int> = [1, 2, 3]
+console.print(pure_sum(nums), helper(nums))
+mut_push(nums, 4)
+`
+	prog := &Program{Files: []*ast.File{mustFile(t, "t.nf", src)}, Entry: "t.nf"}
+	errs, facts := RunWithFacts(prog, true)
+	if len(errs) > 0 {
+		t.Fatalf("unexpected errors: %v", msgs(errs))
+	}
+	if facts.IsParamBorrow(facts.Funcs["pure_sum"].Params[0]) {
+		t.Fatal("expected ParamBorrow to be pruned on pure-read leaf function pure_sum")
+	}
+	if !facts.IsParamBorrow(facts.Funcs["mut_push"].Params[0]) {
+		t.Fatal("expected ParamBorrow to remain active on mutating function mut_push")
+	}
+	if !facts.IsParamBorrow(facts.Funcs["helper"].Params[0]) {
+		t.Fatal("expected ParamBorrow to remain active on non-leaf function helper")
+	}
 }

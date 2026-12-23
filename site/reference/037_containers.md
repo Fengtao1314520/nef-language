@@ -16,7 +16,7 @@
 
 `hashset` 提供的动作是 `add`、`remove`、`contains`，另外还有并集、交集、差集三个方法（`union`、`intersect`、`difference`，各返回一个新的容器）。
 
-容器可以作为 `struct` 与 `class` 的字段，可以作为参数和返回值，也可以互相嵌套：`let rows:list<dict<string, int>> = []`。
+容器可以作为 `class` 的字段，不能作为 `struct` 的字段（`struct` 要求值语义，只能放值类型、`string` 与另一个 `struct`，见[定义](/reference/040_definitions)）。容器可以作为参数和返回值，也可以互相嵌套：`let rows:list<dict<string, int>> = []`。
 
 在类型位置上连写的 `>>` 读作两个尖括号各自闭合，中间不需要加空格（`>>` 只有在表达式中才是右移运算符）。
 
@@ -41,10 +41,10 @@
 | 条目 | 规则 |
 | --- | --- |
 | 按键取值 | 只有 `dict` 支持（`d[k]`），`list` 与 `hashset` 都不支持 |
-| 查询是否存在某个值 | `contains` 只有 `dict` 与 `hashset` 提供；`list` 写 `xs.index_of(v) >= 0`，或者自行遍历一遍 |
+| 查询是否存在某个值 | `list`、`dict` 与 `hashset` 均提供 `contains` |
 | 排序 | `sort` 只在 `list` 上提供，并且元素类型只能是可比较大小的五种：`int`、`float`、`byte`、`unicode`、`string` |
 | 取首尾元素 | `first`、`last` 只有 `list` 提供，读法与 `xs[0]` 遵循同一条规则；容器为空时抛出 10031 号错误 |
-| 全部清空 | `clear` 只有 `list` 提供 |
+| 全部清空 | `list`、`dict` 与 `hashset` 均提供 `clear` |
 | 按键取值并可给出默认值 | `get` 只有 `dict` 提供：`d.get(k, fallback)`；键存在时的读法与 `d[k]` 相同，键不存在时返回该默认值，不抛出 10032 号错误 |
 | 并集、交集、差集 | 只有 `hashset` 提供：`union`、`intersect`、`difference`，各返回一个新的容器，参与运算的两个容器本身不改变 |
 | 按位置插入与移除 | 只有 `list` 提供：`insert_at(index, value)` 插入到该位置之前（位置等于长度时追加到末尾），`remove_at(index)` 交出该位置上的元素，后面的元素依次前移。位置不合法时抛出 10031 号错误，与方括号的规则相同 |

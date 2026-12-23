@@ -680,28 +680,65 @@ func (c *fc) jsonCall(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, che
 		}
 	}
 	var keep ir.Val
-	for i, e := range x.Args {
-		if isVal && i == slot {
-			node, err := c.jsonValueOf(e)
+	if ref.ArgOrder != nil {
+		raw := make([]ir.Val, len(x.Args))
+		slotFor := make([]int, len(x.Args))
+		for j, srcIdx := range ref.ArgOrder {
+			if srcIdx >= 0 && srcIdx < len(slotFor) {
+				slotFor[srcIdx] = j
+			}
+		}
+		for i, e := range x.Args {
+			if isVal && slotFor[i] == slot {
+				node, err := c.jsonValueOf(e)
+				if err != nil {
+					return nil, t, err
+				}
+				raw[i] = node
+				keep = node
+				continue
+			}
+			v, _, err := c.expr(e)
 			if err != nil {
 				return nil, t, err
 			}
-			args = append(args, node)
-			keep = node
-			continue
+			if v == nil {
+				return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(e))
+			}
+			if et, ok := c.l.f.Types[e]; ok && !et.ByValue() {
+				c.guardNotNull(v)
+			}
+			raw[i] = v
 		}
-		v, _, err := c.expr(e)
-		if err != nil {
-			return nil, t, err
+		for _, srcIdx := range ref.ArgOrder {
+			if srcIdx >= 0 && srcIdx < len(raw) {
+				args = append(args, raw[srcIdx])
+			}
 		}
-		if v == nil {
-			return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(e))
+	} else {
+		for i, e := range x.Args {
+			if isVal && i == slot {
+				node, err := c.jsonValueOf(e)
+				if err != nil {
+					return nil, t, err
+				}
+				args = append(args, node)
+				keep = node
+				continue
+			}
+			v, _, err := c.expr(e)
+			if err != nil {
+				return nil, t, err
+			}
+			if v == nil {
+				return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(e))
+			}
+			// Guard reference-typed arguments against null; value-typed defaults (e.g. int/float/bool) are exempt.
+			if et, ok := c.l.f.Types[e]; ok && !et.ByValue() {
+				c.guardNotNull(v)
+			}
+			args = append(args, v)
 		}
-		// Guard reference-typed arguments against null; value-typed defaults (e.g. int/float/bool) are exempt.
-		if et, ok := c.l.f.Types[e]; ok && !et.ByValue() {
-			c.guardNotNull(v)
-		}
-		args = append(args, v)
 	}
 	fts := make([]ir.T, len(args))
 	for i := range fts {

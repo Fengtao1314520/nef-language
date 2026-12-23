@@ -31,11 +31,19 @@ import (
 // the archive is never modified. Every problem is printed before the summary,
 // and any problem makes the command exit non-zero.
 func cmdInspect(args []string) int {
-	if len(args) != 1 {
+	p, err := parseCLI(args, nil, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if p.Help {
+		return printSubHelp("inspect")
+	}
+	if len(p.Pos) != 1 {
 		fmt.Fprintln(os.Stderr, "usage: nf inspect package.nfpack")
 		return 2
 	}
-	archive := filepath.ToSlash(args[0])
+	archive := filepath.ToSlash(p.Pos[0])
 	if !strings.HasSuffix(strings.ToLower(archive), pkgfmt.Suffix) {
 		fmt.Fprintf(os.Stderr, "expected a %s archive\n", pkgfmt.Suffix)
 		return 2

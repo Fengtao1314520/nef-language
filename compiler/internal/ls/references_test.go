@@ -221,7 +221,7 @@ console.print(c.get(), d.get())
 
 func TestReferencesInterfaceFamily(t *testing.T) {
 	const text = `interface Shape {
-    perim():float
+    method perim():float
 }
 
 class Circle base Shape {

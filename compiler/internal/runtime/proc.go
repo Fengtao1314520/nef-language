@@ -41,12 +41,14 @@ import "neflang.org/nf/internal/x64"
 
 // Built-in error codes for `process` (appending "(OS error N)" when a Win32 error is present).
 const (
-	codeProcAsk    = 10110 // wait or exit-code query failed
-	codeProcStart  = 10111 // CreateProcessW or command-line conversion failed
-	codeProcFull   = 10112 // procTable could not grow to hold another child
-	codeProcPipe   = 10116 // CreatePipe/SetHandleInformation failed
-	codeProcThread = 10117 // CreateThread failed for an output reader
-	codeProcMem    = 10118 // an output reader could not grow its capture buffer
+	codeProcAsk     = 10110 // wait or exit-code query failed
+	codeProcStart   = 10111 // CreateProcessW or command-line conversion failed
+	codeProcFull    = 10112 // procTable could not grow to hold another child
+	codeProcPipe    = 10116 // CreatePipe/SetHandleInformation failed
+	codeProcThread  = 10117 // CreateThread failed for an output reader
+	codeProcMem     = 10118 // an output reader could not grow its capture buffer
+	codeProcTimeout = 10123 // child process exceeded timeout_ms in process.exec
+	waitTimeoutCode = 0x102 // Win32 WAIT_TIMEOUT
 )
 
 const (
@@ -87,6 +89,7 @@ func procData(put func(name string, bs []byte)) {
 	put("sProcWait", strObject("failed to wait for process"))
 	put("sProcExit", strObject("failed to read process exit code"))
 	put("sProcFull", strObject("too many running child processes"))
+	put("sProcTimeout", strObject("process timed out"))
 }
 
 // procFailPlain throws without an operating-system number suffix. Reused by the argument and
@@ -964,6 +967,577 @@ func procRun(b *rt) {
 	b.put(zErr, x64.RAX)
 	cleanup()
 	procFailStored(b, zErr, "sProcExit", codeProcAsk)
+	a.Mark(memFail)
+	cleanup()
+	procFailPlain(b, "sOOM", codeProcMem)
+}
+
+// @proc_quote_cmd (RCX = path string, RDX = args list<string>) -> RAX = Windows-escaped command line string.
+// Quotes path and each argument using Win32 CommandLineToArgvW rules (spaces, embedded quotes,
+// empty strings, and trailing backslashes). Empty path throws 10111; null arg throws 10092.
+func procQuoteCmd(b *rt) {
+	const (
+		qPath  = 0
+		qArgs  = 1
+		qTotal = 2
+		qN     = 3
+		qI     = 4
+		qCur   = 5
+		qBS    = 6
+		qOut   = 7
+		qDst   = 8
+		qStr   = 9
+		qLen   = 10
+		qK     = 11
+	)
+	a := b.a
+	b.prologue()
+	b.put(qPath, x64.RCX)
+	b.put(qArgs, x64.RDX)
+
+	badPath := b.label()
+	nullArg := b.label()
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.E, badPath)
+	a.MovLoad(x64.RAX, x64.RCX, StrBytes)
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.LE, badPath)
+
+	// Helper: measure quoted byte count of string in qStr, adding result to qTotal.
+	measureOne := func() {
+		b.get(x64.RAX, qStr)
+		a.MovLoad(x64.RAX, x64.RAX, StrBytes)
+		b.put(qLen, x64.RAX)
+		// +2 for opening and closing quotes
+		b.get(x64.RAX, qTotal)
+		a.AddImm(x64.RAX, 2)
+		b.put(qTotal, x64.RAX)
+		a.Xor(x64.RAX, x64.RAX)
+		b.put(qK, x64.RAX)
+		b.put(qBS, x64.RAX)
+		mTop, mDone, mSlash, mQuote := b.label(), b.label(), b.label(), b.label()
+		a.Mark(mTop)
+		b.get(x64.RAX, qK)
+		b.get(x64.RDX, qLen)
+		a.Cmp(x64.RAX, x64.RDX)
+		a.Jcc(x64.AE, mDone)
+		b.get(x64.RSI, qStr)
+		a.AddImm(x64.RSI, strHead)
+		a.Add(x64.RSI, x64.RAX)
+		a.MovZX8(x64.RCX, x64.RSI, 0)
+		a.CmpImm(x64.RCX, '\\')
+		a.Jcc(x64.E, mSlash)
+		a.CmpImm(x64.RCX, '"')
+		a.Jcc(x64.E, mQuote)
+		// Normal char: flush bs + 1
+		b.get(x64.RAX, qTotal)
+		b.get(x64.RDX, qBS)
+		a.Add(x64.RAX, x64.RDX)
+		a.AddImm(x64.RAX, 1)
+		b.put(qTotal, x64.RAX)
+		a.Xor(x64.RAX, x64.RAX)
+		b.put(qBS, x64.RAX)
+		mStep := b.label()
+		a.Jmp(mStep)
+
+		a.Mark(mSlash)
+		b.get(x64.RAX, qBS)
+		a.AddImm(x64.RAX, 1)
+		b.put(qBS, x64.RAX)
+		a.Jmp(mStep)
+
+		a.Mark(mQuote)
+		// Quote: 2*bs + 2 (doubled backslashes + escaped backslash + quote)
+		b.get(x64.RAX, qTotal)
+		b.get(x64.RDX, qBS)
+		a.Add(x64.RDX, x64.RDX)
+		a.Add(x64.RAX, x64.RDX)
+		a.AddImm(x64.RAX, 2)
+		b.put(qTotal, x64.RAX)
+		a.Xor(x64.RAX, x64.RAX)
+		b.put(qBS, x64.RAX)
+
+		a.Mark(mStep)
+		b.get(x64.RAX, qK)
+		a.AddImm(x64.RAX, 1)
+		b.put(qK, x64.RAX)
+		a.Jmp(mTop)
+
+		a.Mark(mDone)
+		// Trailing backslashes doubled before closing quote
+		b.get(x64.RAX, qTotal)
+		b.get(x64.RDX, qBS)
+		a.Add(x64.RDX, x64.RDX)
+		a.Add(x64.RAX, x64.RDX)
+		b.put(qTotal, x64.RAX)
+	}
+
+	// Pass 1: measure total quoted command line length
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(qTotal, x64.RAX)
+	b.get(x64.RAX, qPath)
+	b.put(qStr, x64.RAX)
+	measureOne()
+
+	b.get(x64.RAX, qArgs)
+	a.Xor(x64.RDX, x64.RDX)
+	a.Test(x64.RAX, x64.RAX)
+	skipArgsP1 := b.label()
+	a.Jcc(x64.E, skipArgsP1)
+	a.MovLoad(x64.RDX, x64.RAX, cLen)
+	a.Mark(skipArgsP1)
+	b.put(qN, x64.RDX)
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(qI, x64.RAX)
+	p1Top, p1Done := b.label(), b.label()
+	a.Mark(p1Top)
+	b.get(x64.RAX, qI)
+	b.get(x64.RDX, qN)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.AE, p1Done)
+	b.get(x64.RSI, qArgs)
+	a.MovLoad(x64.RSI, x64.RSI, cData)
+	a.ShlImm(x64.RAX, 3)
+	a.Add(x64.RSI, x64.RAX)
+	a.MovLoad(x64.RCX, x64.RSI, 0)
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.E, nullArg)
+	b.put(qStr, x64.RCX)
+	// +1 for space separator
+	b.get(x64.RAX, qTotal)
+	a.AddImm(x64.RAX, 1)
+	b.put(qTotal, x64.RAX)
+	measureOne()
+	b.get(x64.RAX, qI)
+	a.AddImm(x64.RAX, 1)
+	b.put(qI, x64.RAX)
+	a.Jmp(p1Top)
+	a.Mark(p1Done)
+
+	// Allocate string object: strHead + qTotal
+	b.get(x64.RCX, qTotal)
+	a.AddImm(x64.RCX, strHead)
+	a.MovImm(x64.RDX, tagStringRC)
+	b.call("@alloc")
+	b.put(qOut, x64.RAX)
+	a.AddImm(x64.RAX, strHead)
+	b.put(qDst, x64.RAX)
+
+	// Helper: write quoted string qStr into qDst, advancing qDst.
+	writeOne := func() {
+		b.get(x64.RAX, qStr)
+		a.MovLoad(x64.RAX, x64.RAX, StrBytes)
+		b.put(qLen, x64.RAX)
+		b.get(x64.RDI, qDst)
+		a.MovImm(x64.RAX, '"')
+		a.MovStore8(x64.RDI, 0, x64.RAX)
+		a.AddImm(x64.RDI, 1)
+		b.put(qDst, x64.RDI)
+		a.Xor(x64.RAX, x64.RAX)
+		b.put(qK, x64.RAX)
+		b.put(qBS, x64.RAX)
+
+		emitBS := func(mult2 bool) {
+			b.get(x64.RCX, qBS)
+			if mult2 {
+				a.Add(x64.RCX, x64.RCX)
+			}
+			bsTop, bsDone := b.label(), b.label()
+			b.get(x64.RDI, qDst)
+			a.MovImm(x64.RAX, '\\')
+			a.Mark(bsTop)
+			a.Test(x64.RCX, x64.RCX)
+			a.Jcc(x64.E, bsDone)
+			a.MovStore8(x64.RDI, 0, x64.RAX)
+			a.AddImm(x64.RDI, 1)
+			a.AddImm(x64.RCX, -1)
+			a.Jmp(bsTop)
+			a.Mark(bsDone)
+			b.put(qDst, x64.RDI)
+			a.Xor(x64.RAX, x64.RAX)
+			b.put(qBS, x64.RAX)
+		}
+
+		wTop, wDone, wSlash, wQuote, wStep := b.label(), b.label(), b.label(), b.label(), b.label()
+		a.Mark(wTop)
+		b.get(x64.RAX, qK)
+		b.get(x64.RDX, qLen)
+		a.Cmp(x64.RAX, x64.RDX)
+		a.Jcc(x64.AE, wDone)
+		b.get(x64.RSI, qStr)
+		a.AddImm(x64.RSI, strHead)
+		a.Add(x64.RSI, x64.RAX)
+		a.MovZX8(x64.RCX, x64.RSI, 0)
+		a.CmpImm(x64.RCX, '\\')
+		a.Jcc(x64.E, wSlash)
+		a.CmpImm(x64.RCX, '"')
+		a.Jcc(x64.E, wQuote)
+		b.put(qCur, x64.RCX)
+		emitBS(false)
+		b.get(x64.RDI, qDst)
+		b.get(x64.RAX, qCur)
+		a.MovStore8(x64.RDI, 0, x64.RAX)
+		a.AddImm(x64.RDI, 1)
+		b.put(qDst, x64.RDI)
+		a.Jmp(wStep)
+
+		a.Mark(wSlash)
+		b.get(x64.RAX, qBS)
+		a.AddImm(x64.RAX, 1)
+		b.put(qBS, x64.RAX)
+		a.Jmp(wStep)
+
+		a.Mark(wQuote)
+		emitBS(true)
+		b.get(x64.RDI, qDst)
+		a.MovImm(x64.RAX, '\\')
+		a.MovStore8(x64.RDI, 0, x64.RAX)
+		a.MovImm(x64.RAX, '"')
+		a.MovStore8(x64.RDI, 1, x64.RAX)
+		a.AddImm(x64.RDI, 2)
+		b.put(qDst, x64.RDI)
+
+		a.Mark(wStep)
+		b.get(x64.RAX, qK)
+		a.AddImm(x64.RAX, 1)
+		b.put(qK, x64.RAX)
+		a.Jmp(wTop)
+
+		a.Mark(wDone)
+		emitBS(true)
+		b.get(x64.RDI, qDst)
+		a.MovImm(x64.RAX, '"')
+		a.MovStore8(x64.RDI, 0, x64.RAX)
+		a.AddImm(x64.RDI, 1)
+		b.put(qDst, x64.RDI)
+	}
+
+	// Pass 2: write quoted path and space-separated quoted args
+	b.get(x64.RAX, qPath)
+	b.put(qStr, x64.RAX)
+	writeOne()
+
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(qI, x64.RAX)
+	p2Top, p2Done := b.label(), b.label()
+	a.Mark(p2Top)
+	b.get(x64.RAX, qI)
+	b.get(x64.RDX, qN)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.AE, p2Done)
+	b.get(x64.RDI, qDst)
+	a.MovImm(x64.RCX, ' ')
+	a.MovStore8(x64.RDI, 0, x64.RCX)
+	a.AddImm(x64.RDI, 1)
+	b.put(qDst, x64.RDI)
+	b.get(x64.RSI, qArgs)
+	a.MovLoad(x64.RSI, x64.RSI, cData)
+	a.ShlImm(x64.RAX, 3)
+	a.Add(x64.RSI, x64.RAX)
+	a.MovLoad(x64.RCX, x64.RSI, 0)
+	b.put(qStr, x64.RCX)
+	writeOne()
+	b.get(x64.RAX, qI)
+	a.AddImm(x64.RAX, 1)
+	b.put(qI, x64.RAX)
+	a.Jmp(p2Top)
+	a.Mark(p2Done)
+
+	// Fill StrBytes and StrCount
+	b.get(x64.RDI, qOut)
+	b.get(x64.RAX, qTotal)
+	a.MovStore(x64.RDI, StrBytes, x64.RAX)
+	b.get(x64.RCX, qOut)
+	a.AddImm(x64.RCX, strHead)
+	b.get(x64.RDX, qTotal)
+	b.call("@count_runes")
+	b.get(x64.RDI, qOut)
+	a.MovStore(x64.RDI, StrCount, x64.RAX)
+	a.Mov(x64.RAX, x64.RDI)
+	b.epilogue()
+
+	a.Mark(nullArg)
+	b.throwWith(codeNullRef, "sNullRef")
+	a.Mark(badPath)
+	procFailPlain(b, "sProcStart", codeProcStart)
+	b.epilogue()
+}
+
+// @proc_exec (RCX = path, RDX = args list<string>, R8 = timeout_ms, R9 = ProcessResult tag) -> RAX = ProcessResult.
+// Quotes path and args separately (cross-platform execve-style contract), captures stdout/stderr
+// concurrently, enforces timeout_ms (>0) via WaitForSingleObject, and distinguishes start
+// failure (10111), timeout (10123), and non-zero exit code (returned in ProcessResult.exit_code).
+// Allocates ProcessResult only after execution succeeds so error paths never leak the struct block.
+func procExec(b *rt) {
+	const (
+		ePath    = 0
+		eArgs    = 1
+		eTimeout = 2
+		eTag     = 3
+		eCmdStr  = 4
+		eWCmd    = 5
+		eOutR    = 6
+		eOutW    = 7
+		eErrR    = 8
+		eErrW    = 9
+		eInR     = 10
+		eInW     = 11
+		eHP      = 12
+		eHT      = 13
+		eR1      = 14
+		eR2      = 15
+		eExit    = 16
+		eErr     = 17
+		eObj     = 18
+		eDwMs    = 19
+		eOutObj  = 20
+		eErrObj  = 21
+	)
+	a := b.a
+	b.prologue()
+	b.put(ePath, x64.RCX)
+	b.put(eArgs, x64.RDX)
+	b.put(eTimeout, x64.R8)
+	b.put(eTag, x64.R9)
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(eCmdStr, x64.RAX)
+	for s := eOutR; s <= eR2; s++ {
+		b.put(s, x64.RAX)
+	}
+
+	b.get(x64.RCX, ePath)
+	b.get(x64.RDX, eArgs)
+	b.call("@proc_quote_cmd")
+	b.put(eCmdStr, x64.RAX)
+
+	badCmd := b.label()
+	b.storageCell(x64.RDX, "wPath")
+	b.get(x64.RCX, eCmdStr)
+	b.call("@to_wide")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, badCmd)
+	b.get(x64.RCX, eCmdStr)
+	b.call("@free")
+	a.Xor(x64.RAX, x64.RAX)
+	b.put(eCmdStr, x64.RAX)
+	b.leaCell(x64.RAX, "wPath")
+	b.put(eWCmd, x64.RAX)
+
+	pipeFail := b.label()
+	makePipe := func(r, w int) {
+		a.LeaMem(x64.RCX, x64.RBP, int32(-8*(r+1)))
+		a.LeaMem(x64.RDX, x64.RBP, int32(-8*(w+1)))
+		a.Xor(x64.R8, x64.R8)
+		a.Xor(x64.R9, x64.R9)
+		b.impCall("CreatePipe")
+		a.Test(x64.RAX, x64.RAX)
+		a.Jcc(x64.E, pipeFail)
+	}
+	setInherit := func(slot int, flags int64) {
+		b.get(x64.RCX, slot)
+		a.MovImm(x64.RDX, handleFlagInherit)
+		a.MovImm(x64.R8, flags)
+		b.impCall("SetHandleInformation")
+		a.Test(x64.RAX, x64.RAX)
+		a.Jcc(x64.E, pipeFail)
+	}
+	makePipe(eOutR, eOutW)
+	makePipe(eErrR, eErrW)
+	makePipe(eInR, eInW)
+	setInherit(eOutR, 0)
+	setInherit(eErrR, 0)
+	setInherit(eInW, 0)
+	setInherit(eOutW, handleFlagInherit)
+	setInherit(eErrW, handleFlagInherit)
+	setInherit(eInR, handleFlagInherit)
+
+	b.leaCell(x64.RAX, "procSI")
+	a.MovImmMem(x64.RAX, 0, procStartupInfoSize)
+	a.MovImmMem(x64.RAX, siFlags, startFUseStdHandles)
+	b.get(x64.RDX, eInR)
+	a.MovStore(x64.RAX, siStdInput, x64.RDX)
+	b.get(x64.RDX, eOutW)
+	a.MovStore(x64.RAX, siStdOutput, x64.RDX)
+	b.get(x64.RDX, eErrW)
+	a.MovStore(x64.RAX, siStdError, x64.RDX)
+
+	startFail := b.label()
+	b.leaCell(x64.RAX, "procSI")
+	a.MovStore(x64.RBP, arg9, x64.RAX)
+	b.leaCell(x64.RAX, "procPI")
+	a.MovStore(x64.RBP, arg10, x64.RAX)
+	a.MovImm(x64.RAX, 1)
+	a.MovStore(x64.RBP, arg5, x64.RAX) // bInheritHandles = TRUE
+	a.Xor(x64.RAX, x64.RAX)
+	a.MovStore(x64.RBP, arg6, x64.RAX)
+	a.MovStore(x64.RBP, arg7, x64.RAX)
+	a.MovStore(x64.RBP, arg8, x64.RAX) // inherit caller cwd
+	a.Xor(x64.RCX, x64.RCX)
+	b.get(x64.RDX, eWCmd)
+	a.Xor(x64.R8, x64.R8)
+	a.Xor(x64.R9, x64.R9)
+	b.impCall("CreateProcessW")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, startFail)
+	b.leaCell(x64.RAX, "procPI")
+	a.MovLoad(x64.RCX, x64.RAX, 0)
+	b.put(eHP, x64.RCX)
+	a.MovLoad(x64.RCX, x64.RAX, 8)
+	b.put(eHT, x64.RCX)
+	procCloseSlot(b, eHT)
+	procCloseSlot(b, eOutW)
+	procCloseSlot(b, eErrW)
+	procCloseSlot(b, eInR)
+
+	initCtl := func(cell string, hslot int) {
+		b.leaCell(x64.R10, cell)
+		b.get(x64.RAX, hslot)
+		a.MovStore(x64.R10, ctlHandle, x64.RAX)
+		a.Xor(x64.RAX, x64.RAX)
+		a.MovStore(x64.R10, ctlBase, x64.RAX)
+		a.MovStore(x64.R10, ctlLen, x64.RAX)
+		a.MovStore(x64.R10, ctlErr, x64.RAX)
+	}
+	initCtl("procOutCtl", eOutR)
+	initCtl("procErrCtl", eErrR)
+
+	threadFail := b.label()
+	startReader := func(cell string, hslot, tslot int) {
+		a.Xor(x64.RCX, x64.RCX)
+		a.Xor(x64.RDX, x64.RDX)
+		a.LeaLabel(x64.R8, b.lbl["@proc_drain"])
+		b.leaCell(x64.R9, cell)
+		a.Xor(x64.RAX, x64.RAX)
+		a.MovStore(x64.RBP, arg5, x64.RAX)
+		b.impCall("CreateThread")
+		a.Test(x64.RAX, x64.RAX)
+		a.Jcc(x64.E, threadFail)
+		b.put(tslot, x64.RAX)
+		a.Xor(x64.RAX, x64.RAX)
+		b.put(hslot, x64.RAX)
+	}
+	startReader("procOutCtl", eOutR, eR1)
+	startReader("procErrCtl", eErrR, eR2)
+	procCloseSlot(b, eInW)
+
+	// Convert timeout_ms: <= 0 -> INFINITE, else clamp to 0x7FFFFFFF.
+	b.get(x64.RAX, eTimeout)
+	useInf := b.label()
+	clampHi := b.label()
+	msReady := b.label()
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.LE, useInf)
+	a.MovImm(x64.RDX, 0x7FFFFFFF)
+	a.Cmp(x64.RAX, x64.RDX)
+	a.Jcc(x64.G, clampHi)
+	b.put(eDwMs, x64.RAX)
+	a.Jmp(msReady)
+	a.Mark(clampHi)
+	b.put(eDwMs, x64.RDX)
+	a.Jmp(msReady)
+	a.Mark(useInf)
+	a.MovImm(x64.RAX, infinite)
+	b.put(eDwMs, x64.RAX)
+	a.Mark(msReady)
+
+	timeoutFail := b.label()
+	waitFail := b.label()
+	codeFail := b.label()
+	b.get(x64.RCX, eHP)
+	b.get(x64.RDX, eDwMs)
+	b.impCall("WaitForSingleObject")
+	a.MovStore(x64.RBP, int32(-8*(eErr+1)), x64.RAX)
+	a.MovZX32(x64.RAX, x64.RBP, int32(-8*(eErr+1)))
+	a.CmpImm(x64.RAX, waitTimeoutCode)
+	a.Jcc(x64.E, timeoutFail)
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.NE, waitFail)
+
+	b.get(x64.RCX, eHP)
+	b.leaCell(x64.RDX, "procExit")
+	b.impCall("GetExitCodeProcess")
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, codeFail)
+	b.leaCell(x64.RAX, "procExit")
+	a.MovLoad(x64.RAX, x64.RAX, 0)
+	b.put(eExit, x64.RAX)
+	procWaitCloseSlot(b, eR1)
+	procWaitCloseSlot(b, eR2)
+	procCloseSlot(b, eHP)
+
+	memFail := b.label()
+	for _, cell := range []string{"procOutCtl", "procErrCtl"} {
+		b.leaCell(x64.R10, cell)
+		a.MovLoad(x64.R9, x64.R10, ctlErr)
+		a.Test(x64.R9, x64.R9)
+		a.Jcc(x64.NE, memFail)
+	}
+
+	makeBytes := func(cell string, dstSlot int) {
+		b.leaCell(x64.R10, cell)
+		a.MovLoad(x64.RCX, x64.R10, ctlLen)
+		b.call("@bytes_new")
+		b.put(eObj, x64.RAX)
+		b.leaCell(x64.R10, cell)
+		a.MovLoad(x64.RSI, x64.R10, ctlBase)
+		b.get(x64.RDI, eObj)
+		a.AddImm(x64.RDI, BytesBody)
+		a.MovLoad(x64.RDX, x64.R10, ctlLen)
+		copyBytes(b)
+		b.get(x64.RAX, eObj)
+		b.put(dstSlot, x64.RAX)
+		procFreeCtl(b, cell)
+	}
+	makeBytes("procOutCtl", eOutObj)
+	makeBytes("procErrCtl", eErrObj)
+	a.MovImm(x64.RCX, 24)
+	b.get(x64.RDX, eTag)
+	b.call("@alloc")
+	a.Mov(x64.RDI, x64.RAX)
+	b.get(x64.RAX, eExit)
+	a.MovStore(x64.RDI, 0, x64.RAX)
+	b.get(x64.RAX, eOutObj)
+	a.MovStore(x64.RDI, 8, x64.RAX)
+	b.get(x64.RAX, eErrObj)
+	a.MovStore(x64.RDI, 16, x64.RAX)
+	a.Mov(x64.RAX, x64.RDI)
+	b.epilogue()
+
+	cleanup := func() {
+		procRunCleanup(b, eHP, []int{eR1, eR2}, []int{eHT, eOutR, eOutW, eErrR, eErrW, eInR, eInW})
+	}
+	a.Mark(badCmd)
+	b.get(x64.RCX, eCmdStr)
+	b.call("@free")
+	procFailPlain(b, "sProcStart", codeProcStart)
+	a.Mark(pipeFail)
+	b.impCall("GetLastError")
+	b.put(eErr, x64.RAX)
+	cleanup()
+	procFailStored(b, eErr, "sProcStart", codeProcPipe)
+	a.Mark(startFail)
+	b.impCall("GetLastError")
+	b.put(eErr, x64.RAX)
+	cleanup()
+	procFailStored(b, eErr, "sProcStart", codeProcStart)
+	a.Mark(threadFail)
+	b.impCall("GetLastError")
+	b.put(eErr, x64.RAX)
+	cleanup()
+	procFailStored(b, eErr, "sThreadStart", codeProcThread)
+	a.Mark(timeoutFail)
+	cleanup()
+	procFailPlain(b, "sProcTimeout", codeProcTimeout)
+	a.Mark(waitFail)
+	b.impCall("GetLastError")
+	b.put(eErr, x64.RAX)
+	cleanup()
+	procFailStored(b, eErr, "sProcWait", codeProcAsk)
+	a.Mark(codeFail)
+	b.impCall("GetLastError")
+	b.put(eErr, x64.RAX)
+	cleanup()
+	procFailStored(b, eErr, "sProcExit", codeProcAsk)
 	a.Mark(memFail)
 	cleanup()
 	procFailPlain(b, "sOOM", codeProcMem)

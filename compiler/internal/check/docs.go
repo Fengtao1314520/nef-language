@@ -250,6 +250,18 @@ var stdDocs = map[string]StdDoc{
 		En: "Reads a whole file as bytes, with no encoding check and no BOM stripped; a directory is 10041 too.",
 		Eg: `let raw: bytes = file.read_bytes("a.bin")`,
 	},
+	"file.open_lines": {
+		En: "Opens a UTF-8 text file for streaming line-by-line reading and returns a single-owner FileReader handle. Throws 10041 when opening fails or 10051 for an unusable path; releases the handle automatically at scope exit unless close() was called first.",
+		Eg: `let r: FileReader = file.open_lines("a.txt")` + "\n" + `let line: string = r.read_line()`,
+	},
+	"filereader.read_line": {
+		En: "Reads the next line from the file (stripping \\n or \\r\\n, and stripping a leading UTF-8 BOM on the first read), returning an empty string for blank lines and null at end of file. Throws 10044 on invalid UTF-8, 10041 on a read failure, or 10124 if the handle is closed or invalid.",
+		Eg: `let r: FileReader = file.open_lines("a.txt")` + "\n" + `let line: string = r.read_line()`,
+	},
+	"filereader.close": {
+		En: "Closes the underlying file handle and releases the read buffer. Calling close() more than once is a no-op; subsequent read_line() calls give 10124.",
+		Eg: `let r: FileReader = file.open_lines("a.txt")` + "\n" + `r.close()`,
+	},
 	"file.read_bytes_from": {
 		En: "Reads from byte at, at most count bytes; a position past the end returns an empty text.",
 		Eg: `let head: string = file.read_bytes_from("a.txt", 0, 16)`,
@@ -556,6 +568,10 @@ var stdDocs = map[string]StdDoc{
 		En: "Runs a program to completion and returns its exit code together with everything it wrote to stdout and stderr. The command line is handed to the system as written (no splitting and no added quotes). An omitted or empty working_dir inherits the caller's current directory. Both streams are drained concurrently, so a child that fills one pipe while writing nothing to the other cannot deadlock. Start failures keep code 10111 with the system number; pipe failures are 10116 (\"failed to start process\" with the system number), a failed output reader is 10117 (\"cannot start this thread\") and a capture buffer that cannot get memory is 10118 (\"cannot get memory from the operating system\").",
 		Eg: `let r:ProcessResult = process.run("cmd /c ver", "")` + "\n" + `console.print(r.exit_code, length(r.stdout), length(r.stderr))`,
 	},
+	"process.exec": {
+		En: "Runs an executable path with a separate list of arguments (escaped per platform rules without shell interpretation) and optional timeout_ms (0 or negative waits indefinitely). Returns a ProcessResult even on non-zero exit codes; throws 10111 on start failure and 10123 on timeout (terminating the child and closing all pipes).",
+		Eg: `let r: ProcessResult = process.exec("cmd.exe", ["/c", "echo", "hello"], 5000)`,
+	},
 	"process.wait": {
 		En: "Waits until the child exits and returns its own exit code. The language does not decide for you that 0 means success: write if (p.wait() != 0) to make that judgement. A wait that fails, or an exit code that cannot be read, is 10110 (cannot wait for that program, cannot read that program's exit code) and carries the system's number too. A name that is no longer a handle gives 10092.",
 		Eg: `let child: Process = process.start("cmd /c ver")` + "\n" + `let code: int = child.wait()`,
@@ -591,6 +607,10 @@ var stdDocs = map[string]StdDoc{
 	"list.clear": {
 		En: "Empties the list; the elements taken out are destroyed at the end of the statement.",
 		Eg: "let xs: list<int> = [1, 2]\nxs.clear()",
+	},
+	"list.contains": {
+		En: "Asks whether the list holds an equal element.",
+		Eg: "let xs: list<int> = [1, 2]\nlet has: boolean = xs.contains(2)",
 	},
 	"list.first": {
 		En: "Takes the first element; on an empty list it throws 10031.",
@@ -642,6 +662,10 @@ var stdDocs = map[string]StdDoc{
 		En: "Adds a key with its value; an existing key is a compile error — write d[key] = value to change it.",
 		Eg: "let d: dict<string, int> = {}\nd.set(\"甲\", 1)",
 	},
+	"dict.clear": {
+		En: "Empties the dictionary; every entry is removed and owned keys and values are destroyed.",
+		Eg: "let d: dict<string, int> = {\"甲\": 1}\nd.clear()",
+	},
 	"dict.contains": {
 		En: "Asks whether a key is present, without throwing.",
 		Eg: "let d: dict<string, int> = {}\nlet has: boolean = d.contains(\"甲\")",
@@ -671,6 +695,10 @@ var stdDocs = map[string]StdDoc{
 	"hashset.add": {
 		En: "Adds an element; one already in the set leaves that spot alone.",
 		Eg: "let s: hashset<int> = {}\ns.add(1)",
+	},
+	"hashset.clear": {
+		En: "Empties the set; every element is removed and owned elements are destroyed.",
+		Eg: "let s: hashset<int> = {1}\ns.clear()",
 	},
 	"hashset.contains": {
 		En: "Asks whether the set holds that element.",

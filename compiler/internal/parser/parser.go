@@ -461,21 +461,19 @@ func (p *parser) parseInterface(export bool) (*ast.Interface, error) {
 	for !p.opIs("}") {
 		switch {
 		case p.isName("method"):
-			tok := p.cur()
-			return nil, &Error{File: p.file, Line: tok.Line, Col: tok.Col,
-				Msg: "interface method declaration must omit 'method' keyword"}
-		case p.cur().Kind == lexer.Name && p.peek(1).Kind == lexer.Op && p.peek(1).Text == "<":
-			// Reject generic method signatures in interfaces explicitly rather than
-			// falling through to field parsing and reporting a misleading missing ':'.
-			tok := p.cur()
-			return nil, &Error{File: p.file, Line: tok.Line, Col: tok.Col,
-				Msg: "interface method declaration cannot have type parameters"}
-		case p.isSignatureAhead():
 			m, err := p.parseSignature()
 			if err != nil {
 				return nil, err
 			}
 			iface.Methods = append(iface.Methods, m)
+		case p.cur().Kind == lexer.Name && p.peek(1).Kind == lexer.Op && p.peek(1).Text == "<":
+			tok := p.cur()
+			return nil, &Error{File: p.file, Line: tok.Line, Col: tok.Col,
+				Msg: "interface method declaration must begin with 'method'"}
+		case p.isSignatureAhead():
+			tok := p.cur()
+			return nil, &Error{File: p.file, Line: tok.Line, Col: tok.Col,
+				Msg: "interface method declaration must begin with 'method'"}
 		default:
 			f, err := p.parseField()
 			if err != nil {
@@ -494,20 +492,15 @@ func (p *parser) parseInterface(export bool) (*ast.Interface, error) {
 	return iface, nil
 }
 
-// isSignatureAhead distinguishes an interface method signature (`add(v:float):float`)
+// isSignatureAhead distinguishes an omitted-'method' interface method signature (`add(v:float):float`)
 // from a field declaration (`name:type`).
 func (p *parser) isSignatureAhead() bool {
 	return p.cur().Kind == lexer.Name && p.peek(1).Kind == lexer.Op && p.peek(1).Text == "("
 }
 
-// parseSignature parses an interface method signature (name, parameters, and optional return type, without a body).
+// parseSignature parses an interface method signature (`method name(params):Ret`, without a body).
 func (p *parser) parseSignature() (*ast.Func, error) {
-	kw := p.cur()
-	if p.isName("method") {
-		p.advance()
-	} else {
-		kw = lexer.Tok{Kind: lexer.Name, Text: "method", Line: kw.Line, Col: kw.Col}
-	}
+	kw := p.advance() // method
 	fn := &ast.Func{Pos: posOf(kw), IsMethod: true}
 	nameTok, err := p.expectName()
 	if err != nil {
@@ -515,6 +508,10 @@ func (p *parser) parseSignature() (*ast.Func, error) {
 	}
 	fn.NameText = nameTok.Text
 	fn.NamePos = posOf(nameTok)
+	if p.opIs("<") {
+		return nil, &Error{File: p.file, Line: nameTok.Line, Col: nameTok.Col,
+			Msg: "interface method declaration cannot have type parameters"}
+	}
 	if err := p.expectOp("("); err != nil {
 		return nil, err
 	}
@@ -538,6 +535,9 @@ func (p *parser) parseSignature() (*ast.Func, error) {
 		if fn.Ret, err = p.parseType(); err != nil {
 			return nil, err
 		}
+	}
+	if p.opIs("{") {
+		return nil, &Error{File: p.file, Line: kw.Line, Col: kw.Col, Msg: "interface methods cannot have a body"}
 	}
 	return fn, nil
 }
@@ -1284,22 +1284,22 @@ func (p *parser) parsePostfix() (ast.Expr, error) {
 			}
 			m := &ast.Member{Pos: posOf(nameTok), What: left, NameText: nameTok.Text}
 			if p.opIs("(") {
-				args, err := p.parseArgs()
+				args, argNames, argNamePos, err := p.parseArgs()
 				if err != nil {
 					return nil, err
 				}
-				left = &ast.Call{Pos: m.Pos, Callee: m, Args: args}
+				left = &ast.Call{Pos: m.Pos, Callee: m, Args: args, ArgNames: argNames, ArgNamePos: argNamePos}
 				continue
 			}
 			// A method with its own type parameters uses the same spelling as a top-level
 			// function: `cell.take<string>(v)`, and only when the brackets close and a `(` follows.
 			if p.opIs("<") {
 				if targs, ok := p.tryTypeArgsAhead(); ok && p.opIs("(") {
-					args, err := p.parseArgs()
+					args, argNames, argNamePos, err := p.parseArgs()
 					if err != nil {
 						return nil, err
 					}
-					left = &ast.Call{Pos: m.Pos, Callee: m, TypeArgs: targs, Args: args}
+					left = &ast.Call{Pos: m.Pos, Callee: m, TypeArgs: targs, Args: args, ArgNames: argNames, ArgNamePos: argNamePos}
 					continue
 				}
 			}
@@ -1315,11 +1315,11 @@ func (p *parser) parsePostfix() (ast.Expr, error) {
 			}
 			left = &ast.Index{Pos: posOf(op), What: left, At: at}
 		case p.opIs("("):
-			args, err := p.parseArgs()
+			args, argNames, argNamePos, err := p.parseArgs()
 			if err != nil {
 				return nil, err
 			}
-			left = &ast.Call{Pos: left.Where(), Callee: left, Args: args}
+			left = &ast.Call{Pos: left.Where(), Callee: left, Args: args, ArgNames: argNames, ArgNamePos: argNamePos}
 		case p.isName("as"):
 			op := p.advance()
 			t, err := p.parseType()
@@ -1333,18 +1333,42 @@ func (p *parser) parsePostfix() (ast.Expr, error) {
 	}
 }
 
-func (p *parser) parseArgs() ([]ast.Expr, error) {
+func (p *parser) parseArgs() ([]ast.Expr, []string, []ast.Pos, error) {
 	if err := p.expectOp("("); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	p.skipLines()
 	var args []ast.Expr
+	var names []string
+	var namePos []ast.Pos
+	seenNamed := false
 	for !p.opIs(")") {
-		a, err := p.parseExpr()
-		if err != nil {
-			return nil, err
+		if p.cur().Kind == lexer.Name && p.peek(1).Kind == lexer.Op && p.peek(1).Text == ":" {
+			seenNamed = true
+			nt := p.advance()
+			p.advance() // :
+			p.skipLines()
+			a, err := p.parseExpr()
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if names == nil && len(args) > 0 {
+				names = make([]string, len(args))
+				namePos = make([]ast.Pos, len(args))
+			}
+			args = append(args, a)
+			names = append(names, nt.Text)
+			namePos = append(namePos, posOf(nt))
+		} else {
+			if seenNamed {
+				return nil, nil, nil, p.err("positional argument cannot follow a named argument")
+			}
+			a, err := p.parseExpr()
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			args = append(args, a)
 		}
-		args = append(args, a)
 		p.skipLines()
 		if !p.eatOp(",") {
 			break
@@ -1352,9 +1376,9 @@ func (p *parser) parseArgs() ([]ast.Expr, error) {
 		p.skipLines()
 	}
 	if err := p.expectOp(")"); err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	return args, nil
+	return args, names, namePos, nil
 }
 
 func (p *parser) parsePrimary() (ast.Expr, error) {
@@ -1362,7 +1386,7 @@ func (p *parser) parsePrimary() (ast.Expr, error) {
 	switch t.Kind {
 	case lexer.Num:
 		p.advance()
-		v, err := parseNumeral(t.Text)
+		v, err := parseNumeral(t.Text, t.IsFloat)
 		if err != nil {
 			return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: err.Error()}
 		}
@@ -1566,12 +1590,12 @@ func (p *parser) parseNameStart() (ast.Expr, error) {
 	if p.opIs("<") {
 		if args, ok := p.tryTypeArgsAhead(); ok {
 			if p.opIs("(") {
-				callArgs, err := p.parseArgs()
+				callArgs, argNames, argNamePos, err := p.parseArgs()
 				if err != nil {
 					return nil, err
 				}
 				return &ast.Call{Pos: posOf(t), Callee: &ast.Name{Pos: posOf(t), Text: t.Text},
-					TypeArgs: args, Args: callArgs}, nil
+					TypeArgs: args, Args: callArgs, ArgNames: argNames, ArgNamePos: argNamePos}, nil
 			}
 			return p.parseStructLit(posOf(t), t.Text, args)
 		}
@@ -1683,9 +1707,9 @@ func (p *parser) parseNamedValue() (*ast.StructLitField, error) {
 // parseNumeral turns the text of a literal into an integer, supporting `_` digit groups and
 // `0x`. Decimals keep their original text and are handled as float by the static checker,
 // because the value may lie outside the integer range of int64.
-func parseNumeral(text string) (int64, error) {
+func parseNumeral(text string, isFloat bool) (int64, error) {
 	clean := strings.ReplaceAll(text, "_", "")
-	if strings.Contains(clean, ".") {
+	if isFloat || strings.Contains(clean, ".") {
 		f, err := strconv.ParseFloat(clean, 64)
 		if err != nil {
 			return 0, err

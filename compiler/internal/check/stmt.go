@@ -34,24 +34,33 @@ func (c *Checker) stmt(s ast.Stmt) {
 	case *ast.If:
 		enter := c.snapshotMoved()
 		out := c.snapshotMoved()
+		baseNarrow := c.pushNarrow()
 		for i, cond := range st.Conds {
 			// Evaluate each branch from the pre-if move state so moves in an earlier arm
 			// do not affect subsequent `else if` / `else` arms.
 			c.moved = c.snapshotOf(enter)
-			narrowed := c.pushNarrow()
 			c.exprExpected(cond, typeBool)
+			armNarrow := c.pushNarrow()
 			c.noteNarrow(cond)
 			c.runBranch(enter, st.Bodies[i], out)
-			c.popNarrow(narrowed)
+			c.popNarrow(armNarrow)
+			c.noteNarrowFalse(cond)
 		}
 		if st.HasElse {
 			c.moved = c.snapshotOf(enter)
 			c.runBranch(enter, st.Else, out)
 		}
+		c.popNarrow(baseNarrow)
 		c.moved = out
+		c.applyIfExitNarrow(st)
 	case *ast.While:
+		c.clearAssignedNarrow(st.Body)
 		c.exprExpected(st.Cond, typeBool)
+		saved := c.pushNarrow()
+		c.noteNarrow(st.Cond)
 		c.loopBody(st.Body)
+		c.popNarrow(saved)
+		c.clearAssignedNarrow(st.Body)
 	case *ast.For:
 		c.forStmt(st)
 	case *ast.Switch:
@@ -122,11 +131,13 @@ func (c *Checker) branch(body []ast.Stmt) {
 
 func (c *Checker) runBranch(enter map[string]moveInfo, body []ast.Stmt, out map[string]moveInfo) {
 	c.moved = c.snapshotOf(enter)
+	savedNarrow := c.pushNarrow()
 	c.openScope()
 	for _, s := range body {
 		c.stmt(s)
 	}
 	c.closeScope()
+	c.popNarrow(savedNarrow)
 	for k, v := range c.moved {
 		if !v.moved || enter[k].moved {
 			continue
@@ -280,6 +291,7 @@ func (c *Checker) assignStmt(a *ast.Assign) {
 		c.exprExpected(a.Value, v.typ)
 		c.takeFrom(a.Value, v.typ)
 		c.moved[target.Text] = moveInfo{}
+		delete(c.narrow, target.Text)
 		return
 	}
 	c.fail(a.Where(), "invalid assignment target; expected identifier, field, or index expression")
@@ -383,6 +395,8 @@ func (c *Checker) forStmt(f *ast.For) {
 		c.borrowed[f.Var.NameText] = borrowLoop
 	}
 	c.loopDepth++
+	c.clearAssignedNarrow(f.Body)
+	savedNarrow := c.pushNarrow()
 	enter := c.snapshotMoved()
 	out := c.snapshotMoved()
 	// Check the loop body twice to catch values moved on the first iteration and reused on the next.
@@ -390,6 +404,8 @@ func (c *Checker) forStmt(f *ast.For) {
 	c.moved = out
 	c.runBranch(out, f.Body, out)
 	c.moved = out
+	c.popNarrow(savedNarrow)
+	c.clearAssignedNarrow(f.Body)
 	c.loopDepth--
 	delete(c.borrowed, f.Var.NameText)
 	c.closeScope()
@@ -510,11 +526,11 @@ func (c *Checker) returnStmt(r *ast.Return) {
 		return
 	}
 	for _, p := range c.curFunc.fn.Params {
-		c.facts.ValueReturns[p]++
+		c.facts.Ownership.decl(p).ValueReturns++
 	}
 	if n, ok := r.Val.(*ast.Name); ok {
 		if b, ok := c.facts.Binds[n]; ok && b.Param != nil {
-			c.facts.HandBack[b.Param]++
+			c.facts.Ownership.decl(b.Param).HandBack++
 		}
 	}
 }

@@ -39,6 +39,11 @@ func TestLiterals(t *testing.T) {
 		{"0xFF", "num:0xFF eof"},
 		{"2.5", "num:2.5 eof"},
 		{`"a\tb"`, "str:a\tb eof"},
+		{`"a\r\nb"`, "str:a\r\nb eof"},
+		{`'\r'`, "char:\r eof"},
+		{"1e-6", "num:1e-6 eof"},
+		{"1e9", "num:1e9 eof"},
+		{"1.5E+3", "num:1.5E+3 eof"},
 		{`'中'`, "char:中 eof"},
 		{`"\u4e2d"`, "str:中 eof"},
 		{"true false null", "name:true name:false name:null eof"},
@@ -51,9 +56,20 @@ func TestLiterals(t *testing.T) {
 }
 
 func TestNumberFollowedByBareName(t *testing.T) {
-	// `1e9` is not accepted: a name directly after a number is an error on the spot
-	if _, err := Lex("let x:int = 1e9"); err == nil || !strings.Contains(err.Error(), "invalid identifier suffix on numeric literal") {
-		t.Fatalf("1e9 should error, got %v", err)
+	if _, err := Lex("let x:int = 123abc"); err == nil || !strings.Contains(err.Error(), "invalid identifier suffix on numeric literal") {
+		t.Fatalf("123abc should error, got %v", err)
+	}
+	if _, err := Lex("let x:float = 1e"); err == nil || !strings.Contains(err.Error(), "expected exponent digits in float literal") {
+		t.Fatalf("1e should error, got %v", err)
+	}
+	if _, err := Lex("let x:float = 1e+"); err == nil || !strings.Contains(err.Error(), "expected exponent digits in float literal") {
+		t.Fatalf("1e+ should error, got %v", err)
+	}
+	toks := mustLex(t, "1e-6 1e9 1.5E+2")
+	for i := 0; i < 3; i++ {
+		if !toks[i].IsFloat {
+			t.Fatalf("scientific literal %q should have IsFloat=true", toks[i].Text)
+		}
 	}
 }
 
@@ -154,13 +170,13 @@ func TestKeywordsAndReservedAreListed(t *testing.T) {
 		"list", "dict", "hashset", "Calendar", "length", "exit", "console", "text", "number", "math", "time",
 		"file", "path", "environment", "regular_expression", "json", "Json", "Bytes", "bytes", "Socket", "Listener",
 		"Response", "net", "http", "args", "Process", "process", "Thread", "thread",
-		"ProcessResult", "HttpStream"} {
+		"ProcessResult", "HttpStream", "FileReader"} {
 		if !Reserved[w] {
 			t.Errorf("reserved-name table missing %s", w)
 		}
 	}
-	if len(Reserved) != 38 {
-		t.Errorf("reserved-name count should be 38, got %d", len(Reserved))
+	if len(Reserved) != 39 {
+		t.Errorf("reserved-name count should be 39, got %d", len(Reserved))
 	}
 }
 

@@ -346,6 +346,7 @@ func Build() Blob {
 	b.routine("@map_remove", mapRemove)
 	b.routine("@map_remove_flag", mapRemoveFlag)
 	b.routine("@map_next", mapNext)
+	b.routine("@map_clear", mapClear)
 	// The float branch: first the basic operations for decomposition and comparison, and only then @put_float
 	b.routine("@f_mul", fMul)
 	b.routine("@f_hi", fHi)
@@ -515,6 +516,11 @@ func Build() Blob {
 	b.routine("@http_stream_close_quiet", httpStreamCloseQuiet)
 	b.routine("@http_stream_read", httpStreamRead)
 	b.routine("@http_stream_header", httpStreamHeader)
+	// Streaming line-by-line file reader: needs @to_wide/@utf8_ok/@count_runes/@alloc/@throw.
+	b.routine("@file_open_lines", fileOpenLines)
+	b.routine("@file_reader_line", fileReaderLine)
+	b.routine("@file_reader_close", fileReaderClose)
+	b.routine("@file_reader_close_quiet", fileReaderClose)
 	// The compression tier. Both decoders call @http_inflate and @bytes_slice;
 	// the encoders call @alloc/@free/@bytes_new and the shared RFC tables.
 	// Registration order is dependency order, so all of those are already above.
@@ -530,6 +536,8 @@ func Build() Blob {
 	// @proc_run itself needs @to_wide/@bytes_new/@proc_fail, all registered above.
 	b.routine("@proc_drain", procDrain)
 	b.routine("@proc_run", procRun)
+	b.routine("@proc_quote_cmd", procQuoteCmd)
+	b.routine("@proc_exec", procExec)
 	b.routine("@proc_start", procStart)
 	b.routine("@proc_wait", procWait)
 	b.routine("@proc_close", procClose)
@@ -1090,6 +1098,7 @@ func dataBytes() ([]byte, map[string]int) {
 	netData(put)
 	httpData(put)
 	httpStreamData(put)
+	fileReaderData(put)
 	inflateData(put)
 	deflateData(put)
 	procData(put)
@@ -1667,6 +1676,9 @@ func putNL(b *rt) {
 func heapReport(b *rt) {
 	a := b.a
 	b.prologue()
+	// Ensure heap reports always write to stdout even after an uncaught throw wrote to stderr.
+	a.Xor(x64.RAX, x64.RAX)
+	b.storeState(x64.RAX, StOutErr)
 	b.leaCell(x64.RCX, "envHeap")
 	a.Xor(x64.RDX, x64.RDX)
 	a.Xor(x64.R8, x64.R8)
@@ -1901,9 +1913,8 @@ func rethrow(b *rt) {
 func putErrline(b *rt) {
 	a := b.a
 	b.prologue()
-	// The language's own sentence always goes to stdout: the slot in hand may hold a 1 left by a previous console.print_error,
-	// and not resetting it would mean "the note on the error stream, the error also on the error stream", while that error sentence belongs on stdout.
-	a.Xor(x64.RAX, x64.RAX)
+	// Uncaught error lines write to stderr so redirecting stdout does not pollute output files.
+	a.MovImm(x64.RAX, 1)
 	b.storeState(x64.RAX, StOutErr)
 	b.put(0, x64.RCX)
 	b.put(1, x64.RDX)
@@ -2358,6 +2369,8 @@ func tracePrint(b *rt) {
 	b.loadState(x64.RAX, StTraceRowsN)
 	a.Test(x64.RAX, x64.RAX)
 	a.Jcc(x64.E, done)
+	a.MovImm(x64.RAX, 1)
+	b.storeState(x64.RAX, StOutErr)
 	traceEachLine(b, func(inner bool) {
 		tracePieces(b, inner)
 		traceEmitLine(b)

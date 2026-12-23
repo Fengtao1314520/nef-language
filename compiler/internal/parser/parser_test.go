@@ -49,7 +49,7 @@ struct B base AB {
 }
 
 interface A base AB {
-    add(v:float):float
+    method add(v:float):float
 }
 
 class C base A {
@@ -407,6 +407,24 @@ func TestParseFinally(t *testing.T) {
 	}
 	if _, err = Parse("t.nf", toks); err == nil || !strings.Contains(err.Error(), "try must be followed by catch or finally") {
 		t.Fatalf("neither catch nor finally should be an error, got %v", err)
+	}
+}
+
+func TestParseNamedArgs(t *testing.T) {
+	f := parseString(t, `connect("example.com", timeout: 10000, secure: true)`+"\n")
+	es, ok := f.Stmts[0].(*ast.ExprStmt)
+	if !ok {
+		t.Fatalf("expected ExprStmt, got %T", f.Stmts[0])
+	}
+	cal, ok := es.E.(*ast.Call)
+	if !ok || len(cal.Args) != 3 || len(cal.ArgNames) != 3 {
+		t.Fatalf("unexpected call AST: %+v", es.E)
+	}
+	if cal.ArgNames[0] != "" || cal.ArgNames[1] != "timeout" || cal.ArgNames[2] != "secure" {
+		t.Fatalf("unexpected ArgNames: %+v", cal.ArgNames)
+	}
+	if _, err := parse(t, `connect(host: "a", 123)`+"\n"); err == nil || !strings.Contains(err.Error(), "positional argument cannot follow a named argument") {
+		t.Fatalf("expected positional-after-named parse error, got %v", err)
 	}
 }
 

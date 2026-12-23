@@ -27,6 +27,7 @@ console.print(line(3), line(3, 4))
 | 参数 | 每个参数都要标注类型，不能省略 |
 | 返回类型 | 不写返回类型表示没有返回值，语言里没有 `void` 一类的记号。这样的调用也就不能出现在需要一个值的位置上：`console.print(show())`、`console.print(l.sort())` 都是编译错误。单独写成一句 `l.sort()` 是合法用法，返回值在这条语句结束时释放 |
 | 默认值 | 写在类型后面：`y:int = 0`。调用时省略的参数取默认值，必须从右向左连续省略，不能跳过中间一个参数。上面的示例里 `line(3)` 输出 `3`、`line(3, 4)` 输出 `7`。默认值只允许写**字面量、顶层 `const` 名称，以及这两者的算术组合**（`wide:int = STEP * 4`）；函数调用、`console.read()`、非 `const` 的名称都在**参数声明处**被拒绝，报错原文是 `default parameter value must be a literal, const, or arithmetic expression` |
+| 命名实参 | 调用时支持按参数名传参（如 `connect("example.com", timeout: 10000, secure: true)`）：位置实参在前、命名实参在后；实参严格按源码书写顺序求值；未知参数名、重复传参、漏传必填参数都在编译期报错；函数值（`fn`）与变长函数（如 `console.print`）不支持命名实参 |
 | 重载 | 不支持。同一个作用域里一个名称只能有一个函数，`class` 中的方法遵循同一条规则 |
 | 实参中的 `null` | 是否接受，取决于接收实参的位置有没有标注类型。自定义函数和标准库绝大多数参数都写着类型，因此 `f(null)` 合法。没写类型的参数只有几处：变长的 `console.print`，以及 `length`、`number.to_string`、`math.absolute_value`、`math.smaller`、`math.larger`。这些位置上单独的 `null` 无法传入，因为它本身不是一个类型，这样的位置也就无法核对形状。需要在这种位置传入一个空引用时，先给它标注类型（`let none:Bag = null`，再 `console.print(none)`） |
 | 名称 | 方法名在一个 `class` 内唯一，字段与方法共用同一个命名空间 |
@@ -46,7 +47,7 @@ console.print(show("甲"))   // 报：show does not return a value, so there is 
 | 值类型 | 整份拷贝。函数里怎么修改都不影响调用方，修改也写不回调用方的变量 |
 | 引用类型（`class`、容器、`Json`、`bytes`、`object`） | 只读借用，参数前面不写任何记号。调用方的名称不失效；被调方可以读取、调用它的方法、就地修改、顺着装箱拆箱，但不能把它 `return`、写进字段、装进容器的一个位置、交进一个会接手的位置，也不能把装出来的值收进一个名字。 |
 | `string` | 共用。那一个位置与调用方手里的是同一块，两边都不作废、都不释放。 |
-| 五种系统句柄（`Socket`、`Listener`、`Process`、`Thread`、`HttpStream`）与 `thread.start` 的第二个入参 | 交出。名称交给参数之后调用方那个名称立即失效；句柄由接收它的那一侧在作用域尽头关闭，交进另一条线程的那部分内存由那条线程跑到尽头归还 |
+| 六种系统句柄（`Socket`、`Listener`、`Process`、`Thread`、`HttpStream`、`FileReader`）与 `thread.start` 的第二个入参 | 交出。名称交给参数之后调用方那个名称立即失效；句柄由接收它的那一侧在作用域尽头关闭，交进另一条线程的那部分内存由那条线程跑到尽头归还 |
 
 ```nf
 struct Point {

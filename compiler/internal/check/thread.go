@@ -61,7 +61,16 @@ func (c *Checker) noteThreadEntries(order []*ast.File) {
 			if !isThreadStartCall(call) || len(call.Args) != 2 {
 				return
 			}
-			n, ok := call.Args[0].(*ast.Name)
+			workerIdx := 0
+			if len(call.ArgNames) > 0 {
+				for i, nm := range call.ArgNames {
+					if nm == "worker" {
+						workerIdx = i
+						break
+					}
+				}
+			}
+			n, ok := call.Args[workerIdx].(*ast.Name)
 			if !ok {
 				return
 			}
@@ -99,51 +108,63 @@ func crossThreadOK(t Type) bool {
 
 // threadStart type-checks `thread.start(worker, arg)` and returns `Thread<R>`.
 func (c *Checker) threadStart(call *ast.Call) Type {
-	if len(call.Args) != 2 {
+	return c.threadStartOrdered(call, nil)
+}
+
+func (c *Checker) threadStartOrdered(call *ast.Call, argForSlot []int) Type {
+	wIdx, aIdx := 0, 1
+	if argForSlot != nil {
+		if len(argForSlot) != 2 || argForSlot[0] < 0 || argForSlot[1] < 0 {
+			return errType
+		}
+		wIdx, aIdx = argForSlot[0], argForSlot[1]
+	} else if len(call.Args) != 2 {
 		c.fail(call.Where(), "'%s' expects %d argument(s), got %d", "thread.start", 2, len(call.Args))
 		return errType
 	}
-	sig, vt, ok := c.threadTarget(call.Args[0])
+	workerExpr := call.Args[wIdx]
+	argExpr := call.Args[aIdx]
+	sig, vt, ok := c.threadTarget(workerExpr)
 	if !ok {
 		return errType
 	}
 	if len(sig.params) != 1 {
-		c.fail(call.Args[0].Where(), "thread entry function '%s' takes %d parameter(s); expected 1",
-			c.threadTargetName(call.Args[0]), len(sig.params))
+		c.fail(workerExpr.Where(), "thread entry function '%s' takes %d parameter(s); expected 1",
+			c.threadTargetName(workerExpr), len(sig.params))
 		return errType
 	}
 	if sig.ret.Kind == NoRet {
-		c.fail(call.Args[0].Where(), "thread entry function '%s' must return a value",
-			c.threadTargetName(call.Args[0]))
+		c.fail(workerExpr.Where(), "thread entry function '%s' must return a value",
+			c.threadTargetName(workerExpr))
 		return errType
 	}
 	if !crossThreadOK(sig.params[0].Typ) {
-		c.fail(call.Args[1].Where(), "type %s cannot be sent across threads", sig.params[0].Typ)
+		c.fail(argExpr.Where(), "type %s cannot be sent across threads", sig.params[0].Typ)
 	} else {
-		c.exprExpected(call.Args[1], sig.params[0].Typ)
+		c.exprExpected(argExpr, sig.params[0].Typ)
 		// Mutable reference arguments transfer ownership to the spawned thread;
 		// immutable strings are shared via their header flag without invalidating the source binding.
-		if c.borrowRead[call.Args[1]] && !sig.params[0].Typ.ByValue() && sig.params[0].Typ.Kind != Str {
-			c.fail(call.Args[1].Where(), "cannot pass read-only borrow to another thread; extract ownership with remove_at, take, or take_at")
-		} else if !c.markFieldTaken(call.Args[1], sig.params[0].Typ) {
-			if n, ok := call.Args[1].(*ast.Name); ok && takesIntoCell(sig.params[0].Typ) &&
+		if c.borrowRead[argExpr] && !sig.params[0].Typ.ByValue() && sig.params[0].Typ.Kind != Str {
+			c.fail(argExpr.Where(), "cannot pass read-only borrow to another thread; extract ownership with remove_at, take, or take_at")
+		} else if !c.markFieldTaken(argExpr, sig.params[0].Typ) {
+			if n, ok := argExpr.(*ast.Name); ok && takesIntoCell(sig.params[0].Typ) &&
 				sig.params[0].Typ.Kind != Str {
 				c.markMoved(n)
 			}
 		}
 	}
 	if !crossThreadOK(sig.ret) {
-		c.fail(call.Args[0].Where(), "type %s cannot be sent across threads", sig.ret)
+		c.fail(workerExpr.Where(), "type %s cannot be sent across threads", sig.ret)
 	}
 	// Record both the expression's function-value type and its canonical symbol in Facts
 	// so lowering resolves the worker's entry address uniformly.
-	if n, isName := call.Args[0].(*ast.Name); isName {
+	if n, isName := workerExpr.(*ast.Name); isName {
 		if fi, has := c.funcs[c.key(n.Text)]; has && c.facts != nil {
-			c.facts.FuncRefs[call.Args[0]] = fi.key
+			c.facts.FuncRefs[workerExpr] = fi.key
 		}
 	}
 	if c.facts != nil {
-		c.facts.Types[call.Args[0]] = vt
+		c.facts.Types[workerExpr] = vt
 	}
 	return Type{Kind: Thread, Name: "Thread", Args: []Type{sig.ret}}
 }

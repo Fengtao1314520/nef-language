@@ -92,7 +92,7 @@ description: 每个核心词一句通俗定义、一条新手最容易误解的�
 
 **句柄（handle）**
 
-- 通俗定义：操作系统给出的一个编号，不是内存里的一块区域。当前有五种句柄：一条 TCP 连接的 `Socket`、本机监听的 `Listener`（[TCP 套接字](/stdlib/057_net)）、自己启动的进程 `Process`（[进程](/stdlib/053_process)）、起出去的那一条线程 `Thread`（[线程](/stdlib/067_thread)），以及一条 HTTP 流式应答的 `HttpStream`（[HTTP 客户端](/stdlib/058_http)）。句柄同样只有一个持有者，名称失效时执行的是关闭这个编号，不归还内存；`Process` 关闭时，会先结束那些还没等待过的子进程。
+- 通俗定义：操作系统给出的一个编号，不是内存里的一块区域。当前有六种句柄：一条 TCP 连接的 `Socket`、本机监听的 `Listener`（[TCP 套接字](/stdlib/057_net)）、自己启动的进程 `Process`（[进程](/stdlib/053_process)）、起出去的那一条线程 `Thread`（[线程](/stdlib/067_thread)）、一条 HTTP 流式应答的 `HttpStream`（[HTTP 客户端](/stdlib/058_http)），以及逐行读文件的 `FileReader`（[读写文件](/stdlib/050_file)）。句柄同样只有一个持有者，名称失效时执行的是关闭这个编号，不归还内存；`Process` 关闭时，会先结束那些还没等待过的子进程。
 - 常见误区：以为句柄能像 `bytes` 那样装进容器。装不进去：容器析构时要整体释放里面的每个值，而一个操作系统句柄只能关闭一次，两个名称指向同一个值就会关闭两次。
 - 别的语言里：C# 的 `SafeHandle`、Go 的 `net.Conn` 都负责关闭句柄，只是它们靠 finalizer 或 `defer` 来关；Nef 把关闭动作放在名称失效这一步，与其他资源的释放时机相同。
 

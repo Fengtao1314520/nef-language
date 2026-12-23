@@ -65,10 +65,27 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: nf check file.nf | nf build file.nf [-o output] | nf pack facade.nf [-o package] | nf inspect package.nfpack | nf file.nf | nf tokens file.nf | nf ir file.nf | nf fmt file.nf [-w] | nf lsp | nf dap | nf version")
+		fmt.Fprint(os.Stderr, topUsage)
 		return 2
 	}
 	switch args[0] {
+	case "--help", "-h":
+		fmt.Print(topUsage)
+		return 0
+	case "help":
+		if len(args) > 1 {
+			return printSubHelp(args[1])
+		}
+		fmt.Print(topUsage)
+		return 0
+	case "--version", "-v":
+		return cmdVersion(nil)
+	case "run":
+		return cmdRunSub(args[1:])
+	case "test":
+		return cmdTest(args[1:])
+	case "lock":
+		return cmdLock(args[1:])
 	case "tokens":
 		return cmdTokens(args[1:])
 	case "ir":
@@ -80,17 +97,24 @@ func run(args []string) int {
 	case "inspect":
 		return cmdInspect(args[1:])
 	case "lsp":
-		return cmdLSP()
+		return cmdLSP(args[1:])
 	case "dap":
 		return cmdDAP(args[1:])
 	case "version":
-		return cmdVersion()
+		return cmdVersion(args[1:])
 	case "check":
 		return cmdCheck(args[1:])
 	case "build":
 		return cmdBuild(args[1:])
 	default:
+		if strings.HasPrefix(args[0], "-") {
+			fmt.Fprintf(os.Stderr, "unknown flag %q\n%s", args[0], topUsage)
+			return 2
+		}
 		if strings.HasSuffix(args[0], ".nf") {
+			return cmdRun(args)
+		}
+		if fi, err := os.Stat(filepath.FromSlash(args[0])); err == nil && fi.IsDir() {
 			return cmdRun(args)
 		}
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", args[0])
@@ -99,37 +123,28 @@ func run(args []string) int {
 }
 
 func cmdCheck(args []string) int {
-	format := "text"
-	lint := false
-	var checkArgs []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--lint" {
-			lint = true
-			continue
-		}
-		if arg == "--format" {
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "--format requires a value (text or json)")
-				return 2
-			}
-			format = args[i+1]
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "--format=") {
-			format = strings.TrimPrefix(arg, "--format=")
-			continue
-		}
-		checkArgs = append(checkArgs, arg)
+	p, err := parseCLI(args, []cliFlag{
+		{Name: "--format", TakesVal: true},
+		{Name: "--lint"},
+		{Name: "-o", TakesVal: true},
+	}, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
 	}
+	if p.Help {
+		return printSubHelp("check")
+	}
+	format := "text"
+	if v, ok := p.Values["--format"]; ok {
+		format = v
+	}
+	lint := p.Bools["--lint"]
 	if format != "text" && format != "json" {
 		fmt.Fprintf(os.Stderr, "unknown format %q (expected text or json)\n", format)
 		return 2
 	}
-	args = checkArgs
-	args = dropFlag(args, "-o")
-	if len(args) == 0 {
+	if len(p.Pos) == 0 {
 		if format == "json" {
 			report := newCheckReport("", 1)
 			report.Diagnostics = append(report.Diagnostics, newCheckDiagnostic("cli", "", 0, 0, "expected a .nf file"))
@@ -142,10 +157,23 @@ func cmdCheck(args []string) int {
 		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
-	entry := filepath.ToSlash(args[0])
+	pk := pkgload.New()
+	entry, _, rerr := resolveEntryTarget(p.Pos[0], pk)
+	if rerr != nil {
+		if format == "json" {
+			report := newCheckReport(p.Pos[0], 1)
+			report.Diagnostics = append(report.Diagnostics, newCheckDiagnostic("io", p.Pos[0], 0, 0, rerr.Error()))
+			report.ErrorCount = 1
+			if err := writeCheckReport(report); err != nil {
+				fmt.Fprintf(os.Stderr, "cannot write JSON report: %v\n", err)
+			}
+			return 1
+		}
+		fmt.Fprintln(os.Stderr, rerr)
+		return 1
+	}
 	prog := &check.Program{Entry: entry}
 	seen := map[string]bool{}
-	pk := pkgload.New()
 	if diag := loadProgram(prog, entry, seen, pk, ""); diag != nil {
 		if format == "json" {
 			report := newCheckReport(entry, 1)
@@ -160,15 +188,20 @@ func cmdCheck(args []string) int {
 		printLoadDiagnostic(diag)
 		return 1
 	}
-	errs := check.Run(prog)
+	errs, facts := check.RunWithFacts(prog, true)
 	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Error() < errs[j].Error() })
+	var checkWarns []check.Error
+	if facts != nil {
+		checkWarns = append(checkWarns, facts.Warnings...)
+		sort.SliceStable(checkWarns, func(i, j int) bool { return checkWarns[i].Error() < checkWarns[j].Error() })
+	}
 	var warns []*check.Error
 	if lint {
 		warns = check.Lint(prog)
 		sort.SliceStable(warns, func(i, j int) bool { return warns[i].Error() < warns[j].Error() })
 	}
 	if format == "json" {
-		report := newCheckReport(entry, len(errs)+len(warns))
+		report := newCheckReport(entry, len(errs)+len(checkWarns)+len(warns))
 		report.FilesChecked = len(prog.Files)
 		for _, e := range errs {
 			related := make([]checkRelated, 0, len(e.Related))
@@ -189,6 +222,18 @@ func cmdCheck(args []string) int {
 				Col:      e.Col,
 				Message:  e.Msg,
 				Related:  related,
+			})
+		}
+		for _, w := range checkWarns {
+			report.Diagnostics = append(report.Diagnostics, checkDiagnostic{
+				Stage:    "check",
+				Severity: "warning",
+				Code:     extractDiagCode(w.Msg),
+				File:     filepath.ToSlash(w.File),
+				Line:     w.Line,
+				Col:      w.Col,
+				Message:  w.Msg,
+				Related:  make([]checkRelated, 0),
 			})
 		}
 		report.ErrorCount = len(errs)
@@ -227,6 +272,9 @@ func cmdCheck(args []string) int {
 		for _, r := range e.Related {
 			fmt.Fprintf(os.Stderr, "  note: %s:%d:%d: %s\n", filepath.ToSlash(r.File), r.Line, r.Col, r.Msg)
 		}
+	}
+	for _, w := range checkWarns {
+		fmt.Fprintf(os.Stderr, "%s:%d:%d: warning: %s\n", filepath.ToSlash(w.File), w.Line, w.Col, w.Msg)
 	}
 	for _, w := range warns {
 		fmt.Fprintf(os.Stderr, "%s:%d:%d: warning: %s\n", filepath.ToSlash(w.File), w.Line, w.Col, w.Msg)
@@ -331,6 +379,11 @@ func compileIR(prog *check.Program) (*ir.Prog, bool) {
 	for _, e := range errs {
 		fmt.Fprintln(os.Stderr, e.Error())
 	}
+	if facts != nil {
+		for _, w := range facts.Warnings {
+			fmt.Fprintf(os.Stderr, "%s:%d:%d: warning: %s\n", filepath.ToSlash(w.File), w.Line, w.Col, w.Msg)
+		}
+	}
 	if len(errs) > 0 {
 		fmt.Fprintf(os.Stderr, "found %d error(s)\n", len(errs))
 		return nil, false
@@ -390,25 +443,27 @@ func compileAll(prog *check.Program, version, originalFilename string) ([]byte, 
 // Windows a product without one cannot be started by double-clicking, and another program looking
 // for "name.exe" gets "file not found".
 func cmdBuild(args []string) int {
-	out := ""
-	var rest []string
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-o" {
-			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "-o requires an output name")
-				return 2
-			}
-			out = args[i+1]
-			i++
-			continue
-		}
-		rest = append(rest, args[i])
+	p, err := parseCLI(args, []cliFlag{
+		{Name: "-o", TakesVal: true},
+	}, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
 	}
-	if len(rest) == 0 {
+	if p.Help {
+		return printSubHelp("build")
+	}
+	out := p.Values["-o"]
+	if len(p.Pos) == 0 {
 		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
-	entry := filepath.ToSlash(rest[0])
+	pk := pkgload.New()
+	entry, _, rerr := resolveEntryTarget(p.Pos[0], pk)
+	if rerr != nil {
+		fmt.Fprintln(os.Stderr, rerr)
+		return 1
+	}
 	if out == "" {
 		out = strings.TrimSuffix(entry, ".nf") + exeSuffix()
 	} else if !strings.HasSuffix(strings.ToLower(out), exeSuffix()) {
@@ -416,7 +471,6 @@ func cmdBuild(args []string) int {
 	}
 	prog := &check.Program{Entry: entry}
 	seen := map[string]bool{}
-	pk := pkgload.New()
 	if !load(prog, entry, seen, pk, "") {
 		return 1
 	}
@@ -434,20 +488,6 @@ func cmdBuild(args []string) int {
 
 // exeSuffix is this machine's executable file suffix. Only Windows x64 is produced today.
 func exeSuffix() string { return ".exe" }
-
-// dropFlag removes -o together with its value so that check can also accept build's
-// argument shape.
-func dropFlag(args []string, flag string) []string {
-	var out []string
-	for i := 0; i < len(args); i++ {
-		if args[i] == flag {
-			i++
-			continue
-		}
-		out = append(out, args[i])
-	}
-	return out
-}
 
 // load reads one file and pulls in its imports recursively; any step that fails prints its
 // message on standard error. pk records this pass's loading state (containers already opened,
@@ -579,34 +619,46 @@ func loadProgram(p *check.Program, path string, seen map[string]bool, pk *pkgloa
 // lower, stopping at intermediate code with no machine code and no file written. The output is
 // identical, character for character, to what ir.Dump prints in the unit tests.
 func cmdIR(args []string) int {
-	if len(args) == 0 {
+	p, err := parseCLI(args, nil, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if p.Help {
+		return printSubHelp("ir")
+	}
+	if len(p.Pos) == 0 {
 		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
-	entry := filepath.ToSlash(args[0])
+	pk := pkgload.New()
+	entry, _, rerr := resolveEntryTarget(p.Pos[0], pk)
+	if rerr != nil {
+		fmt.Fprintln(os.Stderr, rerr)
+		return 1
+	}
 	prog := &check.Program{Entry: entry}
 	seen := map[string]bool{}
-	pk := pkgload.New()
 	if !load(prog, entry, seen, pk, "") {
 		return 1
 	}
-	p, ok := compileIR(prog)
+	irProg, ok := compileIR(prog)
 	if !ok {
 		return 1
 	}
-	fmt.Print(ir.Dump(p))
+	fmt.Print(ir.Dump(irProg))
 	return 0
 }
 
-// cmdLSP starts the language server: it reads editor messages from standard input and writes replies and diagnostics to standard output.
-//
-// cmdLSP starts the language server: it takes the editor's messages on standard input and
-// answers with responses and squiggles on standard output. This path does not read a
-// file name from the command line but the current text inside the editor; the error wording and
-// its line and column are the same ones `nf check` produces, only in a shape the editor can
-// draw (internal/ls). Apart from the protocol's own messages, standard output must not carry a
-// second byte.
-func cmdLSP() int {
+func cmdLSP(args []string) int {
+	p, err := parseCLI(args, nil, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if p.Help {
+		return printSubHelp("lsp")
+	}
 	ls.SetVersion(version)
 	if err := ls.Serve(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "language server:", err)
@@ -617,7 +669,17 @@ func cmdLSP() int {
 
 // cmdVersion reports which version the compiler itself is. It reads nothing and always
 // exits 0 - scripts use it to check whether the compiler is installed.
-func cmdVersion() int {
+func cmdVersion(args []string) int {
+	if len(args) > 0 {
+		p, err := parseCLI(args, nil, false)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		if p.Help {
+			return printSubHelp("version")
+		}
+	}
 	// The target triple follows the version number: this release ships only Windows x64, and scripts use it to confirm the platform of the binary.
 	fmt.Printf("nf %s %s\n", version, targetTriple)
 	return 0
@@ -627,11 +689,19 @@ func cmdVersion() int {
 // The site's syntax highlighter uses it as the reference: highlighter and compiler must
 // recognise the same set of tokens.
 func cmdTokens(args []string) int {
-	if len(args) == 0 {
+	p, err := parseCLI(args, nil, false)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if p.Help {
+		return printSubHelp("tokens")
+	}
+	if len(p.Pos) == 0 {
 		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
-	src, err := os.ReadFile(args[0])
+	src, err := os.ReadFile(p.Pos[0])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
@@ -640,7 +710,7 @@ func cmdTokens(args []string) int {
 	if lerr != nil {
 		var le *lexer.Error
 		if errors.As(lerr, &le) {
-			fmt.Fprintf(os.Stderr, "%s:%d:%d: error: %s\n", args[0], le.Line, le.Col, le.Msg)
+			fmt.Fprintf(os.Stderr, "%s:%d:%d: error: %s\n", p.Pos[0], le.Line, le.Col, le.Msg)
 		} else {
 			fmt.Fprintf(os.Stderr, "%v\n", lerr)
 		}

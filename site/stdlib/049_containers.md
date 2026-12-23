@@ -9,14 +9,14 @@
 | 添加一个元素 | `a.add(9)` | `d.set("k", 1)` | `s.add(9)` |
 | 删除一个元素，返回是否删掉 | `a.remove(9)` | `d.remove("k")` | `s.remove(9)` |
 | 统计元素个数 | `length(a)` | `length(d)` | `length(s)` |
-| 是否存在 | 没有 | `d.contains("k")` | `s.contains(9)` |
+| 是否存在 | `xs.contains(9)` | `d.contains("k")` | `s.contains(9)` |
 | 排先后 | `xs.sort()`，就地排序 | 没有 | 没有 |
 | 按比较器排先后 | `xs.sort_by(by)`，`by` 是 `fn(T,T):int` | 没有 | 没有 |
 | 查找位置 | `xs.index_of(9)`，找不到时返回 `-1` | 没有 | 没有 |
 | 取全部键 | 没有 | `d.keys()`，返回 `list<K>` | 没有 |
 | 取全部值 | 没有 | `d.values()`，返回 `list<V>` | 没有 |
 | 取第一个位置与最后一个位置 | `xs.first()`、`xs.last()` | 没有 | 没有 |
-| 全部清空 | `xs.clear()` | 没有 | 没有 |
+| 全部清空 | `xs.clear()` | `d.clear()` | `s.clear()` |
 | 读取一个键，不存在时返回默认值 | 没有 | `d.get(key, fallback)` | 没有 |
 | 并、交、差 | 没有 | 没有 | `s.union(t)`、`s.intersect(t)`、`s.difference(t)`，各返回一个新的集合 |
 | 整体倒序 | `xs.reverse()`，就地颠倒顺序 | 没有 | 没有 |
@@ -95,7 +95,7 @@ console.print(xs.slice(1, 3))
 `xs.sort_by(by)` 按比较器排：`by(a, b)` 返回负数表示 `a` 在前、正数表示 `b` 在前、0 保持原来的先后，元素类型不限。
 `xs.index_of(value)` 返回元素所在的位置，找不到时是 `-1`。
 
-`list` 没有 `contains`，要询问是否存在可以写 `xs.index_of(v) >= 0`，或者直接改用 `hashset`。
+`list` 也提供 `contains(value)`，直接返回 `boolean`（`xs.index_of(value)` 则返回位置）。
 
 ```nf
 let xs:list<int> = [5, 3, 9, 1]

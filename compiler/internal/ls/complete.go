@@ -67,7 +67,7 @@ func Completion(path, text string, at Position) []CompletionItem {
 	if edge.dot >= 0 {
 		return memberCompletion(path, text, at, edge)
 	}
-	return nameCompletion(path, text)
+	return nameCompletion(path, text, at)
 }
 
 // hoverEdge is the position of the name under the cursor plus the dot before it (-1 when
@@ -167,7 +167,7 @@ func memberCompletion(path, text string, at Position, e hoverEdge) []CompletionI
 // nameCompletion completes a name that is not fully typed yet: names written in this file,
 // names imported, type names known to this pass, standard-library group names, plus keywords
 // and built-in names.
-func nameCompletion(path, text string) []CompletionItem {
+func nameCompletion(path, text string, at Position) []CompletionItem {
 	prog, facts := inspect(path, text)
 	byName := map[string]CompletionItem{}
 	add := func(name, detail string, kind int, doc ...string) {
@@ -183,6 +183,9 @@ func nameCompletion(path, text string) []CompletionItem {
 			extra = doc[0]
 		}
 		byName[name] = CompletionItem{Label: name, Detail: detail, Kind: kind, Documentation: extra}
+	}
+	for _, it := range callParamCompletions(path, text, at) {
+		add(it.Label, it.Detail, it.Kind, it.Documentation)
 	}
 	if facts != nil {
 		// Register the three sourced categories first: imported names (with their source file), signatures of functions and methods, and known type names.
@@ -252,6 +255,48 @@ func nameCompletion(path, text string) []CompletionItem {
 	return out
 }
 
+// callParamCompletions returns named-argument completion candidates (`param: `) when the cursor
+// sits at the start of an argument inside a function, method, or `new C(...)` call.
+func callParamCompletions(path, text string, at Position) []CompletionItem {
+	src := newChecked(path, text)
+	if src.facts == nil {
+		return nil
+	}
+	ctx, ok := src.callContext(at)
+	if !ok || !ctx.atArgStart || ctx.activeName != "" {
+		return nil
+	}
+	_, params := src.calleeSignature(ctx.open)
+	if len(params) == 0 && ctx.open >= 2 && src.toks[ctx.open-1].Kind == lexer.Name &&
+		src.toks[ctx.open-2].Kind == lexer.Name && src.toks[ctx.open-2].Text == "new" {
+		typeName := src.toks[ctx.open-1].Text
+		for key, fields := range src.facts.Fields {
+			if check.SealedName(key) == typeName {
+				for _, fl := range fields {
+					params = append(params, fl.Name+": "+fl.Typ.String())
+				}
+				break
+			}
+		}
+	}
+	var out []CompletionItem
+	for i, p := range params {
+		if i < ctx.posCount {
+			continue
+		}
+		nm := paramNameOfLabel(p)
+		if nm == "" || ctx.usedNamed[nm] {
+			continue
+		}
+		out = append(out, CompletionItem{
+			Label:  nm + ": ",
+			Detail: p,
+			Kind:   kindField,
+		})
+	}
+	return out
+}
+
 // Hover returns the sentence shown at the cursor position. When nothing is recognised it
 // returns nil: showing nothing is better than showing a sentence misread from somewhere else.
 func Hover(path, text string, at Position) *HoverResult {
@@ -288,19 +333,19 @@ func Hover(path, text string, at Position) *HoverResult {
 	if e.dot >= 0 {
 		owner = memberOwner(facts, ln, bc)
 	}
-	if sig, node, stdDoc := callHover(facts, recvT, ln, bc, name); sig != "" {
-		return markHover(withOwner(sig, owner), firstOf(stdDoc, doc(node)))
+	if sig, node, extraDoc := callHover(facts, recvT, ln, bc, name); sig != "" {
+		return markHover(withOwner(sig, owner), joinHoverDocs(doc(node), extraDoc))
 	}
 	if e.dot >= 0 {
-		if sig, node, stdDoc := memberHover(path, facts, ln, e.recvCol+1, e.recv, name); sig != "" {
-			return markHover(withOwner(sig, owner), firstOf(stdDoc, doc(node)))
+		if sig, node, extraDoc := memberHover(path, facts, ln, e.recvCol+1, e.recv, name); sig != "" {
+			return markHover(withOwner(sig, owner), joinHoverDocs(doc(node), extraDoc))
 		}
 	}
 	if b, ok := bindAt(facts, ln, bc); ok {
 		return markHover(bindLine(name, b), doc(b.Decl))
 	}
-	if sig, node := funcHover(prog, facts, path, ln, bc, name); sig != "" {
-		return markHover(sig, doc(node))
+	if sig, node, extraDoc := funcHoverWithNote(prog, facts, path, ln, bc, name); sig != "" {
+		return markHover(sig, joinHoverDocs(doc(node), extraDoc))
 	}
 	for key, d := range facts.Declared {
 		if check.SealedName(key) == name {
@@ -373,6 +418,44 @@ func importPaths(prog *check.Program, path string) map[string]string {
 // another file is a different matter. A declaration with type parameters answers with the
 // template: an instance's node is a copy carrying the same positions, so matching by position
 // alone would answer the definition line with whichever instance some call in the file reached.
+func funcHoverWithNote(prog *check.Program, facts *check.Facts, path string, line, col int, name string) (string, any, string) {
+	sig, node := funcHover(prog, facts, path, line, col, name)
+	if sig == "" {
+		return "", nil, ""
+	}
+	fn, ok := node.(*ast.Func)
+	if !ok {
+		return sig, node, ""
+	}
+	for key, fnode := range facts.Funcs {
+		if fnode == fn {
+			return sig, node, paramMutationNote(facts, key)
+		}
+	}
+	return sig, node, ""
+}
+
+func joinHoverDocs(parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, "\n\n")
+}
+
+func paramMutationNote(facts *check.Facts, key string) string {
+	mutated, hasMutable := facts.ParamWriteSummary(key)
+	if !hasMutable {
+		return ""
+	}
+	if len(mutated) > 0 {
+		return "mutates parameters: " + strings.Join(mutated, ", ")
+	}
+	return "does not mutate parameters"
+}
+
 func funcHover(prog *check.Program, facts *check.Facts, path string, line, col int, name string) (string, any) {
 	if prog == nil {
 		return "", nil
@@ -496,7 +579,7 @@ func callHover(facts *check.Facts, recv check.Type, line, col int, name string) 
 		}
 		if ref.Func != "" {
 			if s := facts.Signature(ref.Func); s != "" {
-				return s, facts.Funcs[ref.Func], ""
+				return s, facts.Funcs[ref.Func], paramMutationNote(facts, ref.Func)
 			}
 		}
 	}
@@ -512,7 +595,7 @@ func memberHover(path string, facts *check.Facts, line, recvCol int, recv, name 
 		for _, m := range check.PackageMembers(root, facts) {
 			if m.Name == name {
 				if fn := facts.Funcs[root+"/"+name]; fn != nil {
-					return recv + "." + m.Detail, fn, ""
+					return recv + "." + m.Detail, fn, paramMutationNote(facts, root+"/"+name)
 				}
 				// An exported package member: the definition node comes from the check table and its comment is above it.
 				return recv + "." + m.Detail, m.Doc, ""
@@ -525,7 +608,7 @@ func memberHover(path string, facts *check.Facts, line, recvCol int, recv, name 
 		if m.Name == name {
 			// A member of a user-defined class has a definition node with its comment above it; built-ins live in the doc table.
 			if fn := facts.Funcs[t.Name+"."+name]; fn != nil {
-				return recv + "." + m.Detail, fn, ""
+				return recv + "." + m.Detail, fn, paramMutationNote(facts, t.Name+"."+name)
 			}
 			return recv + "." + m.Detail, nil, renderDoc(check.StdDocFor(recv, t, name))
 		}

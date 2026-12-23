@@ -414,6 +414,9 @@ func (c *Checker) displaySignature(fi funcInfo, tps []*ast.TypeParam) Signature 
 // bindOneTypeParam unifies a written parameter type syntax tree against an argument's actual
 // type to infer the first binding of each callable type parameter in names.
 func (c *Checker) bindOneTypeParam(written ast.Type, actual Type, names map[string]bool, env map[string]Type) {
+	if actual.Kind == 0 {
+		return
+	}
 	nt, ok := written.(*ast.NamedType)
 	if !ok {
 		return

@@ -94,6 +94,8 @@ const (
 	// HttpStream is a runtime table handle owning one WinHTTP session/connection/request
 	// triple; it is closed on scope exit when the name was not explicitly closed.
 	HttpStream
+	// FileReader is a runtime table handle owning one streaming file line reader.
+	FileReader
 	// FuncVal is a first-class function value type `fn(T1, T2): Ret`. Args[0] holds Ret
 	// (NoRet for void), followed by parameter types Args[1:].
 	FuncVal
@@ -137,6 +139,8 @@ func (k Kind) String() string {
 		return "Thread"
 	case HttpStream:
 		return "HttpStream"
+	case FileReader:
+		return "FileReader"
 	case NoRet:
 		return "void"
 	case FuncVal:
@@ -241,7 +245,7 @@ func (t Type) Key() string {
 // hashed, or stored in containers.
 func IsSystemHandle(k Kind) bool {
 	switch k {
-	case Socket, Listener, Process, Thread, HttpStream:
+	case Socket, Listener, Process, Thread, HttpStream, FileReader:
 		return true
 	}
 	return false
@@ -307,7 +311,7 @@ func (t Type) HasFuncInside() bool {
 // Nullable reports whether t is a reference or handle type that may hold `null`.
 func (t Type) Nullable() bool {
 	switch t.Kind {
-	case Str, Obj, Class, Iface, List, Dict, Set, Json, Bytes, Socket, Listener, Process, Thread, HttpStream:
+	case Str, Obj, Class, Iface, List, Dict, Set, Json, Bytes, Socket, Listener, Process, Thread, HttpStream, FileReader:
 		return true
 	}
 	return false
@@ -399,26 +403,114 @@ type Facts struct {
 	Members map[*ast.Member]MemberNote
 	// Moved marks local variable and parameter declarations (`*ast.Decl` or `*ast.Param`) whose
 	// reference value was transferred out on at least one control-flow path.
-	Moved map[any]bool
-	// Outs counts static ownership-transfer sites per declaration node.
-	Outs map[any]int
-	// Handoff lists the callee parameter nodes receiving ownership transfers from each declaration node.
-	Handoff map[any][]any
-	// Consumed marks declarations whose transferred reference values are never retained by any callee,
-	// allowing the caller frame to remain responsible for deallocation.
-	Consumed     map[any]bool
-	HandBack     map[any]int
-	ValueReturns map[any]int
-	// Back marks parameters returned unchanged on every value-returning path without escaping elsewhere.
-	Back map[any]bool
-	// Taken marks mutable reference-typed class field reads that transfer ownership and must zero the field slot.
-	Taken map[ast.Expr]bool
+	// Moved, Outs, Handoff, Consumed, HandBack, ValueReturns, Back, Taken, and ParamBorrow
+	// are consolidated into Ownership below.
 	// Writes summarizes per-parameter mutation flags for each function key.
 	Writes map[string][]bool
 	// Narrow records narrowed static types at `Name` use sites inside `if (o is C)` branches.
 	Narrow map[*ast.Name]Type
-	// ParamBorrow marks reference-typed user parameters registered in the runtime borrow table.
-	ParamBorrow map[*ast.Param]bool
+	// NonNull marks `Name` use sites known to be non-null after `!= null` or `if (x == null) { return }`.
+	NonNull map[*ast.Name]bool
+	// Warnings holds non-blocking deprecation or hygiene diagnostics collected during checking.
+	Warnings []Error
+	// Ownership holds consolidated static ownership, transfer, and borrow-table plans.
+	Ownership OwnershipPlan
+}
+
+// DeclOwnership consolidates compile-time ownership transfer, return-through, and
+// runtime borrow-table decisions for a single variable or parameter declaration node.
+type DeclOwnership struct {
+	Moved        bool  // True if ownership was transferred out on at least one path.
+	Outs         int   // Count of static ownership-transfer sites.
+	Handoff      []any // Callee parameter nodes receiving ownership transfers from this node.
+	Consumed     bool  // True if every transfer goes to a callee parameter that drops it.
+	HandBack     int   // Count of return paths returning this parameter directly.
+	ValueReturns int   // Total value-returning paths in the enclosing function.
+	Back         bool  // True if returned unchanged on every value-returning path without escaping.
+	ParamBorrow  bool  // True if this reference parameter registers in the runtime borrow table.
+}
+
+// OwnershipPlan groups all per-declaration and per-expression ownership records produced by
+// semantic checking for IR lowering and editor tooling.
+type OwnershipPlan struct {
+	Decls map[any]*DeclOwnership
+	Taken map[ast.Expr]bool
+}
+
+func (o *OwnershipPlan) decl(node any) *DeclOwnership {
+	if d, ok := o.Decls[node]; ok {
+		return d
+	}
+	d := &DeclOwnership{}
+	o.Decls[node] = d
+	return d
+}
+
+// IsMoved reports whether declaration node transferred ownership on at least one path.
+func (f *Facts) IsMoved(node any) bool {
+	if f == nil || node == nil {
+		return false
+	}
+	d := f.Ownership.Decls[node]
+	return d != nil && d.Moved
+}
+
+// IsConsumed reports whether every ownership transfer from node is retained only transiently by a callee.
+func (f *Facts) IsConsumed(node any) bool {
+	if f == nil || node == nil {
+		return false
+	}
+	d := f.Ownership.Decls[node]
+	return d != nil && d.Consumed
+}
+
+// IsBack reports whether parameter node is returned unchanged on every value-returning path.
+func (f *Facts) IsBack(node any) bool {
+	if f == nil || node == nil {
+		return false
+	}
+	d := f.Ownership.Decls[node]
+	return d != nil && d.Back
+}
+
+// IsFieldTaken reports whether e is a class field read whose source slot must be zeroed on transfer.
+func (f *Facts) IsFieldTaken(e ast.Expr) bool {
+	if f == nil || e == nil {
+		return false
+	}
+	return f.Ownership.Taken[e]
+}
+
+// IsParamBorrow reports whether parameter p requires runtime borrow-table registration.
+func (f *Facts) IsParamBorrow(p *ast.Param) bool {
+	if f == nil || p == nil {
+		return false
+	}
+	d := f.Ownership.Decls[p]
+	return d != nil && d.ParamBorrow
+}
+
+// ParamWriteSummary returns the names of mutated mutable-reference parameters for callable key,
+// and reports whether the callable declares any mutable reference parameter at all.
+func (f *Facts) ParamWriteSummary(key string) (mutated []string, hasMutableRef bool) {
+	if f == nil || key == "" {
+		return nil, false
+	}
+	sg, ok := f.Sigs[key]
+	if !ok {
+		return nil, false
+	}
+	writes := f.Writes[key]
+	for i, p := range sg.Params {
+		if p.Typ.ByValue() || p.Typ.Kind == Str || IsSystemHandle(p.Typ.Kind) {
+			continue
+		}
+		hasMutableRef = true
+		if i < len(writes) && writes[i] {
+			mutated = append(mutated, p.Name)
+		}
+	}
+	return mutated, hasMutableRef
 }
 
 // MemberKind classifies what a `.name` member access resolved to.
@@ -483,6 +575,9 @@ type CallRef struct {
 	// Type is the explicit target type carried by a type-parameterized standard call such as
 	// `json.to_value<T>`. It is zero for every other call.
 	Type Type
+	// ArgOrder maps formal parameter index j -> source argument index in Call.Args
+	// (-1 for omitted defaulted parameters) when named arguments are used; nil otherwise.
+	ArgOrder []int
 }
 
 // Signature stores the resolved parameter list and return type of a callable for editor queries.
@@ -525,36 +620,32 @@ type InstFunc struct {
 
 func newFacts() *Facts {
 	return &Facts{
-		Types:        map[ast.Expr]Type{},
-		Binds:        map[*ast.Name]Bind{},
-		Calls:        map[*ast.Call]CallRef{},
-		EnumVals:     map[string]int64{},
-		Tests:        map[*ast.Test]Type{},
-		Narrow:       map[*ast.Name]Type{},
-		Writes:       map[string][]bool{},
-		Funcs:        map[string]*ast.Func{},
-		Sigs:         map[string]Signature{},
-		TmplSigs:     map[*ast.Func]Signature{},
-		Declared:     map[string]Declared{},
-		Imported:     map[string]ImportedName{},
-		Packages:     map[string]string{},
-		Fields:       map[string][]FieldInfo{},
-		Instances:    map[string]Instance{},
-		InstFuncs:    map[string]InstFunc{},
-		TopValues:    map[string]TopValue{},
-		PkgValues:    map[ast.Expr]*ast.Decl{},
-		FuncRefs:     map[ast.Expr]string{},
-		BorrowRead:   map[ast.Expr]bool{},
-		Members:      map[*ast.Member]MemberNote{},
-		Moved:        map[any]bool{},
-		Outs:         map[any]int{},
-		Handoff:      map[any][]any{},
-		Consumed:     map[any]bool{},
-		HandBack:     map[any]int{},
-		ValueReturns: map[any]int{},
-		Back:         map[any]bool{},
-		Taken:        map[ast.Expr]bool{},
-		ParamBorrow:  map[*ast.Param]bool{},
+		Types:      map[ast.Expr]Type{},
+		Binds:      map[*ast.Name]Bind{},
+		Calls:      map[*ast.Call]CallRef{},
+		EnumVals:   map[string]int64{},
+		Tests:      map[*ast.Test]Type{},
+		Narrow:     map[*ast.Name]Type{},
+		NonNull:    map[*ast.Name]bool{},
+		Writes:     map[string][]bool{},
+		Funcs:      map[string]*ast.Func{},
+		Sigs:       map[string]Signature{},
+		TmplSigs:   map[*ast.Func]Signature{},
+		Declared:   map[string]Declared{},
+		Imported:   map[string]ImportedName{},
+		Packages:   map[string]string{},
+		Fields:     map[string][]FieldInfo{},
+		Instances:  map[string]Instance{},
+		InstFuncs:  map[string]InstFunc{},
+		TopValues:  map[string]TopValue{},
+		PkgValues:  map[ast.Expr]*ast.Decl{},
+		FuncRefs:   map[ast.Expr]string{},
+		BorrowRead: map[ast.Expr]bool{},
+		Members:    map[*ast.Member]MemberNote{},
+		Ownership: OwnershipPlan{
+			Decls: map[any]*DeclOwnership{},
+			Taken: map[ast.Expr]bool{},
+		},
 	}
 }
 
@@ -573,7 +664,8 @@ func RunWithFacts(p *Program, wantFacts bool) ([]Error, *Facts) {
 	c := &Checker{prog: p, types: map[string]*typeInfo{}, typeAlias: map[string]*typeAliasInfo{}, funcs: map[string]funcInfo{},
 		vars: map[string]Type{}, moved: map[string]moveInfo{}, narrow: map[string]narrowFact{},
 		writes: map[string][]bool{}, writeRecv: map[string]bool{}, writeRecvFields: map[string]map[string]bool{},
-		consts: map[string]bool{}, borrowed: map[string]string{},
+		pureReadLeaf: map[string]bool{},
+		consts:       map[string]bool{}, borrowed: map[string]string{},
 		borrowRead: map[ast.Expr]bool{}, shared: map[string]bool{},
 		imported: map[string]ImportedName{}, usedImp: map[string]bool{}, usedGroup: map[string]bool{},
 		covered: map[*ast.Switch]bool{}, fieldOf: map[ast.Expr]Type{}, facts: facts,
@@ -629,6 +721,8 @@ func RunWithFacts(p *Program, wantFacts bool) ([]Error, *Facts) {
 	c.noteConsumed()
 	// Populate editor signature and declaration tables once all definitions and generic instances are resolved.
 	if c.facts != nil {
+		sortErrors(c.warns)
+		c.facts.Warnings = dedup(c.warns)
 		for k, fi := range c.funcs {
 			if fi.fn == nil {
 				continue
@@ -709,30 +803,26 @@ func (c *Checker) bindFileTop(f *ast.File) {
 	c.hoistTopDecls(f)
 }
 
-// noteConsumed computes Facts.Consumed and Facts.Back after all function bodies have been checked.
+// noteConsumed computes Consumed and Back in Facts.Ownership after all function bodies have been checked.
 func (c *Checker) noteConsumed() {
 	if c.facts == nil {
 		return
 	}
-	for node := range c.facts.Moved {
-		hs := c.facts.Handoff[node]
-		if len(hs) == 0 || len(hs) != c.facts.Outs[node] {
-			continue
-		}
-		drops := true
-		for _, h := range hs {
-			if c.facts.Moved[h] {
-				drops = false
-				break
+	for _, d := range c.facts.Ownership.Decls {
+		if d.Moved && len(d.Handoff) > 0 && len(d.Handoff) == d.Outs {
+			drops := true
+			for _, h := range d.Handoff {
+				if hd := c.facts.Ownership.Decls[h]; hd != nil && hd.Moved {
+					drops = false
+					break
+				}
+			}
+			if drops {
+				d.Consumed = true
 			}
 		}
-		if drops {
-			c.facts.Consumed[node] = true
-		}
-	}
-	for node, n := range c.facts.HandBack {
-		if n > 0 && c.facts.ValueReturns[node] == n && c.facts.Outs[node] == n {
-			c.facts.Back[node] = true
+		if d.HandBack > 0 && d.ValueReturns == d.HandBack && d.Outs == d.HandBack {
+			d.Back = true
 		}
 	}
 }
@@ -870,6 +960,7 @@ type Checker struct {
 	prog        *Program
 	file        *ast.File
 	errs        []Error
+	warns       []Error
 	types       map[string]*typeInfo
 	typeAlias   map[string]*typeAliasInfo
 	funcs       map[string]funcInfo
@@ -882,6 +973,7 @@ type Checker struct {
 	// in class methods, keyed by the same canonical method key as Writes.
 	writeRecv       map[string]bool
 	writeRecvFields map[string]map[string]bool
+	pureReadLeaf    map[string]bool
 	consts          map[string]bool
 	topVals         map[string]TopValue
 	topFlow         bool
@@ -985,6 +1077,10 @@ func sortErrors(es []Error) {
 
 func (c *Checker) fail(at ast.Pos, format string, args ...any) {
 	c.errs = append(c.errs, Error{File: c.file.Path, Line: at.Line, Col: at.Col, Msg: fmt.Sprintf(format, args...)})
+}
+
+func (c *Checker) warn(at ast.Pos, format string, args ...any) {
+	c.warns = append(c.warns, Error{File: c.file.Path, Line: at.Line, Col: at.Col, Msg: fmt.Sprintf(format, args...)})
 }
 
 // failRelated is fail with one or more secondary positions. The related slice is copied so a
@@ -1137,6 +1233,7 @@ func (c *Checker) collect(f *ast.File) {
 			}
 			if def.Shared {
 				c.markShared(def.NameText)
+				c.warn(def.Where(), "'export shared' is deprecated and will be removed in a future version; use 'export const' or pass state explicitly")
 			} else if def.Export && !def.IsConst {
 				c.fail(def.Where(), "cannot export top-level 'let'; use 'export shared' for shared mutable state")
 			}
@@ -1869,6 +1966,7 @@ func baseType(name string) (Type, bool) {
 		{Kind: Listener, Name: "Listener"},
 		{Kind: Process, Name: "Process"},
 		{Kind: HttpStream, Name: "HttpStream"},
+		{Kind: FileReader, Name: "FileReader"},
 	} {
 		if t.Name == name {
 			return t, true

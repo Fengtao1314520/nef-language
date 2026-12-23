@@ -11,9 +11,9 @@ const KEYWORDS = new Set(
 // This list matches the `Reserved` set in compiler/internal/lexer/lexer.go one for one (33 entries):
 // a missing name would land in different categories on the two sides and check-site.mjs would report it at once.
 const RESERVED = new Set(
-  ('boolean int float byte unicode string object list dict hashset Calendar Json bytes ' +
-    'Socket Listener Process Response length exit ' +
-    'console text number math time file path environment regular_expression json net http process args').split(/\s+/)
+  ('boolean int float byte unicode string object list dict hashset Calendar Json Bytes bytes ' +
+    'Socket Listener Process ProcessResult Response Thread HttpStream FileReader length exit ' +
+    'console text number math time file path environment regular_expression json net http process thread args').split(/\s+/)
 )
 
 const OPS = [
@@ -83,6 +83,14 @@ export function tokenize(src) {
         if (src[j] === '.' && isDigit(src[j + 1])) {
           j++
           while (j < src.length && (isDigit(src[j]) || src[j] === '_')) j++
+        }
+        if (src[j] === 'e' || src[j] === 'E') {
+          let k = j + 1
+          if (src[k] === '+' || src[k] === '-') k++
+          if (isDigit(src[k])) {
+            j = k
+            while (j < src.length && (isDigit(src[j]) || src[j] === '_')) j++
+          }
         }
       }
       push('num', src.slice(i, j))

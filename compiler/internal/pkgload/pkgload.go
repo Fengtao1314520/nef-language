@@ -46,15 +46,28 @@ type container struct {
 	err   error
 }
 
+type cachedLock struct {
+	lock  pkgfmt.Lockfile
+	found bool
+	err   error
+}
+
 // Loader caches opened package archives and parsed directory manifests for a
 // single compilation or language-server analysis pass.
 type Loader struct {
 	containers map[string]*container
 	dirMetas   map[string]cachedMeta
+	dirLocks   map[string]cachedLock
+	verified   map[string]error
 }
 
 func New() *Loader {
-	return &Loader{containers: map[string]*container{}, dirMetas: map[string]cachedMeta{}}
+	return &Loader{
+		containers: map[string]*container{},
+		dirMetas:   map[string]cachedMeta{},
+		dirLocks:   map[string]cachedLock{},
+		verified:   map[string]error{},
+	}
 }
 
 func (l *Loader) open(containerPath string) *container {
@@ -97,6 +110,175 @@ func (l *Loader) rootMeta(root string) (pkgfmt.Meta, bool) {
 	}
 	l.dirMetas[root] = cachedMeta{meta: m, found: ok}
 	return m, ok
+}
+
+// RootMeta reads the nf.json manifest for a package or project root.
+func (l *Loader) RootMeta(root string) (pkgfmt.Meta, bool) {
+	return l.rootMeta(root)
+}
+
+func (l *Loader) readLock(dir string) (pkgfmt.Lockfile, bool, error) {
+	dir = RealCase(dir)
+	if got, ok := l.dirLocks[dir]; ok {
+		return got.lock, got.found, got.err
+	}
+	lockPath := path.Join(dir, pkgfmt.LockManifest)
+	if !l.exists(lockPath) {
+		l.dirLocks[dir] = cachedLock{found: false}
+		return pkgfmt.Lockfile{}, false, nil
+	}
+	lf, err := pkgfmt.ReadLock(lockPath)
+	l.dirLocks[dir] = cachedLock{lock: lf, found: true, err: err}
+	return lf, true, err
+}
+
+func (l *Loader) verifyLocked(ownerDir, name, kind, pkgPath string) error {
+	cacheKey := ownerDir + "\x00" + name + "\x00" + pkgPath
+	if err, done := l.verified[cacheKey]; done {
+		return err
+	}
+	lf, hasLock, err := l.readLock(ownerDir)
+	if err != nil {
+		l.verified[cacheKey] = err
+		return err
+	}
+	if !hasLock {
+		l.verified[cacheKey] = nil
+		return nil
+	}
+	locked, ok := lf.Packages[name]
+	if !ok {
+		err := fmt.Errorf("lockfile verification failed: package %s is missing from %s", name, path.Join(ownerDir, pkgfmt.LockManifest))
+		l.verified[cacheKey] = err
+		return err
+	}
+	if locked.Kind != "" && locked.Kind != kind {
+		err := fmt.Errorf("lockfile verification failed for package %s: expected %s, found %s", name, locked.Kind, kind)
+		l.verified[cacheKey] = err
+		return err
+	}
+	var actual pkgfmt.LockedPackage
+	if kind == "nfpack" {
+		actual, err = pkgfmt.HashArchive(pkgPath)
+	} else {
+		actual, err = pkgfmt.HashDir(pkgPath)
+	}
+	if err != nil {
+		l.verified[cacheKey] = err
+		return err
+	}
+	if locked.Version != "" && actual.Version != locked.Version {
+		err = fmt.Errorf("lockfile verification failed for package %s: version mismatch (locked %s, found %s)", name, locked.Version, actual.Version)
+		l.verified[cacheKey] = err
+		return err
+	}
+	if actual.SHA256 != locked.SHA256 {
+		err = fmt.Errorf("lockfile verification failed for package %s: content hash mismatch (expected %s, got %s)", name, locked.SHA256, actual.SHA256)
+		l.verified[cacheKey] = err
+		return err
+	}
+	l.verified[cacheKey] = nil
+	return nil
+}
+
+// GenerateLock computes a Lockfile for all dependencies declared in projectDir/nf.json
+// (or all packages present under projectDir/libs/ when deps is empty).
+func (l *Loader) GenerateLock(projectDir string) (pkgfmt.Lockfile, error) {
+	dir := filepath.ToSlash(projectDir)
+	meta, hasMeta := l.rootMeta(dir)
+	lf := pkgfmt.Lockfile{Version: "1", Packages: map[string]pkgfmt.LockedPackage{}}
+	names := make([]string, 0, len(meta.Deps))
+	if hasMeta && len(meta.Deps) > 0 {
+		for n := range meta.Deps {
+			names = append(names, n)
+		}
+	} else {
+		entries, err := os.ReadDir(filepath.Join(filepath.FromSlash(dir), "libs"))
+		if err == nil {
+			for _, e := range entries {
+				nm := e.Name()
+				if !e.IsDir() && strings.HasSuffix(nm, pkgfmt.Suffix) {
+					names = append(names, strings.TrimSuffix(nm, pkgfmt.Suffix))
+				} else if e.IsDir() && l.exists(path.Join(dir, "libs", nm, nm+".nf")) {
+					names = append(names, nm)
+				}
+			}
+		}
+	}
+	for _, name := range names {
+		want := ""
+		if hasMeta {
+			want = meta.Deps[name]
+		}
+		if cp := RealCase(path.Join(dir, "libs", name+pkgfmt.Suffix)); l.exists(cp) {
+			lp, err := pkgfmt.HashArchive(cp)
+			if err != nil {
+				return pkgfmt.Lockfile{}, err
+			}
+			if want != "" && lp.Version != want {
+				return pkgfmt.Lockfile{}, fmt.Errorf("version mismatch for package %s: required %s, found %s in %s", name, want, lp.Version, cp)
+			}
+			lf.Packages[name] = lp
+			continue
+		}
+		if dp := RealCase(path.Join(dir, "libs", name)); l.exists(path.Join(dp, name+".nf")) {
+			lp, err := pkgfmt.HashDir(dp)
+			if err != nil {
+				return pkgfmt.Lockfile{}, err
+			}
+			if want != "" && lp.Version != want {
+				return pkgfmt.Lockfile{}, fmt.Errorf("version mismatch for package %s: required %s, found %s in %s", name, want, lp.Version, dp)
+			}
+			lf.Packages[name] = lp
+			continue
+		}
+		return pkgfmt.Lockfile{}, fmt.Errorf("%s: cannot resolve package %q (looked for libs/%s%s and libs/%s)", dir, name, name, pkgfmt.Suffix, name)
+	}
+	return lf, nil
+}
+
+// VerifyProjectLock verifies projectDir/nf.lock.json (when present) against libs/ and nf.json.
+func (l *Loader) VerifyProjectLock(projectDir string) error {
+	dir := filepath.ToSlash(projectDir)
+	lf, hasLock, err := l.readLock(dir)
+	if err != nil {
+		return err
+	}
+	if !hasLock {
+		return nil
+	}
+	if meta, hasMeta := l.rootMeta(dir); hasMeta {
+		for name, want := range meta.Deps {
+			lp, ok := lf.Packages[name]
+			if !ok {
+				return fmt.Errorf("lockfile verification failed: package %s is missing from %s", name, path.Join(dir, pkgfmt.LockManifest))
+			}
+			if want != "" && lp.Version != want {
+				return fmt.Errorf("lockfile verification failed for package %s: manifest requires %s, lockfile has %s", name, want, lp.Version)
+			}
+		}
+	}
+	for name, lp := range lf.Packages {
+		kind := lp.Kind
+		var pkgPath string
+		if kind == "nfpack" || (kind == "" && l.exists(RealCase(path.Join(dir, "libs", name+pkgfmt.Suffix)))) {
+			kind = "nfpack"
+			pkgPath = RealCase(path.Join(dir, "libs", name+pkgfmt.Suffix))
+			if !l.exists(pkgPath) {
+				return fmt.Errorf("lockfile verification failed: missing archive %s", pkgPath)
+			}
+		} else {
+			kind = "dir"
+			pkgPath = RealCase(path.Join(dir, "libs", name))
+			if !l.exists(path.Join(pkgPath, name+".nf")) {
+				return fmt.Errorf("lockfile verification failed: missing package directory %s", pkgPath)
+			}
+		}
+		if err := l.verifyLocked(dir, name, kind, pkgPath); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // inContainer reports whether root refers to an .nfpack archive or a bundled
@@ -300,6 +482,11 @@ func (l *Loader) Resolve(prog *check.Program, fromFile, ref, root string) (strin
 			if hasWant && c.meta.Version != want {
 				return "", "", fmt.Errorf("version mismatch for package %s: required %s, found %s in %s", name, want, c.meta.Version, cp)
 			}
+			if root == "" {
+				if err := l.verifyLocked(dir, name, "nfpack", cp); err != nil {
+					return "", "", err
+				}
+			}
 			facade := RealCase(path.Join(cp, name+".nf"))
 			if _, ok := l.ReadSource(facade); !ok {
 				return "", "", fmt.Errorf("%s: package entry file %s not found in archive", cp, name+".nf")
@@ -311,6 +498,11 @@ func (l *Loader) Resolve(prog *check.Program, fromFile, ref, root string) (strin
 			pmeta, _ := l.rootMeta(dirPkg)
 			if hasWant && pmeta.Version != "" && pmeta.Version != want {
 				return "", "", fmt.Errorf("version mismatch for package %s: required %s, found %s in %s", name, want, pmeta.Version, dirPkg)
+			}
+			if root == "" {
+				if err := l.verifyLocked(dir, name, "dir", dirPkg); err != nil {
+					return "", "", err
+				}
 			}
 			facade := RealCase(path.Join(dirPkg, name+".nf"))
 			prog.SetPkgRef(fromFile, ref, dirPkg, facade)

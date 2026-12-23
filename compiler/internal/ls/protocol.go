@@ -47,7 +47,10 @@ type Diagnostic struct {
 	RelatedInformation []DiagnosticRelatedInformation `json:"relatedInformation,omitempty"`
 }
 
-const SeverityError = 1
+const (
+	SeverityError   = 1
+	SeverityWarning = 2
+)
 
 // The parameters of publishDiagnostics.
 type diagParams struct {

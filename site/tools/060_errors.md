@@ -78,12 +78,11 @@ hello.nf:7:10: error: bag is an 'export shared' name and can only be used in pla
 | `a bare null cannot be passed as an argument: null has no type and the parameter has no declared type. test for null with x == null; to print a null handle, give it a type first (let none: Bag = null)` | `console.print(null)` | 先声明一个带类型的空句柄再传 |
 | `null can only be compared with a reference type, got int` | 拿 `null` 比数值 | 与引用类型比较 |
 | `P's field y was not given a value: a literal must list all fields` | `struct` 字面量漏字段 | 把字段写全 |
-| `new Counter with initializers must set every field; m is missing` | `new` 括号里漏字段 | 要么全给，要么整个括号留空 |
 | `struct field must be a value type, string, or struct, got Note` | `struct` 存了引用类型 | 这段数据改用 `class` |
 | `circular field dependency in struct 'A'` | 两个 `struct` 的字段互相指：`A` 里有 `B`，`B` 里又有 `A` | 拆开其中一处；`class` 的字段互相指是合法的，字段里存的是句柄 |
 | `type 'Circle' does not implement interface 'Shape': missing method 'area'` | 接口方法没实现 | 补上实现 |
 | `method 'Bag.add' parameter 1 must be named 'v'` | 实现里改了参数名 | 参数名照声明写 |
-| `interface method declaration must omit 'method' keyword` | 接口里写了 `method` | 去掉 `method` |
+| `interface method declaration must begin with 'method'` | 接口方法声明漏了 `method` | 在签名前面加上 `method` |
 | `struct 'P' cannot implement interface 'Shape' because structs cannot have methods` | `struct` 继承带方法的接口 | 换成 `class` |
 | `enum member 'b' has the same value as 'a' (5)` | 两个成员同一个数 | 改成不同的数值 |
 | `non-exhaustive switch on enum 'D'; add missing cases or 'default'` | 枚举没列全 | 补分支，或写 `default` |
@@ -117,7 +116,7 @@ let b:byte = 300    // 报：byte can only hold 0-255, got 300
 ```
 
 ```nf-bad
-let x:int = 1e9    // 报：invalid identifier suffix on numeric literal 1e
+let x:int = 123abc    // 报：invalid identifier suffix on numeric literal 123a
 ```
 
 ```nf-bad
@@ -460,8 +459,6 @@ struct P {
 let p:P = P { x: 1 }    // 报：P's field y was not given a value: a literal must list all fields
 ```
 
-`class` 用括号给初值时规则相同，报的是 `new Counter with initializers must set every field; m is missing`。
-
 `struct` 的字段只允许值类型、`string` 与另一个 `struct`：
 
 ```nf-bad
@@ -480,7 +477,7 @@ struct Holder {
 
 ```nf-bad
 interface Shape {
-    area():float
+    method area():float
 }
 
 class Circle base Shape {
@@ -490,13 +487,13 @@ class Circle base Shape {
 }    // 报：type 'Circle' does not implement interface 'Shape': missing method 'area'
 ```
 
-接口里写 `add(v:int):int`，实现写成 `add(w:int):int` 报 `method 'Bag.add' parameter 1 must be named 'v'`。
+接口里写 `method add(v:int):int`，实现写成 `method add(w:int):int` 报 `method 'Bag.add' parameter 1 must be named 'v'`。
 
-接口自己的方法声明不写 `method`：
+接口自己的方法声明必须以 `method` 开头：
 
 ```nf-bad
 interface Adder {
-    method add(v:int):int    // 报：interface method declaration must omit 'method' keyword
+    add(v:int):int    // 报：interface method declaration must begin with 'method'
 }
 ```
 
@@ -678,6 +675,9 @@ try {
 | 10120 | `HttpStream` 句柄是空的、过期的或已经关闭，消息是 `this HTTP stream is closed or no longer valid` | 能 |
 | 10121 | `HttpStream` 读取响应正文时 `WinHttpReadData` 失败，消息是 `cannot read the HTTP response body` | 能 |
 | 10122 | `HttpStream` 句柄表扩容失败，消息是 `too many open HTTP streams` | 能 |
+| 10123 | `process.exec` 超过 `timeout_ms` 未结束（先终止子进程并关闭全部管道），消息是 `process timed out` | 能 |
+| 10124 | `FileReader` 句柄是空的、过期的或已经关闭，消息是 `this file reader is closed or no longer valid` | 能 |
+| 10125 | `FileReader` 句柄表扩容失败，消息是 `too many open file readers` | 能 |
 
 10100 段前十行里，`10100` 到 `10105` 这六行的消息一律带上系统返回的原始号码，形如 `error (10101): cannot connect to this address (system code 10061)`。
 

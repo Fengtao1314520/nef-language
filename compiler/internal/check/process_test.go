@@ -79,3 +79,30 @@ func TestProcessGoesNowhereButAName(t *testing.T) {
 	expectOK(t, "class Holder {\n    child:Process\n}\nlet h:Holder = new Holder(child: process.start(\"x\"))\n")
 	expectOK(t, "method take(p:Process):int { return p.wait() }\n")
 }
+
+func TestProcessExecAndFileOpenLinesShapes(t *testing.T) {
+	expectOK(t, `let r:ProcessResult = process.exec("cmd.exe", ["/c", "exit", "0"], 5000)
+let r2:ProcessResult = process.exec("cmd.exe", ["/c", "exit", "0"])
+let r3:ProcessResult = process.exec("cmd.exe", timeout_ms: 1000)
+console.print(r.exit_code, r2.exit_code, r3.exit_code)
+`)
+	expectErr(t, `let r:ProcessResult = process.exec(4)`,
+		"expected string, got int; types do not convert automatically")
+	expectErr(t, `let r:ProcessResult = process.exec("cmd.exe", "bad")`,
+		"expected list<string>, got string; types do not convert automatically")
+	expectErr(t, `let r:ProcessResult = process.exec("cmd.exe", [], "bad")`,
+		"expected int, got string; types do not convert automatically")
+
+	expectOK(t, `let r:FileReader = file.open_lines("a.txt")
+while (true) {
+    let line:string = r.read_line()
+    if (line == null) { break }
+    console.print(line)
+}
+r.close()
+`)
+	expectErr(t, `let FileReader:int = 1`, "'FileReader' is a built-in name and cannot be used as an identifier")
+	expectErr(t, `let xs:list<FileReader> = []`, "system handle type FileReader cannot be stored in 'list'")
+	expectErr(t, `let r:FileReader = file.open_lines("a.txt")
+let s:int = r.read_line()`, "expected int, got string; types do not convert automatically")
+}

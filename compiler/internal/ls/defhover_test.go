@@ -37,7 +37,7 @@ class Cell<T> {
 }
 
 interface Shape {
-    perim():float
+    method perim():float
 }
 
 let c:Cell<int> = new Cell<int>(v: 1)
@@ -99,7 +99,7 @@ func TestHoverOnAMethodWithOwnTypeParameters(t *testing.T) {
 }
 
 func TestHoverOnAnInterfaceMethodDeclaration(t *testing.T) {
-	h := hoverDef(t, "    perim")
+	h := hoverDef(t, "method perim")
 	if !strings.Contains(h.Contents.Value, "Shape.perim(): float") {
 		t.Errorf("interface method declaration did not show a signature: %q", h.Contents.Value)
 	}

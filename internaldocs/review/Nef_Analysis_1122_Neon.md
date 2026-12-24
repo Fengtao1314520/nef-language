@@ -1,8 +1,8 @@
 # NEF 语言演进评审：语言核心、编译器优化与工程底座
 
-- **评审日期**：2026-12-22（阶段 1 落地更新：2026-12-23）
-- **文档状态**：演进评审稿（**阶段 1 全部 8 项已落地**）
-- **核对依据**：[项目概览](../../README.zh-CN.md)、[设计取舍](../../site/about/064_design.md)、[已知限制](../../site/about/068_limits.md)、[版本与兼容](../../site/about/066_versions.md)、语言与标准库规范、[编译器核心实现](../../compiler/internal/)、历次评审（[12 月 8 日](./Nef_Analysis_1208.md)、[12 月 14 日](./Nef_Analysis_1214.md)、[12 月 18 日](./Nef_Analysis_1218.md)、[v1.1 规格卡](./v1.1_specs.md)）及第三方库样例 [WebTest](../../webtest/README.md)。
+- **评审日期**：2026-12-22（阶段 1 落地更新：2026-12-23；阶段 2 落地更新：2026-12-24）
+- **文档状态**：演进评审稿（**阶段 1 全部 8 项已落地；阶段 2 `#7`、`#8` 实现与本机单测/IR 断言/LSP/文档已落地，待 `#V` CI/E2E 集中验收**）
+- **核对依据**：[项目概览](../../README.zh-CN.md)、[设计取舍](../../site/about/064_design.md)、[已知限制](../../site/about/068_limits.md)、[版本与兼容](../../site/about/066_versions.md)、语言与标准库规范、[编译器核心实现](../../compiler/internal/)、历次评审（[12 月 8 日](./Nef_Analysis_1208.md)、[12 月 14 日](./Nef_Analysis_1214.md)、[12 月 18 日](./Nef_Analysis_1218.md)、[v1.1 规格卡](./v1.1_specs.md)、[阶段 2 规格卡](./phase2_specs.md)）及第三方库样例 [WebTest](../../webtest/README.md)。
 - **阅读说明**：文中标明“语法草案”或“命令草案”的片段均为待评审方案，不是当前编译器已实现的用法。
 
 ---
@@ -49,11 +49,14 @@ v1.0.0 交付及[12 月 18 日收尾](./Nef_Analysis_1218.md)已经完成了大�
   - 前端语法与规范：`narrow.go` 扩展至 `else`/`||`/卫语句与判空收窄（`#4`）；命名实参 `f(name: val)` 及 LSP 签名/补全（`#3`）；`const string`、`export shared` 废弃警告、`\r` 与科学计数法、`new C(...)` 部分按名初始化、`interface method` 统一、`dict`/`hashset.clear()` 与 `list.contains()`、未捕获异常输出至 `stderr` 及文档对齐（`#5`）；
   - 编译器核心优化：`Facts` 9 个所有权 map 收拢为结构化 `OwnershipPlan`，`Writes` 摘要支持静态纯读叶子函数 `ParamBorrow` 剪枝及 LSP 悬停修改摘要（`#6`）；
   - 工具链与系统 I/O：统一公共 CLI 参数解析与显式 `nf run ... -- ...`（`#1`）；文件级原生 `nf test` 运行器（`#2`）；`nf.json` 工程入口（`entry`/`test_dir`/`compiler`）与 `nf lock` / `nf.lock.json` 轻量校验（`#10`）；跨平台友好的 `process.exec(path, args, timeout_ms)` 与 `file.open_lines` / `FileReader` 逐行流式读取（`#9`）。
+- **阶段 2 所有权统一与状态建模（2026-12-24 已实现，对应精简表 `#7`、`#8`，运行期 E2E / `NEF_HEAP=1` 留待规格卡 `#V` 在 CI/非受限机集中验收）**：
+  - 单一 `take` 所有权模型（`#7`）：上下文关键字 `take`（0 新增硬关键字）、`1A`/`2A`/`3A` 统一移交规则、`B1`–`B5` 边界与异常安全单次释放、`OwnershipPlan` 扩展与控制流合流/重赋值恢复、删除 `noteThreadEntries` 全程序预扫描、统一 `thread.start` 与标准库容器写入 `take` 签名，并同步 `ls` 签名/补全/格式化/引用与全站 `site/` 文档；
+  - 带数据枚举与扩展 `switch`（`#8`）：兼容既有纯整数 `enum`、支持带载荷与泛型枚举（`Option<T>`/`Result<T, E>`）、禁 `tag` 字段名与直接按值自递归、`switch` 穷尽/死分支检查与 `case Ok(take d):` 解构移出、IR `KindTaggedEnum` 按 `tag` 精确销毁与扁平 JSON 严格校验，并补齐无 `.exe` IR 结构断言单测与 `#V` 待跑 E2E 用例。
 
 ### 1.3 关键字家底与明确不做的红线
 
 对照 [lexer.go](../../compiler/internal/lexer/lexer.go)，NEF 当前的词法规模非常克制：
-- **硬关键字 `Keywords`（35 个）**：`let const method struct class interface enum type fn`、`import export shared base this new return`、`as is throw try catch finally`、`if else while for in until switch default break continue`、`true false null`（`from`、`case` 已采用上下文关键字）。
+- **硬关键字 `Keywords`（35 个）**：`let const method struct class interface enum type fn`、`import export shared base this new return`、`as is throw try catch finally`、`if else while for in until switch default break continue`、`true false null`（`from`、`case`、`take` 均采用上下文关键字）。
 - **保留内建名 `Reserved`（39 个）**：基础与容器类型、标准库类型（含 `FileReader`）、15 个标准库组名及 `length`/`exit`/`args`。
 
 为守住“小而美”与低心智负担，以下特性明确**不做或主动砍掉**：
@@ -210,7 +213,7 @@ connect("example.com", timeout:10000, secure:true)
 ### 5.1 四个推进阶段
 
 - **阶段 1（工程基础与无痛提效）——【已完成】**：统一 `nf` CLI 与公共参数解析（`#1`）、命名实参（`#3`）、`narrow.go` 卫语句与判空收窄（`#4`）、现有语法与规范细节打磨（`const string`、`\r`/科学计数法、`new C(...)` 部分初始化、容器方法拉齐、未捕获异常走 `stderr` 及文档对齐，`#5`）、文件级 `nf test`（`#2`）、`process.exec` 与逐行读文件（`#9`）、工程入口与轻量依赖锁（`#10`）；同步完成 `Facts` 所有权收拢与 `Writes` 借用表剪枝（`#6`）。
-- **阶段 2（所有权统一与状态建模）**：落地单一 `take` 所有权移交模型（统一用户函数、字段移出与 `thread.start`，移除隐式预扫描）、带数据枚举与 `switch` 分支绑定，放开系统句柄入容器。
+- **阶段 2（所有权统一与状态建模）——【已实现，待 `#V` CI/E2E 验收】**：已落地单一 `take` 所有权移交模型（`#7`，统一用户函数、字段移出与 `thread.start`，移除 `noteThreadEntries` 预扫描）与带数据/泛型枚举及扩展 `switch` 解构、按 `tag` 精确销毁和扁平 JSON 严格校验（`#8`），并完成全量本机前端/LSP/IR 结构单测与 `site/` 文档同步；真 `.exe` 运行期与 `NEF_HEAP=1` 堆泄漏回归按 [phase2_specs.md](./phase2_specs.md) 独立任务卡 `#V` 在 CI/非受限机集中验收（系统句柄入容器按后续排期评估）。
 - **阶段 3（库生态与编译性能）**：交付 `nf api`/`api diff`、依赖锁、字符串插值、单接口泛型约束、`runtime` 按需裁剪与 IR 局部优化，按需评估独立类型（`type T = new int`）与增量编译。
 - **阶段 4（并发深化与资源验证）**：打通复合类型跨线程移交与每线程小块空闲链表，交付批量等待与超时、任务组与协作取消、有界通道、全句柄资源泄漏检查。
 
@@ -224,8 +227,8 @@ connect("example.com", timeout:10000, secure:true)
 | 4 | `narrow.go` 卫语句与判空收窄 | P0 | 低 | +0 | **已完成** | 极小改动，立刻减少深层嵌套和多余 `as` |
 | 5 | 现有语法与规范细节打磨（第 2.4 节） | P0 | 低 | +0（可降级 `shared`） | **已完成** | 一次性消除 `const string`、`\r`、部分 `new`、容器对称、`stderr` 等高频小硌手 |
 | 6 | `Facts` 所有权收拢与 `Writes` 借用表剪枝 | P0 | 中 | +0 | **已完成** | 为后续所有权演进扫清内部复杂度并给运行期减负 |
-| 7 | 单一 `take` 所有权模型（统一函数/字段/线程） | P0 规格 | 高 | +1 概念词（优先上下文） | 待实施（阶段 2） | 打通用户库封装硬伤，消灭隐式转移与预扫描 |
-| 8 | 带数据枚举与 `switch` 穷尽匹配 | P0 规格 | 高 | +0（复用 `enum`/`switch`） | 待实施（阶段 2） | 状态建模与类型化数据的核心底座 |
+| 7 | 单一 `take` 所有权模型（统一函数/字段/线程） | P0 规格 | 高 | +1 概念词（上下文关键字） | **已实现（待 `#V` 验收）** | 打通用户库封装硬伤，消灭隐式转移与预扫描 |
+| 8 | 带数据枚举与 `switch` 穷尽匹配 | P0 规格 | 高 | +0（复用 `enum`/`switch`） | **已实现（待 `#V` 验收）** | 状态建模与类型化数据的核心底座 |
 | 9 | 进程参数列表、超时与逐行读文件 | P0 | 中 | +0 | **已完成** | 补齐基础系统 I/O，同时按跨平台语义预留接口 |
 | 10 | 工程入口与依赖复现 | P0 | 中 | +0 | **已完成** | 支撑多人协作与离线可重复构建 |
 | 11 | 公共 API 导出、所有权解释与资源检查 | P0 设计 | 中至高 | +0 | 待实施 | 编辑器、CI 与编码助手共用权威事实，让无 GC 可验证 |

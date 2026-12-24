@@ -101,7 +101,7 @@ browser.close()
 
 ## 本库定义的错误号
 
-语言自己占用的错误号从 10000 往上，写程序的人与库使用 0 到 9999 这一段。
+语言自己占用的错误号从 10000 往上，用户代码与外部库使用 0 到 9999 这一段。
 这个包从 200 开始分配，一个错误号对应一种错误：
 
 | 错误号 | 什么时候抛出 |
@@ -119,15 +119,13 @@ browser.close()
 
 ## 限制：一个进程只能连一个浏览器
 
-一个进程只能连一个浏览器。
-
 连接句柄与进程句柄存放在包的顶层状态里（`web_test.nf` 顶层的 `Link`），三个类型的成员都通过它发出命令。
-原因在语言这一侧：`this` 是方法接收者的只读借用，不能交出，编译器原文是 `'this' is a read-only borrow of the method receiver and cannot be handed out`。
-所以 `Page` 的字段里存不下指向 `Browser` 的引用，`Element` 的字段里也存不下指向 `Page` 的引用。
-包之间的规则也加强了这一点：包的门面只能导出这个包自己定义的类型，别的包定义的类型放不进字段，`Browser` 的句柄无法存进 `libs/test_run` 的字段。
-因此脚本运行层只能按页号调用 `page_at` 取回页面句柄。
+`this` 是方法接收者的只读借用，不能移交（编译器原文：`'this' is a read-only borrow of the method receiver and cannot be handed out`）。
 
-结果是：同一次运行里启动第二个浏览器，会覆盖第一个浏览器的连接。
+因此 `Page` 存不下 `Browser` 的引用，`Element` 也存不下 `Page` 的引用。
+同时，包的门面只能导出本包定义的类型，`Browser` 的句柄无法存进 `libs/test_run` 的字段，因此运行层只能按页号调用 `page_at` 取回页面句柄。
+
+同一次运行里启动第二个浏览器，会覆盖第一个浏览器的连接。
 
 ## 参见
 

@@ -20,7 +20,7 @@ Nef 不是这样。一个 `.nf` 文件不是一个命名空间，它是一段程
 // registry.nf
 export shared log:list<string> = []
 
-export method note(entry:string) {
+export method note(take entry:string) {
     log.add(take entry)
 }
 
@@ -36,9 +36,11 @@ export method size():int {
 import { note } from "./registry.nf"
 
 export method shout(entry:string) {
-    note(entry)
+    note(take entry)
 }
 ```
+
+`entry` 的类型是 `string`（共享类型），因此这里传入 `note(take entry)` 不会触发所有权移交，形参也不必标注 `take`。
 
 `main.nf` 是在命令行上指定的入口文件：
 
@@ -76,7 +78,7 @@ nf main.nf
 | 以谁为基准 | 以 `./` 或 `../` 开头时，按**书写该语句的文件**所在目录解析，与执行命令时所在的目录无关 |
 | 大小写 | 编译器不核对：当前 Windows 上写 `./UTIL.nf` 也能引入 `util.nf`，换到大小写敏感的系统上就是另一个文件。解析的规则见[多个文件](/reference/042_modules) |
 | 改名 | `import { helper as h } from "./util.nf"`，之后本文件内只使用 `h` |
-| 未 export 的名称 | 无法引入：`./util.nf 里没有导出 hidden` |
+| 未 export 的名称 | 无法引入：`'./util.nf' does not export 'hidden'` |
 | 引入但未使用 | 花括号里列出的名称在本文件中一个都没有使用，这个名称的引入就是编译错误 |
 | 文件不存在 | 编译报错，指出是哪条路径无法读取 |
 
@@ -135,7 +137,7 @@ dep 的顶层先跑
 
 `shared` 名称有两条附加规则，都在编译期检查：
 
-**只能就地使用。** 把这个名称交给一个参数，或者赋给别的名称，都是编译错误，提示是 `bag is an 'export shared' name and can only be used in place, not passed as an argument`。因为交出等于承诺“这份可变容器只有一个持有者”，而 `shared` 存在的意义正是让多处代码共用它。
+**只能就地使用。** 把这个名称交给一个参数，或者赋给别的名称，都是编译错误，提示是 `log is an 'export shared' name and can only be used in place, not handed out`（错误信息开头为对应的变量名）。因为移交等于承诺“这份可变容器只有一个持有者”，而 `shared` 存在的意义正是让多处代码共用它。
 
 **只有 `list`、`dict`、`hashset` 三种容器可以标注 `shared`。** 值类型本来就各持一份，文本不可变，都不需要这条规则。
 

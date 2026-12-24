@@ -47,7 +47,7 @@ npm run verify    # check + ledger + rhythm + structure + typography + names + b
 
 | 脚本 | 查什么 |
 | --- | --- |
-| `check` | 代码高亮的记号表与编译器的记号流一致；每个示例能通过编译，每个标记为错误写法的示例会被拒绝；导航和侧栏里每条链接都指向存在的页面 |
+| `check` | 代码高亮的词法单元表与编译器的词法单元（token）流一致；每个示例能通过编译，每个标记为错误写法的示例会被拒绝；导航和侧栏里每条链接都指向存在的页面 |
 | `ledger` | 把示例编译成可执行文件运行一遍，输出与正文标注的预期逐行比对，结果写进 `核对清单.json` |
 | `rhythm` | 检查段落长度与用词，并确认页面里没有开发进度 |
 | `structure` | markdownlint 查 markdown 结构：标题层级、表格列数、断裂的行、行首制表符（配置 `.markdownlint-cli2.jsonc`，与站内写法冲突的九条关掉并写明理由） |
@@ -74,7 +74,7 @@ reference/ 033–043    语法与语义参考，034 是语法速查，043 是术
 stdlib/   044–058、067 标准库：总览一页，十五组每组一页（`number` 与 `math` 合成一页）
 tools/    059–061     命令行工具、错误信息索引、编辑器与调试
 libs/     062–063     用 Nef 编写的外部库：web_test 与 test_run
-about/    064–066     设计取舍、许可与商标、版本与兼容
+about/    064–066、068 设计取舍、许可与商标、版本与兼容、已知限制
 tools-site/           五个自写检查脚本（`check`、`ledger`、`rhythm`、`typography`、`names`）、一份给 `check` 与 `ledger` 共用的例子分堆规则、一份生成第三方许可清单的 `make-third-party.mjs`
 .vitepress/           站点配置与主题（config.mts、theme/）
 public/               favicon、logo、`third-party-licenses.txt`、`inter-font-license.txt` 等原样拷进产物的文件
@@ -91,7 +91,7 @@ public/               favicon、logo、`third-party-licenses.txt`、`inter-font-
 - 一个页面只讲一件事，超出的部分留给下一课或参考页。
 - 报错示例里那句 `// 报：……` 要抄编译器的原文，不要凭记忆写。
 - 正文不写开发进度，不引用内部文档的章节编号。
-- 不引用只在本地留存的材料（`docs/` 那九份技术文档、`internaldocs/`、决定编号）；克隆这个仓库的人打不开它们。这条由 `compiler/cmd/nf/public_docs_test.go` 扫两份 README、网站上全部页面与另外两份 README 守住。
+- 不引用仓库外或未公开的本地文档及内部决定编号。
 - 会随每轮变动的统计数（测试函数条数、报错句子数、页面份数）不写进页面。
 - 仓库里说惯了的词不进正文（钉住、挂上、借看、只借不交、写代码的人、站上……），这一批记在 `tools-site/rhythm.mjs` 的禁词表里；编译器原话写在行内代码里，不受这一张表管。
 - 语言规则本身以 `reference/` 那几页为准，用词阈值与禁词表在 `tools-site/rhythm.mjs`。

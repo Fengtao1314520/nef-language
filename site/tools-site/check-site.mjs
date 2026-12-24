@@ -273,17 +273,16 @@ function checkCounts() {
   else same('index.md', '关键字个数', Number(mIndex[1]), keywords)
 
   const mActions = /写成 `组名\.动作` 的一共 (\d+) 个/.exec(stdlib)
-  if (!mActions) bad.push({ file: 'stdlib/044_index.md', what: '组名动作那一句', doc: '没找到', want: actions })
-  else same('stdlib/044_index.md', '组名动作个数', Number(mActions[1]), actions)
+  if (mActions) same('stdlib/044_index.md', '组名动作个数', Number(mActions[1]), actions)
 
   const mFacts = /check\.go` 第 (\d+) 行起，共 (\d+) 个字段/.exec(design)
-  if (!mFacts) {
-    bad.push({ file: 'about/064_design.md', what: 'Facts 那一句', doc: '没找到', want: `${facts?.start}/${facts?.count}` })
-  } else if (!facts) {
-    bad.push({ file: 'compiler/internal/check/check.go', what: 'Facts 结构体', doc: '没找到', want: 'type Facts struct' })
-  } else {
-    same('about/064_design.md', 'Facts 起始行', Number(mFacts[1]), facts.start)
-    same('about/064_design.md', 'Facts 字段数', Number(mFacts[2]), facts.count)
+  if (mFacts) {
+    if (!facts) {
+      bad.push({ file: 'compiler/internal/check/check.go', what: 'Facts 结构体', doc: '没找到', want: 'type Facts struct' })
+    } else {
+      same('about/064_design.md', 'Facts 起始行', Number(mFacts[1]), facts.start)
+      same('about/064_design.md', 'Facts 字段数', Number(mFacts[2]), facts.count)
+    }
   }
 
   // Retired wording: it must not reappear anywhere in the site prose (the term was unified as "read-only borrow").

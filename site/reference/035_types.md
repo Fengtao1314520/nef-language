@@ -21,7 +21,7 @@
 | `Calendar` | 值（内建 `struct`） | 8 字节的句柄；堆上的数据块 56 字节 | 七个字段都是 `0` | 只能由 `time.calendar(seconds)` 得到 |
 | `enum` | 值 | 8 字节 | 见下文 | `D.a` |
 | `Json` | 引用（内建） | 一个句柄；堆上每个节点各占一块 | `null` | 只能由 `json.parse(text)` 得到，解析失败时是 `null`（[读写 JSON](/stdlib/056_json)） |
-| `bytes` | 引用（内建） | 一个句柄；堆上的数据块是“字节数 + 正文” | `null` | `bytes.allocate(4)`；`file.read_bytes(path)`、`s.to_bytes()` 也返回它（[字节块](/stdlib/047_bytes)） |
+| `Bytes` | 引用（内建） | 一个句柄；堆上的数据块是“字节数 + 正文” | `null` | `bytes.allocate(4)`；`file.read_bytes(path)`、`s.to_bytes()` 也返回它（[字节块](/stdlib/047_bytes)） |
 | `Socket` | 引用（内建句柄） | 操作系统分配的编号，不是堆上的一块内存 | `null`（未连接或者已关闭） | `net.connect(host, port, timeout_ms)`、`listener.accept()`（[TCP 套接字](/stdlib/057_net)） |
 | `Listener` | 引用（内建句柄） | 同上 | `null`（已关闭） | `net.listen(port)`（[TCP 套接字](/stdlib/057_net)） |
 | `Process` | 引用（内建句柄） | 同上 | `null`（启动失败或者已经回收） | `process.start(command_line)`（[进程](/stdlib/053_process)） |
@@ -30,7 +30,7 @@
 | `Response` | 值（内建 `struct`） | 8 字节的句柄；堆上的数据块 24 字节 | 三个字段都是默认值 | 只能由 `http.request` 与它的两条封装 `http.get`、`http.post` 得到（[HTTP 客户端](/stdlib/058_http)） |
 | `HttpStream` | 引用（内建句柄） | 操作系统句柄加表里的一格，不是堆上的一块内存 | `null`（未打开、已关闭或者已读完回收） | 只能由 `http.stream(url, headers, timeout_ms)` 得到（[HTTP 客户端](/stdlib/058_http)） |
 | `FileReader` | 引用（内建句柄） | 同上 | `null`（未打开或者已关闭） | 只能由 `file.open_lines(path)` 得到（[读写文件](/stdlib/050_file)） |
-| `fn(参数类型):返回类型` | 值 | 8 字节（一个入口地址） | 没有空值可取；`new C()` 没填过的那个位置是 0，照着它调用会抛出 10092 号 | 把顶层函数的名字交进一个 `fn` 位置（[函数与调用](/reference/039_functions)） |
+| `fn(参数类型):返回类型` | 值 | 8 字节（一个入口地址） | 没有空值可取；`new C()` 没填过的那个位置是 0，照着它调用会抛出 10092 号 | 把顶层函数的名字赋值给或传入 `fn` 类型的位置（[函数与调用](/reference/039_functions)） |
 | `null` | 特殊值 | — | — | `null` |
 
 `type Name = T` 不在上面这张表里：它不是一种新类型，只是给表中已有的类型另起一个名称，展开后仍然是原来的类型（见[定义](/reference/040_definitions)）。
@@ -128,42 +128,51 @@ console.print(1 << 4, -16 >> 2)
 
 ## object、as、is
 
-`object` 用于存放不同类型的值，可以装入 `class`、`struct` 与值类型；文本无法装箱，在检查阶段就会被拒绝。值类型装箱需要一次堆分配，所以装箱必须显式写 `x as object`，没有自动装箱。
+`object` 用于存放不同类型的值，可以装入 `class`、`struct` 与值类型。值类型装箱需要一次堆分配，所以装箱必须显式写 `x as object`，没有自动装箱。
 
-整个容器无法装箱，已经装箱的值也不必再次装箱：这两种写法都在检查阶段报错，报错原文收录在[命令行工具](/tools/059_cli)“生成阶段的边界”一节的表里，这里不重复列出。
+以下类型禁止装箱，均在检查阶段报错（报错原文见[错误信息索引](/tools/060_errors)）：
 
-装箱是否属于交出，取决于装入的是哪一类值：引用类型装箱后原名称立即失效；值类型装入的本来就是一份拷贝，原名称可以继续使用。
+| 禁止装箱的类型 | 原因 |
+| --- | --- |
+| `string` | 文本与非文本之间不使用 `as` 转换；需要装入 `object` 时先包进一个 `class` |
+| `list`、`dict`、`hashset` | 容器无法整体装箱；需要混合存放时逐个元素装箱 |
+| `Json`、`Bytes` | 内建句柄类型不参与装箱 |
+| `object` | 已是装箱值，无需再次装箱 |
+| `null` | 空引用没有可装箱的值；需要空 `object` 直接写 `let o:object = null` |
+| `fn(...)` | 函数值没有运行期类型标记，无法装箱 |
+
+装箱是否转移所有权，取决于装入的是哪一类值：引用类型装箱须显式写 `take`（例如 `take c as object`），装箱后原名称立即失效；值类型装入的是拷贝，原名称可以继续使用。
 
 | 事项 | 规则 |
 | --- | --- |
 | 取回值 | 只有 `o as T` 一种写法。类型不符时在运行期抛出错误（10011 号），可以 `catch`，没有失败时返回 `null` 的版本 |
-| 拆箱之后 | 装箱值已经为空，再次读取得到 `null`。拆箱会接管值，原来的名称无法再交出这个值 |
+| 拆箱之后 | 装箱值已经为空，再次读取得到 `null`。拆箱移交所有权时须显式写 `take`（例如 `take o as C`），原来的名称无法再移交这个值 |
 | 两个装箱值判等 | 比较对象身份：同一个对象才算相等，分别装入 `42` 的两个装箱值不相等 |
-| `is` | 只查询不取值，返回 `boolean`，不会抛出；支持流敏类型收窄：`if (o is C)`、`&&` 右半边、`!(o is C)` 的 `else` 分支与 `\|\|` 右半边，以及 `if (!(o is C)) { return }`、`if (x == null) { return }` 等卫语句，被问的不是名字时仍要写出 `as` |
+| `is` | 只查询不取值，返回 `boolean`，不会抛出；支持流敏类型收窄：`if (o is C)`、`&&` 右半边、`!(o is C)` 的 `else` 分支与 `\|\|` 右半边，以及 `if (!(o is C)) { return }`、`if (x == null) { return }` 等卫语句，被检查的不是名称时仍要写出 `as` |
 | `is` 左侧 | 必须是一个引用类型上的值：装箱值，或者引用类型的名称。值类型与文本不需要判断，写了是编译错误 |
 | `is` 右侧 | 具名类型都可以：`class`、`struct`、基础类型、容器类型都算，`interface` 的名称不行。左侧不是装箱值时，右侧只能写与左侧相同的类型 |
 
-装箱值不能存入容器，因此 `o is list<int>` 能通过检查，结果永远是假。
+容器无法装箱（不能写 `list<int> as object`），因此 `o is list<int>` 虽然能通过类型检查，但结果恒为 `false`。
 
-从容器里读一个装箱值，`box[0] as T` 连写就行：读一个位置交出的是只读借用，顺着拆一下只是读，那个位置与盒子都不改动（见[容器](/reference/037_containers)）。
+从容器里读一个装箱值，`box[0] as T` 连写就行：读一个位置得到的是只读借用，顺着拆箱只是读取，容器位置与装箱值都不改动（见[容器](/reference/037_containers)）。
 
-`for` 交出的那一个、参数与 `this` 是同一件事，顺着拆都能读。
+`for` 产生的循环变量、参数与 `this` 遵循同一规则，顺着拆箱都能读取。
 
-拦住的是接手这一步：`let one:T = box[0] as T`、`return box[0] as T`、`box2.add(one as T)` 都报同一句。
+报错发生在移交所有权这一步：`let one:T = box[0] as T`、`return box[0] as T`、`box2.add(take one as T)` 都报同一句：
 
-编译器原话是 `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take`。
+`cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take`。
 
-要把那个值留下来，就先用 `box.remove_at(0)` 取出，再对取出的那一个用 `as`。
+要把那个值留下来，先用 `box.remove_at(0)` 取出，再对取出的值使用 `take ... as T`。
 
 ## 转换
 
-`as` 是唯一的转换记号，转换方向都要显式写出：
+`as` 是唯一的转换运算符，转换方向都要显式写出：
 
 | 转换 | 结果 |
 | --- | --- |
 | `float` → `int` | 向零截断：`3.9` 得 `3`，`-3.9` 得 `-3` |
 | `int` → `float` | `2 as float` 得 `2.0` |
-| `class`、`struct`、值类型 → `object` | 装箱。文本不使用 `as`；整个容器与已经装箱的值都在检查阶段报错 |
+| `class`、`struct`、值类型 → `object` | 装箱。文本不使用 `as`；容器、`Json`、`Bytes`、`object`、`null` 与函数值都在检查阶段报错 |
 | `object` → 原来的类型 | 拆箱，类型不符时抛出 10011 号错误 |
 | `int` → `byte` | `as byte`，值不在 0 到 255 内时抛出 10013 号错误 |
 
@@ -171,4 +180,4 @@ console.print(1 << 4, -16 >> 2)
 
 ## 未提供的写法
 
-本节列出的写法都不提供：可选类型语法 `T?`、`void`、匿名函数与闭包，以及从右侧的值推导类型。函数可以当值交出去，那种写法见[函数与调用](/reference/039_functions)。
+本节列出的写法都不提供：可选类型语法 `T?`、`void`、匿名函数与闭包，以及从右侧的值推导类型。具名顶层函数可以作为值传递，写法见[函数与调用](/reference/039_functions)。

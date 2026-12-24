@@ -2,9 +2,9 @@
 
 配置文件与接口返回的内容，常常是一段 JSON。
 
-组名 `json` 下只有五条：`json.parse` 把一段文本解析成一棵树，`json.explain` 说明解析失败出现在哪一行哪一列。
+组名 `json` 下有六个函数：`json.parse` 把一段文本解析成一棵树，`json.explain` 说明解析失败出现在哪一行哪一列，`json.to_value<T>` 按显式类型参数把树转换为程序中的值。
 
-另外三条起新树：`json.empty_object` 与 `json.empty_array` 各起一棵空的，`json.from_value` 把程序里的一个值变成一棵树。
+另外三个创建新树：`json.empty_object` 与 `json.empty_array` 各创建一棵空树，`json.from_value` 把程序里的一个值转换成一棵树。
 
 其余读写都写在 `Json` 这个类型身上，与 `list`、`dict` 的成员同一性质：取一个位置写成 `tree["键"]` 与 `tree[位置]`，数元素写成 `length(tree)`。
 
@@ -18,27 +18,27 @@
 | `length(value)` | `int` | 不抛 | 数组有多少个元素、对象有多少个成员；其他种类返回 `0` |
 | `j.keys()` | `list<string>` | 10092 | 返回对象的全部键，顺序依照原文。不是对象时返回空列表。返回的是拷贝，树里的键还在原来的位置 |
 | `j.contains(key)` | `boolean` | 10092 | 判断对象里有没有这个键。只询问，不改动那个位置 |
-| `tree[key]` | `Json` | 不抛 | 读对象里该键对应的值。读了不取走：那一个位置之后还留着，同一个键可以读第二遍 |
-| `j.take(key)` | `Json` | 10092 | 把对象里该键对应的值从树上取出后交给调用方：那一个位置之后是 `null`，键还留着。要赋给一个名字就写这一条 |
-| `tree[index]` | `Json` | 不抛 | 读数组里指定位置的元素。读了不取走：那一个位置之后还留着。位置为负、或者不小于个数时，返回 `null` |
-| `j.take_at(index)` | `Json` | 10092 | 把数组里那个位置的元素从树上取出后交给调用方：那一个位置之后是 `null`，个数不变。要赋给一个名字就写这一条 |
+| `tree[key]` | `Json` | 不抛 | 读取对象中该键对应的值，不取出：原位置保留，同一个键可以再次读取 |
+| `j.take(key)` | `Json` | 10092 | 把对象中该键对应的值取出并转移所有权给调用方：原位置变为 `null`，键保留。要赋给变量时使用该方法 |
+| `tree[index]` | `Json` | 不抛 | 读取数组中指定下标的元素，不取出：原位置保留。下标为负或不小于元素个数时返回 `null` |
+| `j.take_at(index)` | `Json` | 10092 | 把数组中指定下标的元素取出并转移所有权给调用方：原位置变为 `null`，元素个数不变。要赋给变量时使用该方法 |
 | `j.to_text()` | `string` | 10092 | 返回文本类型的值的内容，返回的是一份拷贝。其他种类返回 `null` |
 | `j.to_int(fallback)` | `int` | 10092 | 只有整数形态的数能取到值（`3`、`-12`），其他情况返回默认值 |
 | `j.to_float(fallback)` | `float` | 10092 | 两种形态的数都能取到值，`3` 也算作 `3.0`，其他情况返回默认值 |
 | `j.to_boolean(fallback)` | `boolean` | 10092 | 只有 `true` 与 `false` 能取到值，其他情况返回默认值 |
 | `j.to_json()` | `string` | 10092 | 把这棵树连同下面的整一支渲染成一段 JSON 文本，与 `console.print` 打印一个 `Json` 给出的那一字不差。被读走的位置写成 `null` |
 | `json.to_value<T>(doc)` | `T` | 10115 | 按尖括号里写出的类型 `T` 把 `doc` 这棵树读成程序里的值。`T` 可以是 int、byte、float、boolean、string、纯整数 enum、带数据 enum、list、以 string 为键的 dict、struct 或 class；类型逐个核对，不做隐式转换。纯整数枚举仍保持原有整数读取行为；带数据枚举按扁平 JSON（`{"tag":"Variant", ...}`）严格校验，遇到未知 `tag`、缺必填字段、类型不匹配、非对象根值或多余未声明字段一律抛 10115，且已构造部分立即按 `tag` 释放 |
-| `json.empty_object()` | `Json` | 不抛 | 造一棵空的树，形状是对象：还没有成员，`set(key, value)` 与 `tree[key] = value` 往里放 |
-| `json.empty_array()` | `Json` | 不抛 | 造一棵空的树，形状是数组：`add(value)` 往尾巴上放，`insert_at(index, value)` 往中间放 |
+| `json.empty_object()` | `Json` | 不抛 | 创建一棵空的 JSON 对象树：可用 `set(key, value)` 与 `tree[key] = value` 写入成员 |
+| `json.empty_array()` | `Json` | 不抛 | 创建一棵空的 JSON 数组树：可用 `add(value)` 追加元素，用 `insert_at(index, value)` 按下标插入 |
 | `json.from_value(value)` | `Json` | 不抛 | 把程序里的一个值变成一棵树：int、float、boolean、string、byte、unicode、纯整数 enum 各成一个节点，带数据 enum 输出扁平对象 `{"tag":"Variant", ...}`，list 成数组，dict 与 struct、class 成对象，一层套一层照形状表走。这一条只读那个值，不动它的所有权，返回的是一棵新树。字节块、句柄与 hashset 写不成 JSON，在检查阶段就说出是哪一层写不成 |
-| `j.set(key, value)` | 不返回值 | 10092、10114 | 往对象里收下这一对：已有这把键就覆盖那一个位置、把换下来的那棵子树拆掉，没有就添一条。键与值各拷一份或交一份进来，所以调用方手里的那两个名字不受影响；交进来的是另一棵树时，那个名字立即作废 |
-| `j.add(value)` | 不返回值 | 10092、10114 | 往数组的尾巴上放一个值。打成对象的那一棵立即抛 10114 号 |
-| `j.insert_at(index, value)` | 不返回值 | 10092、10114 | 在数组的那个位置前面放进去一个值，位置等于长度就是往尾巴上放。位置越界立即抛 10031 号，与 `xs.insert_at` 同一条边界 |
-| `j.remove(key)` | `boolean` | 10092、10114 | 把这个键连同它的值一起取走，键在返回真、不在返回假。取走的值随即释放 |
-| `j.remove_at(index)` | `Json` | 10092、10114 | 把数组里那个位置的元素取出后交给调用方，后面的依次前移。取出的那一棵由接收它的那个名字持有；位置越界立即抛 10031 号 |
-| `j.clear()` | 不返回值 | 10092、10114 | 把这棵树下面的全部成员拆干净，对象与数组本身留着接着用。清空之后长度是 0，先前借出去的内存会被查到（10097 号） |
-| `tree[key] = value` | — | 10114 | 往对象的一个位置里写，与 `j.set(key, value)` 是同一条 |
-| `tree[index] = value` | — | 10031、10114 | 往数组的一个位置里写：那一个位置接手，换下来的那棵子树随即释放 |
+| `j.set(key, value)` | 没有 | 10092、10114 | 向对象写入键值对：键已存在时覆盖原值并释放被替换的子树，不存在时新增。键与文本值拷贝，原变量仍可用；传入 `Json` 时转移所有权，原变量立即失效 |
+| `j.add(value)` | 没有 | 10092、10114 | 向数组末尾追加元素；若对非数组调用，抛 10114 |
+| `j.insert_at(index, value)` | 没有 | 10092、10114 | 在数组指定下标前插入一个值，下标等于长度时追加到末尾。下标越界立即抛 10031 号，与 `xs.insert_at` 规则相同 |
+| `j.remove(key)` | `boolean` | 10092、10114 | 删除该键及其对应的值，键存在返回 `true`，不存在返回 `false`；被删除的值随即释放 |
+| `j.remove_at(index)` | `Json` | 10092、10114 | 把数组指定下标的元素取出并转移所有权给调用方，后续元素依次前移。下标越界立即抛 10031 号 |
+| `j.clear()` | 没有 | 10092、10114 | 释放该树下的全部成员，对象或数组本身保留复用。清空后长度为 0，先前借出的引用会触发 10097 号错误 |
+| `tree[key] = value` | — | 10114 | 写入对象指定键的值，与 `j.set(key, value)` 等价 |
+| `tree[index] = value` | — | 10031、10114 | 写入数组指定下标的元素：该位置接收新值，被替换的子树随即释放 |
 
 表里错误码那一列的 10092 说的是同一件事：对着 `null` 取成员。
 
@@ -54,7 +54,7 @@
 
 要把它赋给一个名字，就得写 `tree.take(key)` 或 `tree.take_at(index)`：那是从树上取出，交给接收它的那个名字。
 
-要把树里的值变成能直接使用的 `string`、`int`、`float`、`boolean`，用表末四条成员。
+要把树里的值变成能直接使用的 `string`、`int`、`float`、`boolean`，用 `to_text()`、`to_int(fallback)`、`to_float(fallback)`、`to_boolean(fallback)`。
 
 ```nf
 let doc:Json = json.parse("{\"name\": \"nef\", \"port\": 8080, \"tags\": [\"语言\", \"编译器\"]}")
@@ -127,11 +127,11 @@ true false
 
 ## 这棵树由谁持有
 
-`Json` 是引用类型，遵循[值的所有权](/learn/026_ownership)的规则：交给一个名字、放进一个位置都会发生交出。
+`Json` 是引用类型，遵循[值的所有权](/learn/026_ownership)的规则：赋给新变量、存入容器位置都会转移所有权。
 
-`tree["键"]` 与 `tree[位置]` 读了不取走：那一个位置之后还是原样，同一个键可以读第二遍。
+`tree["键"]` 与 `tree[位置]` 读了不取走：原位置保留不变，同一个键可以读第二遍。
 
-要把那一节的值赋给一个名字，写 `tree.take(key)` 或 `tree.take_at(index)`：那是从树上取出，交给接收它的那个名字，树上那个位置之后是 `null`。整棵树由指向根的那个名字持有，它离开作用域时，连最里面的文本与键也一起释放。
+要把对应的值赋给新变量，写 `tree.take(key)` 或 `tree.take_at(index)`：从树上取出后转移所有权给接收变量，树上原位置变为 `null`。整棵树由指向根的变量持有，它离开作用域时，连同内部的文本与键一起自动递归释放。
 
 ```nf
 let one:Json = json.parse("{ \"a\": 1 }")
@@ -149,12 +149,12 @@ console.print(one)
 {"a":null}
 ```
 
-前两行是读：树没有被改动。后两行是摘：`"a"` 位置上的值转由 `a` 持有，树上那个位置空了，所以最后一行输出 `null`。
+前两行是读：树没有被改动。后两行是取出（`take`）：`"a"` 位置上的值转由 `a` 持有，树上那个位置空了，所以最后一行输出 `null`。
 
 要把整棵树再看一遍，用 `tree[key]` 与 `tree.contains(key)`，这两条都不改动树。
 
-`Json` 可以放进容器（`list<Json>`、`dict<string, Json>`、`hashset<Json>`），也可以当一个 `class` 的字段。
-写进那个位置就是交出，读出来不取走；容器或对象析构时，里面的每一棵树都由 `nef.json.free` 逐节点递归拆干净。
+`Json` 可以放进容器（`list<Json>`、`dict<string, Json>`、`hashset<Json>`），也可以作为 `class` 的字段。
+写入时转移所有权，读取时不取走；容器或对象析构时，其中的每棵树都会自动递归释放。
 树当 `hashset` 的元素或 `dict` 的键时按身份比较，两棵内容相同的树是两个不同的值。
 
 要保存一棵树就存 JSON 原文，使用的时候再调用一次 `json.parse`；或者立即把它转换成自己要的值：`int`、`float`、`string`、`boolean`，以及它们的容器。
@@ -179,11 +179,11 @@ console.print(body.to_json())
 {"name":"nef","tags":["语言","编译器"],"count":2}
 ```
 
-值的这一档收 `int`、`float`、`boolean`、`string`，也收 `list`、`dict`、`struct`、`class`，还收另一棵 `Json`。
+值的参数接受 `int`、`float`、`boolean`、`string`，也接受 `list`、`dict`、`struct`、`class`，以及另一棵 `Json`。
 
-交进去的是另一棵树时，这棵树由树上那一个位置持有，原来那个名字立即不能再写。
+传入另一棵树时，该树由新位置持有，原变量立即失效。
 
-键与文本各拷一份进来，所以调用方手里的那两个名字照旧能用。
+键与文本各拷一份进来，所以调用方手里的那两个变量照旧能用。
 
 ```nf
 let body:Json = json.empty_object()
@@ -197,7 +197,7 @@ console.print(body.to_json())
 {"name":"nef","tags":["语言","编译器"]}
 ```
 
-同一个键写第二次会覆盖那一个位置，位置不动；换下来的那棵子树随即释放。
+同一个键写第二次会覆盖原位置，顺序不变；被替换的子树随即释放。
 
 数组的三个动作按位置算：`insert_at(index, value)` 在那个位置前面放进去，`remove_at(index)` 把那个位置取出后交给接收它的那个名字。
 
@@ -218,13 +218,11 @@ console.print(row.to_json(), last.to_int(0))
 [1,2] 3
 ```
 
-数组的动作打在对象上、对象的动作打在数组上，立即抛 10114 号，报的是 `invalid operation on JSON value: expected object or array`。
+数组方法用于对象、或对象方法用于数组时，立即抛 10114 号，报的是 `invalid operation on JSON value: expected object or array`。
 
 位置越界回到容器的 10031 号。
 
-`tree[key] = value` 与 `tree[index] = value` 是 `set` 和数组那一档的另一种写法。
-
-规则的来处与[列表·字典·集合](/stdlib/049_containers)里 `d[key] = value`、`xs[index] = value` 那两行同一条。
+`tree[key] = value` 与 `tree[index] = value` 是 `set` 与数组赋值对应的下标写法，规则与[列表·字典·集合](/stdlib/049_containers)里 `d[key] = value`、`xs[index] = value` 相同。
 
 ## 程序里的值写成 JSON
 
@@ -249,9 +247,9 @@ console.print(json.from_value(rows).to_json())
 
 写不进 JSON 的类型在编译期就拒绝，并报出坏在哪一层。
 
-`bytes` 是一段连续内存，先写 `b.to_base64()` 存成文本；`hashset` 没有先后，要先自己排成一个 `list`；另一棵树本来就是树，不必再变一次。
+`Bytes` 是一段连续内存，先写 `b.to_base64()` 存成文本；`hashset` 没有先后，要先自己排成一个 `list`；另一棵树本来就是树，不必再变一次。
 
-`http.post` 与 `http.request` 的正文那一个位置除了 `bytes` 缓冲区，还收一棵 `Json`，发出去的是渲染好的那一段文本。
+`http.post` 与 `http.request` 的正文参数除了 `Bytes` 缓冲区，还接受一棵 `Json`，发出去的是渲染好的文本。
 
 ```nf
 let body:Json = json.empty_object()
@@ -275,5 +273,5 @@ console.print(r.status)
 
 - [读写文件](/stdlib/050_file)：`file.read` 读取一段文本，`json.parse` 接着解析
 - [列表·字典·集合](/stdlib/049_containers)：`tree.keys()` 返回的就是 `list<string>`
-- [值的所有权](/learn/026_ownership)：交出与读走这两件事的完整规则
+- [值的所有权](/learn/026_ownership)：所有权转移与取走的完整规则
 - [错误信息索引](/tools/060_errors)：10092 与 10093 两句报错的原文

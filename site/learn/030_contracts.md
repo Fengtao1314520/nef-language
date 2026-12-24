@@ -6,9 +6,9 @@
 
 ## interface
 
-如果“每一类都必须实现这两个方法”只写在一句说明里，编译器不参与检查：说明会过时，遗漏也发现不了。
+`interface` 在编译期约束实现类型的方法签名与字段。
 
-把这份约定写成 `interface`，用 `base` 关联就表示承诺实现，缺少一个方法就在编译期报错。
+类型通过 `base` 关联接口后，若缺少任一成员或签名不匹配，编译器会直接报错。
 
 ```nf
 interface Shape {
@@ -43,7 +43,9 @@ console.print(c.name(), c.area())
 
 接口声明的每个方法都必须给出实现，漏一个就是编译错误；参数名、参数类型、参数个数与返回类型这四项都要与声明完全一致。
 
-声明是 `add(v:float):float`，实现写成 `add(count:float):float` 同样是错误，编译器的原文是 `method 'C.add' parameter 1 must be named 'v'`。
+声明是 `add(v:float):float`，实现写成 `add(count:float):float` 同样是错误。
+
+编译器的原文是 `method 'C.add' parameter 1 must be named 'v'`。
 
 参数名同样统一，读接口就能确定调用的形式，不必进入实现确认。
 

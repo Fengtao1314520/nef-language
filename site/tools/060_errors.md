@@ -60,20 +60,20 @@ hello.nf:7:10: error: bag is an 'export shared' name and can only be used in pla
 | `cannot increment or decrement const 'greet.LIMIT'` | `greet.LIMIT++`、`greet.LIMIT--` | 同上：这一句改的仍然是一个 `const` |
 | `relative import "./util.nf" requires braces (use 'import { name } from ...')` | 不带花括号去引入本地文件 | 工程里的文件用花括号列出名字 |
 | `named import path 'libs/greet' must start with './' or '../'; use 'import <alias> from "..."' to import a package` | 花括号后面写了不带前缀的裸路径 | 引入本地文件时补上 `./`；引入包时改用整块引入的写法 |
-| `a has already been handed out, this name cannot be written again` | 引用类型的值已交出又用原名（`class`、容器、句柄） | 这类没有现成拷贝：重新读取，或在交出前把要留的内容抄进别的字段或变量 |
-| `s is a read-only borrow from iteration and cannot be passed as an argument` | 把遍历交出的那一个元素交给五种系统句柄的参数，或 `thread.start` 的第二个入参 | 遍历给的名字只在这一轮里借用一次；要交出去就 `items.remove_at(位置)` 取出再交，或者自己写一个函数去处理这一轮 |
-| `o handed out by iteration is a read-only borrow; its contents cannot be handed out` | 把遍历交出的那个对象里的可变字段读出来带走（`cs2.add(o.item)`、`return o.item`） | 逐层读取可以（`o.item.n`）；要带走那个值，由字段所属的那个类型自己的方法摘，或者在调用处把整个对象交出来 |
+| `a has already been handed out, this name cannot be written again` | 引用类型的值已移交又用原名（`class`、容器、句柄） | 这类没有现成拷贝：重新读取，或在移交前把要留的内容抄进别的字段或变量 |
+| `s is a read-only borrow from iteration and cannot be passed as an argument` | 把遍历产生的那一个元素交给五种系统句柄的参数，或 `thread.start` 的第二个入参 | 遍历给的名字只在这一轮里借用一次；要移交就 `items.remove_at(位置)` 取出再交，或者自己写一个函数去处理这一轮 |
+| `o handed out by iteration is a read-only borrow; its contents cannot be handed out` | 把遍历产生的那个对象里的可变字段读出来带走（`cs2.add(o.item)`、`return o.item`） | 逐层读取可以（`o.item.n`）；要带走那个值，由字段所属的那个类型自己的方法摘，或者在调用处把整个对象移交 |
 | `o handed out by iteration is a read-only borrow and cannot be handed out` | `return o`、`let x:Bag = o` | 遍历给的名字只借这一轮那一个元素；要留就 `cs.remove_at(位置)` 取出 |
 | `'this' is a read-only borrow of the method receiver and cannot be handed out` | `return this` | 在方法里 `new` 一个新对象返回 |
-| `'this' is a read-only borrow of the method receiver and cannot be passed as an argument` | 把 `this` 当实参传出 | 交出需要的字段即可 |
-| `bag is an 'export shared' name and can only be used in place, not passed as an argument` | 交出了共享名称 | 就地读写，或写一个函数去操作它 |
-| `parameter s is a read-only borrow and cannot be handed out` | 把参数 `return` 给调用方，或者把它赋给另一个名称 | 实参一律是只读借用，那一个位置不接手；要留一份就立即造一个新的，或者由调用方自己把它写进一个位置 |
-| `parameter s is a read-only borrow and cannot be passed to a parameter that takes ownership` | 把借来的值交进一个会接手的位置：五种系统句柄的参数、`thread.start` 的第二个入参、标准库那个收值的成员 | 被调方只读一遍的话不用改写法；真要交出去，由原来那个持有者在调用处写 |
-| `parameter s is a read-only borrow; its contents cannot be handed out` | 把借来的对象里那个可变字段读出来带走（`return s.item`） | 逐层读取可以（`s.item.n`）；要带走那个值，由字段所属的那个类型自己的方法写 `return item`，或者在调用处把整个对象交出来 |
+| `'this' is a read-only borrow of the method receiver and cannot be passed as an argument` | 把 `this` 当实参传出 | 移交需要的字段即可 |
+| `bag is an 'export shared' name and can only be used in place, not passed as an argument` | 移交了共享名称 | 就地读写，或写一个函数去操作它 |
+| `parameter s is a read-only borrow and cannot be handed out` | 把参数 `return` 给调用方，或者把它赋给另一个名称 | 实参一律是只读借用，该参数位置不转移所有权；要留一份就立即造一个新的，或者由调用方自己把它写进一个位置 |
+| `parameter s is a read-only borrow and cannot be passed to a parameter that takes ownership` | 把借来的值交进一个会接手的位置：五种系统句柄的参数、`thread.start` 的第二个入参、标准库那个收值的成员 | 被调方只读一遍的话不用改写法；真要转移所有权，由原来那个持有者在调用处写 |
+| `parameter s is a read-only borrow; its contents cannot be handed out` | 把借来的对象里那个可变字段读出来带走（`return s.item`） | 逐层读取可以（`s.item.n`）；要带走那个值，由字段所属的那个类型自己的方法写 `return item`，或者在调用处把整个对象移交 |
 | `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at` | 把 `let one:Bag = xs[0]`、`return d[键]` 这一类写出来：读容器的一个位置读到的是借来的那个值 | 从容器里取出（`xs.remove_at(0)`、`d.take(键)`、`doc.take("a")`）；元素是文本时直接赋给一个名字就行，那块内存是共用的 |
-| `cannot pass read-only borrow to another thread; extract ownership with remove_at, take, or take_at` | 把 `xs[0]`、`d[键]` 这一类读出来的值当 `thread.start` 的第二个入参交出去 | 先取出（`xs.remove_at(0)`、`d.take(键)`）再交，或者由持有它的那一个名字直接交出去 |
+| `cannot pass read-only borrow to another thread; extract ownership with remove_at, take, or take_at` | 把 `xs[0]`、`d[键]` 这一类读出来的值当 `thread.start` 的第二个入参移交 | 先取出（`xs.remove_at(0)`、`d.take(键)`）再交，或者由持有它的那一个名字直接移交 |
 | `cannot store read-only borrow into container; extract ownership with remove_at, take, or take_at` | `dst.add(xs[0])`、`d[ks[0]] = 7`、`new C(f: xs[0])` 这一类把一个从容器里读出来的可变值交进另一个位置 | 从原来的容器里取出再放（`dst.add(xs.remove_at(0))`）；元素是文本时照旧直接放 |
-| `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take` | 把 `xs[0]` 交给五种系统句柄的参数、`thread.start` 的第二个入参，或标准库那个收值的成员 | 交出去的是那一个位置，就先用取出的写法（`xs.remove_at(0)`）把它取到手 |
+| `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take` | 把 `xs[0]` 交给五种系统句柄的参数、`thread.start` 的第二个入参，或标准库那个收值的成员 | 转移所有权的是那一个位置，就先用取出的写法（`xs.remove_at(0)`）把它取到手 |
 | `missing return in 'g' (expected int)` | 存在未返回值的路径 | 补齐分支，或加结尾 `return` |
 | `a bare null cannot be passed as an argument: null has no type and the parameter has no declared type. test for null with x == null; to print a null handle, give it a type first (let none: Bag = null)` | `console.print(null)` | 先声明一个带类型的空句柄再传 |
 | `null can only be compared with a reference type, got int` | 拿 `null` 比数值 | 与引用类型比较 |
@@ -91,7 +91,7 @@ hello.nf:7:10: error: bag is an 'export shared' name and can only be used in pla
 | `type float cannot be used as dict key: float keys are not allowed because NaN != NaN` | 浮点当键 | 改用 `int`、`string` 等 |
 | `throw codes must be between 0 and 9999, 20000 is in the language-reserved range (10000 and above)` | 使用了属于语言的错误码区段 | 自己的码写在 `0` 到 `9999` |
 | `throw is a statement and cannot appear in an expression position` | 把 `throw` 当表达式 | 写成独立的一条语句 |
-| `expected "]", found newline` | 括号或引号没闭合 | 补上对应的闭合记号 |
+| `expected "]", found newline` | 括号或引号没闭合 | 补上对应的闭合符号 |
 
 ## 类型与标注
 
@@ -348,7 +348,7 @@ console.print(box.item.n)    // 顺着字段读一次，那个位置不动
 
 要把别人对象里的字段带走，由接收 `take` 参数的函数/方法移出，或者在调用处通过 `take` 移交整个对象。
 
-遍历交出的值是只读借用，不能交出去：
+遍历产生的值是只读借用，不能转移所有权：
 
 ```nf-bad
 class Bag {
@@ -388,7 +388,7 @@ total(7)
 
 真要接手那个值就先把它从容器里取出：`let one:object = box.remove_at(i)`，再对 `one` 用 `as`。文本只要读一份留下来，赋给一个名字就行：`let name:string = box[i]`，两处共用同一块。
 
-从借来的对象里把引用类型字段读走，同样是交出只读借用（见[值与存放](/reference/038_memory)的“从字段里读出来的值”）：
+从借来的对象里把引用类型字段读走，同样是移交只读借用（见[值与存放](/reference/038_memory)的“从字段里读出来的值”）：
 
 ```nf-bad
 class Inner {
@@ -404,7 +404,7 @@ for (o:Outer in items) {
 }
 ```
 
-逐层读取不需要交出：同一个循环里写 `console.print(o.inner.v)` 能通过检查，也照常输出 `1`。
+逐层读取不需要转移所有权：同一个循环里写 `console.print(o.inner.v)` 能通过检查，也照常输出 `1`。
 
 方法的接收者同样是只读借用：
 
@@ -422,7 +422,7 @@ class Bag {
 
 把装出来的值收进名字或 `return` 出去，报 `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at`。
 
-把 `this` 当参数交出去报 `'this' is a read-only borrow of the method receiver and cannot be passed as an argument`。要交出一个对象，就用 `new` 新建一个再返回。
+把 `this` 当参数移交报 `'this' is a read-only borrow of the method receiver and cannot be passed as an argument`。要移交一个对象，就用 `new` 新建一个再返回。
 
 `export shared` 的名称只能就地用，交给自己写的函数或方法的参数（那只是只读借用）也照样报 `bag is an 'export shared' name and can only be used in place, not passed as an argument`。
 
@@ -580,7 +580,7 @@ xs[0][0] = 7    // 报：cannot mutate nested reference through borrowed contain
 
 装箱必须写出来：`box.add(n)` 里 `n` 是 `Note`，报 `expected object, got Note; types do not convert automatically`，要写 `box.add(n as object)`。
 
-少一个右括号属于词法错误：`let a:list<string> = ["x"` 报 `expected "]", found newline`。改法是补上对应的闭合记号。
+少一个右括号属于语法错误：`let a:list<string> = ["x"` 报 `expected "]", found newline`。改法是补上对应的闭合符号。
 
 ## 运行期抛出的错误
 
@@ -648,8 +648,8 @@ try {
 | 10094 | 等一条线程时读到它是出错结束的：它里面的抛出没人捕获。那一条线程自己那一句 `error (…)` 与它的调用链已经由它自己先打印过 | 能 |
 | 10095 | 线程太多，线程表扩容失败（内存不够；还没等过的句柄都算挂着） | 能 |
 | 10096 | 起不出那条线程：`CreateThread` 不接受，消息里带上系统返回的原始号码 | 能 |
-| 10097 | 要收回的内存正被借用：覆盖一个容器位置、覆盖一个字段、`clear`、`remove` 都会立即析构换下来的旧值，而那部分内存正被某个还在跑的帧借着（它的实参、方法接收者或遍历元素）。等那一次调用回来再改这一处。`f(a, a[0])` 直接写法，以及 `probe(box, box.xs[0])` 这种同文件字段写法，都在检查阶段就拒绝；这一号留给跨包、方法与改名等摘要看不到的写法 | 能 |
-| 10098 | 旧消息兼容号：借用表已按需扩容，当前不会抛出 | — |
+| 10097 | 要收回的内存正被借用：覆盖一个容器位置、覆盖一个字段、`clear`、`remove` 都会立即析构换下来的旧值，而那部分内存正被某个还在跑的帧借着（它的实参、方法接收者或遍历元素）。等那一次调用回来再改这一处。`f(a, a[0])` 直接写法，以及 `probe(box, box.xs[0])` 这种同文件字段写法，都在检查阶段就拒绝；这一号留给静态分析无法跨包或跨别名追踪的写法 | 能 |
+| 10098 | 旧消息兼容号：借用表按需扩容，无固定位置上限，当前不会抛出 | — |
 | 10100 | 网络类的默认码：折算表里没有对应的系统号码（`internal/runtime/net.go` 的 `netCodeOf`） | 能 |
 | 10101 | 连不上这个地址：连接被拒绝、没有路由、主机或网络不可达、TLS 与证书校验失败 | 能 |
 | 10102 | 等待超时：`net.connect` 的毫秒数用于连接与收发，`http.get` 的毫秒数覆盖四个阶段 | 能 |
@@ -679,19 +679,15 @@ try {
 
 10100 段前十行里，`10100` 到 `10105` 这六行的消息一律带上系统返回的原始号码，形如 `error (10101): cannot connect to this address (system code 10061)`。
 
-`10106` 到 `10109` 那四行是 `http.request` 自己给的，消息里带的是这一层自己算出来的数：上限、第几行、写进去的方法名。
+`10106` 到 `10109` 那四行是 `http.request` 自己给的，消息里带的是这一层自己算出来的数：上限、第几行、写进去的方法名。`10113` 也是 http 这一层的号（进程段占了 `10110` 到 `10112`，它排在其后），消息不带数。
 
-`10113` 也是 http 这一层的号（进程段占了 `10110` 到 `10112`，它排在其后），消息不带数。
-
-`10114` 排在 `10113` 之后，是 `Json` 那一族的号：句子是写死的，不带数，也不带系统号码。
-
-`10115` 来自 `json.to_value`，消息里带 JSON Path；`10119` 来自压缩流；`10120` 到 `10122` 来自 `HttpStream`。这三族都不占独立的百位段。
+`10114` 排在 `10113` 之后，是 `Json` 那一族的号：消息固定，不带数或系统号码。`10115` 来自 `json.to_value`，消息里带 JSON Path；`10119` 来自压缩流；`10120` 到 `10122` 来自 `HttpStream`。这三族都不占独立的十位号段。
 
 winsock 与 winhttp 各有上千个错误号，逐个分配编号会让这张表过长；一个系统号码都不带，读者又只能靠猜测定位原因。折算表与段位表的内容相同，改一处要同步改另一处。
 
 10110 与 10111 这两行的消息同样带系统号码（`error (10111): failed to start process (system code 2)`）。10112 的消息由语言自行统计得出，系统没有给号码。
 
-线程这一档的 10096 走的是同一条拼装：`cannot start this thread (system code N)`。10095 与 10112 一样由语言自己数出来。
+线程相关的 10096 走的是同一条拼装：`cannot start this thread (system code N)`。10095 与 10112 一样由语言自己数出来。
 
 `10116` 用 `failed to start process`，`10117` 用 `cannot start this thread`，`10118` 用 `cannot get memory from the operating system`。
 

@@ -44,13 +44,13 @@ const greeting:string = "你好"     // 可以：文本不可变，没有第二�
 const items:list<string> = ["书包"]   // 报：'const' requires a value type or string, got list<string>
 ```
 
-`list` 属于引用类型，`const` 管不住它：名字不能改，指着的对象里面的内容照旧能改；再把它交出去一次（赋给一个名字、写进容器或字段、装箱，都是交出），这个名字立即失效，`const` 反而名不副实。
+`list` 属于引用类型，`const` 无法约束其内部元素：名称不能重新赋值，但容器内容仍可修改；若再将其所有权移交（赋给其他名称、存入容器或字段、装箱），该名称随即失效。
 
-文本是这一条上的例外：它不可变，也没有第二个持有者能改它，所以 `const` 名副其实。脚本里的常量九成是字符串，写不了会很别扭。需要可变的内容仍然用 `let`。
+`string` 是例外：它不可变，不存在其他持有者修改其内容的风险，因此可以配合 `const` 使用。需要可变内容时使用 `let`。
 
 ## 赋值与自增
 
-`x = v` 是赋值：值类型整份拷贝；引用类型里可变的那一种交出所有权，文本是几处共用同一块（完整规则见[值的所有权](/learn/026_ownership)）。`x++`、`x--` 只能用作独立语句，仅对 `int`、`float`、`byte` 有效。
+`x = v` 是赋值：值类型整份拷贝；可变引用类型移交所有权，`string` 则共享同一块内存（完整规则见[值的所有权](/learn/026_ownership)）。`x++`、`x--` 只能用作独立语句，仅对 `int`、`float`、`byte` 有效。
 
 ```nf
 let total:int = 0
@@ -93,7 +93,7 @@ if (maybe != null) {
 
 上面这个判空检查是给读代码的人看的，运行期避开 10092 号错误同样依靠它。编译器不跟踪空值状态。
 
-`let m:string = null` 之后直接读取 `length(m)`，检查阶段会通过，运行到读取它的那一步才抛出 10092 号错误（`accessing a member or calling a method on an empty handle`）。先判空、再把 `null` 赋回去、然后继续读取，检查阶段同样会通过。
+`let m:string = null` 之后直接读取 `length(m)`，检查阶段会通过，运行到读取处才抛出 10092 号错误（`accessing a member or calling a method on an empty handle`）。先判空、再把 `null` 赋回去、然后继续读取，检查阶段同样会通过。
 
 > 注意：判空是运行期避开 10092 号错误的唯一手段，不是编译期保证。编译器只看类型，不看某一个时刻句柄中是否还存着值。
 
@@ -124,7 +124,7 @@ if (length(items) > 0) {
 有东西
 ```
 
-`length(items) > 0` 的结果是 `boolean`，这才是条件需要的值。编译器会拒绝 `if (items)` 这种写法，报 `expected boolean, got list<int>; types do not convert automatically`。
+`length(items) > 0` 的结果是 `boolean`，这才是条件需要的值。编译器会拒绝 `if (items)` 这种写法，报 `expected boolean, got list<string>; types do not convert automatically`。
 
 > 注意：Nef 没有真值语义，也就是不存在“某个值自动算作真”的规则。`0`、空字符串、空容器都不等于 `false`，它们只是普通的值。
 
@@ -136,6 +136,6 @@ if (length(items) > 0) {
 
 ## 本节要点
 
-类型标注写在名称后面，四个位置都不能省略；`let` 可以再次赋值，`const` 不行，而 `const` 只与值类型搭配。
+类型标注写在名称后面，四个位置都不能省略；`let` 可以再次赋值，`const` 不行，而 `const` 只与值类型和 `string` 搭配。
 
 下一节处理数值：整数除法与取余的符号规则，以及运算超出范围时会发生什么。

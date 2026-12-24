@@ -2,7 +2,7 @@
 
 **Nef** 是一门静态类型的系统编程语言。
 
-Nef 的所有权规则是：一个值在同一时刻只有一个持有者，交出去之后原来的名字就不能再用。这条规则由编译期检查，未通过时 `nf check` 按文件、行号、列号逐行报出，不生成可执行文件。
+Nef 的所有权规则是：一个值在同一时刻只有一个持有者，移交所有权后原来的名字就不能再用。这条规则由编译期检查，未通过时 `nf check` 按文件、行号、列号逐行报出，不生成可执行文件。
 
 文末十份程序覆盖了文本处理、文件读写、网络服务、线程与泛型，逐份给出写法和运行命令。
 
@@ -60,16 +60,16 @@ nf hello.nf
 
 | 程序 | 讲什么 | 怎么跑 |
 | --- | --- | --- |
-| `shopping.nf` | 一份购物列表，把每一项的字数加起来：顶层就是一层作用域、参数是只读借用、遍历交出的也是只读借用 | `nf samples/shopping.nf` |
+| `shopping.nf` | 一份购物列表，把每一项的字数加起来：顶层就是一层作用域、参数是只读借用、遍历给出的也是只读借用 | `nf samples/shopping.nf` |
 | `linecount.nf` | 读一个文件，统计每个长度上有几行：命令行参数、`file.read`、`dict`、`try` 与 `catch` | `nf samples/linecount.nf 文件名` |
 | `shapes.nf` | 形状与周长：`interface`、装箱与拆箱、`is` 判类型 | `nf samples/shapes.nf` |
 | `rpn.nf` | 逆波兰式子求值：`class` 的字段与方法、`switch` 的分支不贯穿、除 0 抛出的错误被 `catch` 捕获 | `nf samples/rpn.nf` |
 | `wordfreq.nf` | 一段文本数词频，按第一次出现的顺序报出来：`split`、`slice`、`dict` 的按键读写 | `nf samples/wordfreq.nf` |
 | `stock.nf` | 一张库存表，每一项存一个 `struct`：字面量要把字段列全，读出来是整份拷贝 | `nf samples/stock.nf` |
 | `echo.nf` | 回显服务器：`net.listen`、`accept`、`recv_into`、`send`。这一份不起线程，所以一次只服务一个连接 | `nf samples/echo.nf 9000`，再从另一个窗口连过去 |
-| `trace.nf` | 三层调用里抛出，把整条调用链打出来：`throw`、`catch` 的第四个名字 `trace`、没人捕获时跟在 `error (…)` 那一行下面的那一段链 | `nf samples/trace.nf`，最后那一次抛出没人捕获，所以它按 `1` 结束 |
-| `thread.nf` | 五件事分给五条线程各算一件：`thread.start` 的三种实参、`Thread<T>` 的 `T` 跟着被起的那个函数走、`wait()` 取回返回值、`class` 句柄交出去之后那个名字作废、一条线程里再起一条 | `nf samples/thread.nf` |
-| `generic.nf` | 一份声明按用到的类型各生成一份：泛型 `class`、泛型 `struct`、泛型顶层函数、两只实例是两只类型 | `nf samples/generic.nf` |
+| `trace.nf` | 三层调用里抛出，把整条调用链打出来：`throw`、`catch` 的第四个名字 `trace`、没人捕获时跟在 `error (…)` 下方的调用链 | `nf samples/trace.nf`，最后一次抛出未被捕获，进程以退出码 `1` 结束 |
+| `thread.nf` | 五件事分给五条线程各算一件：`thread.start` 的三种实参、`Thread<T>` 的 `T` 跟着被起的那个函数走、`wait()` 取回返回值、`class` 句柄移交后原名称作废、一条线程里再起一条 | `nf samples/thread.nf` |
+| `generic.nf` | 一份声明按用到的类型各生成一份：泛型 `class`、泛型 `struct`、泛型顶层函数、两个泛型实例属于不同的类型 | `nf samples/generic.nf` |
 
 最短的一份是 `shopping.nf`，去掉注释之后是这样：
 

@@ -32,7 +32,7 @@
 
 定义一个类型有哪些字段和方法。体内字段和方法都能写，一个方法都不写也合法。
 
-- 引用类型：`let c2:C = c1` 是交出，`c1` 此后失效。
+- 引用类型：`let c2:C = take c1` 是移交，`c1` 此后失效。
 - `==` 比较对象身份，不看字段内容。
 - 方法名在一个 `class` 里唯一，不按参数类型或个数重载。
 - 方法体内直接写字段名就能访问自己的字段，`this` 可写可不写，两种写法等价。
@@ -48,7 +48,7 @@
 
 ## enum
 
-`enum` 同时支持既有**纯整数枚举**与阶段 2 新增的**带数据枚举（支持泛型）**：
+`enum` 同时支持**纯整数枚举**与**带数据枚举（支持泛型）**：
 
 ```nf
 enum D { a = 0, b, c }
@@ -83,7 +83,7 @@ console.print(xs[1], length(xs))   // 乙 2
 
 代码里写的是 `Names`，检查器处理类型标注时把它替换成右边的类型。
 
-之后的判等、交出、装箱和形状表都按替换后的类型处理。所以 `let ys:list<string> = xs` 与一开始就写 `list<string>` 完全等价。
+之后的判等、移交、装箱和形状表都按替换后的类型处理。所以 `let ys:list<string> = xs` 与一开始就写 `list<string>` 完全等价。
 
 - 别名能写的位置与完整类型名相同：变量、参数、返回值的标注，参数的默认值，字段，容器尖括号里，`as` 与 `is` 的右边，`base` 后面，构造值（`Row2 { x: 1 }`、`new Box2()`），取枚举成员（`Choice.b`）。
 - 别名不带类型参数：`Names<int>` 是编译错误，`Names` 本身已经是一个完整的类型。需要更换元素类型时，再写一条别名。
@@ -100,7 +100,7 @@ console.print(xs[1], length(xs))   // 乙 2
 | --- | --- |
 | 可见性 | 字段没有内外之分，定义了就能读能改，不设 `public` 与 `private`。跨文件的可见性靠 `export` 决定 |
 | 自引用 | 字段不能引用自己所在的类型：`struct Node { next:Node }` 是编译错误，这样的定义无法确定宽度 |
-| 构造函数 | 没有。`new C()` 之后所有字段一律取该类型的默认值（`0`、`0.0`、`false`、`null`）。`new C(r: 2.0)` 这种按名称给出初值的写法支持部分字段按名初始化，未填写字段取默认值：**传入的是可变的那一种就立即交出**，原来的名称随之失效（与装入容器时遵循同一条规则）；传入文本是共用同一块，传入值类型是整份拷贝，原来的名称照常可以使用 |
+| 构造函数 | 没有。`new C()` 之后所有字段一律取该类型的默认值（`0`、`0.0`、`false`、`null`）。`new C(r: 2.0)` 这种按名称给出初值的写法支持部分字段按名初始化，未填写字段取默认值：**传入独占引用类型时须写 `take` 移交所有权**，原来的名称随之失效；传入文本是共用同一块内存，传入值类型是整份拷贝，原来的名称照常可以使用 |
 | 初值写法 | 在括号里按名称给出：`new Circle(r: 2.0, name: "大圆")` 或只写部分字段 `new Circle(r: 2.0)` |
 | 构造值写法 | `new` 只用在 `class` 上，`struct` 用字面量 |
 | 判空 | 字段读出的默认值是 `null` 时，使用之前要先判断 |
@@ -121,14 +121,14 @@ console.print(b.name, b.area())                   // 大圆 12.56636
 
 ## 带类型参数的定义
 
-`class`、`struct`、函数与 `class` 里的方法都能带类型参数：记号是名称后面一对尖括号，多个参数用逗号分开。名称随便起，`Item`、`Element`、`T` 都可以。
+`class`、`struct`、函数与 `class` 里的方法都能带类型参数：写法是名称后面一对尖括号，多个参数用逗号分开。名称随便起，`Item`、`Element`、`T` 都可以。
 
 ```nf
 class Basket<Item> {
     v:Item
     count:int
 
-    method take():Item { return v }
+    method get_value():Item { return v }
 }
 
 struct Pair<First, Second> {
@@ -140,7 +140,7 @@ method twice<Element>(v:Element):Element { return v }
 
 let numbers:Basket<int> = new Basket<int>(v: 3, count: 1)
 let words:Basket<string> = new Basket<string>(v: "甲", count: 1)
-console.print(numbers, words, numbers.take(), words.take())    // Basket<int> { v: 3, count: 1 } Basket<string> { v: "甲", count: 1 } 3 甲
+console.print(numbers, words, numbers.get_value(), words.get_value())    // Basket<int> { v: 3, count: 1 } Basket<string> { v: "甲", count: 1 } 3 甲
 
 let p:Pair<int, string> = Pair<int, string>{left: 1, right: "乙"}
 console.print(p.left, p.right, twice(21), twice<string>("丙"))    // 1 乙 21 丙
@@ -152,9 +152,9 @@ console.print(p.left, p.right, twice(21), twice<string>("丙"))    // 1 乙 21 �
 | --- | --- |
 | 类型标注 | 写全名称：`let x:Basket<int> = ...`。`Basket` 自己不是一种类型，写在类型的位置上报 `'Basket' expects 1 type argument(s), got 0` |
 | 造值 | `class` 写 `new Basket<int>(v: 3, count: 1)`，`struct` 写 `Pair<int, string>{left: 1, right: "乙"}`；字段仍然必须列全 |
-| 调用 | 尖括号可以省：`twice(21)` 由实参推出 `Element` 是 `int`。参数位置上出现不了的那个类型参数才必须写出来 |
+| 调用 | 尖括号可以省：`twice(21)` 由实参推出 `Element` 是 `int`。未出现在参数类型中的类型参数才必须显式写出 |
 | 判等与转换 | `Basket<int>` 与 `Basket<string>` 是两个类型，之间不自动转换；`is` 与 `as` 认的也是写全的名称 |
-| 能填什么 | 判据与容器相同：`Json` 可以填；`Socket`、`Listener`、`Process` 与函数值填不进去，报的句子与容器同一份，例如 `Socket 进不了 Basket：它是操作系统给的句柄，只待在名字、实参与返回值里`。声明那里不检查类型参数能做什么，用到说不通的动作时才报错 |
+| 能填什么 | 判据与容器相同：`Json` 可以填；`Socket`、`Listener`、`Process` 与函数值填不进去，报的句子与容器同一份，例如 `Socket 进不了 Basket：它是操作系统给的句柄，只待在名字、实参与返回值里`。声明处不检查类型参数支持的操作，实例化后执行不受支持的操作时才报错 |
 
 ```nf-bad
 class Box<Content> {
@@ -178,7 +178,9 @@ interface Display {
 
 ### 单接口泛型约束（`<T:Interface>`）
 
-类型参数后可跟 `:接口名` 声明单个接口约束（如 `<T:Printable>`）。凡实现该接口（或其子接口）的 `class`/`struct` 均可作为类型实参；当声明中的全部类型参数都带有接口约束时，编译器会在声明处提前检查对受约束接口字段与方法的访问，编辑器也能在泛型体内直接补全接口成员。
+类型参数后可跟 `:接口名` 声明单个接口约束（如 `<T:Printable>`）。
+
+凡实现该接口（或其子接口）的 `class`/`struct` 均可作为类型实参。当全部类型参数都带有接口约束时，编译器会在声明处提前检查受约束接口的字段与方法访问，编辑器也能在泛型体内补全接口成员。
 
 ```nf
 interface Printable {

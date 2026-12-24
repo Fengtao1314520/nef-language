@@ -69,7 +69,7 @@ let total:float = price * (pieces as float)
 console.print(total)          // 37.5
 ```
 
-去掉 `pieces as float`，编译器的提示是 `operands of * must have the same type: float and int`。`as` 是唯一的类型转换记号。
+去掉 `pieces as float`，编译器的提示是 `operands of * must have the same type: float and int`。`as` 是唯一的类型转换运算符。
 
 `float` 转换为 `int` 是向零截断，小数部分直接丢弃：
 
@@ -138,6 +138,6 @@ console.print(shifted, shifted | 2, shifted & 20, shifted >> 1)
 
 ## 本节要点
 
-整数运算要么给出精确的整数，要么在超出范围时抛出错误；小数遵循 IEEE 754，其精度限制会体现在输出里。两者之间只有一个转换记号 `as`。
+整数运算要么给出精确的整数，要么在超出范围时抛出错误；小数遵循 IEEE 754，其精度限制会体现在输出里。两者之间只有一个转换运算符 `as`。
 
 下一节处理文本：一个汉字的长度如何计算，以及文本为什么不能原地修改。

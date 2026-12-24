@@ -2,17 +2,13 @@
 
 `text` 这一组的写法分两种：作用于字符串自身的成员用点号写法，涉及类型转换的用组函数写法。
 
-二十五个成员里，十八个属于字符串类型，七个写在组名上。
+二十六个成员里，十八个属于字符串类型，八个写在组名上。
 
-属于字符串的十八个成员包括 `to_upper`、`to_lower`、`trim`、`split`、`contains`、`index_of`、`starts_with`、`ends_with`、`replace`、`slice`、`to_list`。
+属于字符串的十八个成员包括：`to_upper`、`to_lower`、`trim`、`split`、`contains`、`index_of`、`starts_with`、`ends_with`、`replace`、`slice`。
 
-另有在两端补齐宽度的 `pad_start`、`pad_end`。
+另有 `to_list`、`pad_start`、`pad_end`、`last_index_of`、`trim_start`、`trim_end`、`repeat` 与 `to_bytes`。
 
-还有五个同样属于字符串：从末尾向前查找的 `last_index_of`，只去除一端空白的 `trim_start`、`trim_end`，把自身重复若干遍的 `repeat`，以及返回字节块的 `to_bytes`。
-
-写在组名上的七个是 `text.join`、`text.to_int`、把文本解析成小数的 `text.to_float`、按进制解析整数的 `text.to_int_in_base`。
-
-另外三个处理的是字节：文本与字节块互相转换的 `text.from_bytes`，以及 base64 的一对 `text.to_base64`、`text.from_base64`。
+写在组名上的八个是 `text.join`、`text.to_int`、`text.to_float`、`text.to_int_in_base`、`text.from_bytes`、`text.to_base64`、`text.from_base64` 与 `text.escape_json`。
 
 再加上语言自带的 `+` 拼接、六种比较运算符、`length`、按下标取一个码点的 `s[i]`、按码点遍历的 `for (ch:unicode in s)`，就是这一页的全部写法。
 
@@ -35,8 +31,8 @@
 | `s.last_index_of(needle)` | `int` | 不抛 | 从末尾向前查找，返回要找的内容最后一次出现时的码点位置；一处都没有时返回 `-1`。要查找的是空文本时返回 `length(s)`，空文本算在末尾，与 `index_of` 返回 `0`（空文本算在开头）互相对应 |
 | `s.trim_start()`、`s.trim_end()` | `string` | 不抛 | 只去除一端的空白。哪些字符算空白与 `trim` 完全相同，都是空格、`\t`、`\n`、`\v`、`\f`、`\r` 这六个字节。整串都是空白就返回空文本 |
 | `s.repeat(count)` | `string` | 10013 | 把自身重复 `count` 遍。`count` 为 `0` 或负数时返回空文本，不抛出错误；结果长度大到算不出来时抛 10013 号 |
-| `s.to_bytes()` | `bytes` | 不抛 | 返回这段文本的 UTF-8 字节组成的字节块（见[字节块](/stdlib/047_bytes)）；不带 BOM。空文本返回空的字节块 |
-| `text.from_bytes(data)` | `string` | 10044 | `to_bytes` 的反向操作。传入的字节不是合法的 UTF-8 时抛 10044 号（`file is not valid UTF-8`）；`file.read` 读到非法字节时抛出的也是这一个错误码 |
+| `s.to_bytes()` | `Bytes` | 不抛 | 返回这段文本的 UTF-8 字节组成的字节块（见[字节块](/stdlib/047_bytes)）；不带 BOM。空文本返回空的字节块 |
+| `text.from_bytes(data)` | `string` | 10044 | `to_bytes` 的反向操作。传入的字节不是合法的 UTF-8 时抛 10044 号（`file is not valid UTF-8`）；`file.read` 读到非法字节时抛出的也是这个错误码 |
 | `text.to_base64(text)` | `string` | 不抛 | 先取文本的 UTF-8 字节，再每三个字节输出四个字符，不足三个的末尾用 `=` 补齐 |
 | `text.from_base64(encoded)` | `string` | 10014、10044 | 解码结果是文本。长度不是 4 的整数倍、`=` 出现在中间、含有字母表以外的字符，这三种情况都抛 10014 号（`text does not parse as base64`）；解出来的字节不是合法的 UTF-8 时抛 10044 号 |
 | `text.escape_json(text)` | `string` | 不抛 | 把文本写成 JSON 里引号中间的内容：`"` 与 `\` 前面各加一个 `\`，`\b`、`\t`、`\n`、`\f`、`\r` 五个写成两个字符的短写法，其余小于 `0x20` 的控制字符写成 `\u00xx`（数字用小写），别的一律原样保留。非 ASCII 不转成 `\u`，`"甲"` 本身就是一段合法的 JSON。两端不加引号：这个函数转换的是内容本身 |
@@ -104,7 +100,7 @@ console.print("7".pad_start(3, "0"), "|", "月".pad_end(3, "·"), "|")
 
 ## 文本与字节、base64 与进制
 
-文本在内存里就是 UTF-8 字节。`s.to_bytes()` 把这段文本的字节原样放进一块 `bytes` 返回，`text.from_bytes` 再把这块字节转换回文本。
+文本在内存里就是 UTF-8 字节。`s.to_bytes()` 把这段文本的字节原样放进一块 `Bytes` 返回，`text.from_bytes` 再把这块字节转换回文本。
 
 转换回来时要先校验一次：字节序列必须是合法的 UTF-8，否则抛 10044 号。`file.read` 读到非法字节时抛的是同一个错误码。
 

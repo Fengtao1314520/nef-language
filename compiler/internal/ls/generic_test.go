@@ -128,3 +128,49 @@ func TestGenericNamesInEditor(t *testing.T) {
 		t.Errorf(`第二次调用的悬停没落到那一只实例：%q`, second.Contents.Value)
 	}
 }
+
+func TestConstrainedGenericCompletionAndDiagnostics(t *testing.T) {
+	src := `interface Printable {
+    label:string
+    method format():string
+}
+
+interface RichPrintable base Printable {
+    method detail():string
+}
+
+method render<T:RichPrintable>(item:T):string {
+    let s:string = item.format()
+    item.
+    return s
+}
+`
+	got := labels(Completion("/p/bound.nf", src, cursorAfter(src, "    item.")))
+	for _, want := range []string{"label", "format", "detail"} {
+		if !hasLabel(got, want) {
+			t.Errorf("constrained generic completion missing %q after item.: %v", want, got)
+		}
+	}
+
+	badSrc := `interface Printable {
+    method format():string
+}
+
+method broken<T:Printable>(item:T):string {
+    return item.unknown_method()
+}
+`
+	diags := Diagnostics("/p/bound_bad.nf", badSrc)
+	found := false
+	for _, list := range diags {
+		for _, d := range list {
+			if strings.Contains(d.Message, "has no field or method unknown_method") {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected declaration-time diagnostic for unknown_method on constrained T, got: %+v", diags)
+	}
+}

@@ -39,9 +39,98 @@ var intArgs = []int{x64.RCX, x64.RDX, x64.R8, x64.R9}
 // -1<<63 rather than 1<<63, because the latter overflows when stored as an int64 constant.
 var signBitMask int64 = -1 << 63
 
+// reachableIRFuncs returns the subset of p.Funcs reachable from p.Entry through direct calls
+// and first-class ir.Fn value references, preserving original emission order.
+func reachableIRFuncs(p *ir.Prog) []*ir.Func {
+	if p.Entry == "" {
+		return p.Funcs
+	}
+	byName := make(map[string]*ir.Func, len(p.Funcs))
+	for _, f := range p.Funcs {
+		byName[f.Name] = f
+	}
+	if _, ok := byName[p.Entry]; !ok {
+		return p.Funcs
+	}
+	kept := map[string]bool{p.Entry: true}
+	queue := []string{p.Entry}
+	visit := func(v ir.Val) {
+		if fn, ok := v.(ir.Fn); ok {
+			name := string(fn)
+			if _, exists := byName[name]; exists && !kept[name] {
+				kept[name] = true
+				queue = append(queue, name)
+			}
+		}
+	}
+	for len(queue) > 0 {
+		cur := byName[queue[0]]
+		queue = queue[1:]
+		for _, in := range cur.Body {
+			switch x := in.(type) {
+			case *ir.Call:
+				if _, exists := byName[x.Fn]; exists && !kept[x.Fn] {
+					kept[x.Fn] = true
+					queue = append(queue, x.Fn)
+				}
+				for _, a := range x.Args {
+					visit(a)
+				}
+			case *ir.CallValue:
+				visit(x.Target)
+				for _, a := range x.Args {
+					visit(a)
+				}
+			case *ir.Mov:
+				visit(x.S)
+			case *ir.Store:
+				visit(x.Base)
+				visit(x.S)
+			case *ir.Load:
+				visit(x.Base)
+			case *ir.Ret:
+				if x.Has {
+					visit(x.D)
+				}
+			case *ir.Bin:
+				visit(x.A)
+				visit(x.B)
+			case *ir.Cmp:
+				visit(x.A)
+				visit(x.B)
+			case *ir.Br:
+				visit(x.A)
+				visit(x.B)
+			case *ir.Jz:
+				visit(x.V)
+			case *ir.Jnz:
+				visit(x.V)
+			case *ir.Neg:
+				visit(x.S)
+			case *ir.Not:
+				visit(x.S)
+			case *ir.LNot:
+				visit(x.S)
+			case *ir.Cvt:
+				visit(x.S)
+			case *ir.SetPos:
+				visit(x.S)
+			}
+		}
+	}
+	out := make([]*ir.Func, 0, len(kept))
+	for _, f := range p.Funcs {
+		if kept[f.Name] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // Emit turns the whole program into machine code and returns the entry point's offset
 // inside the code section.
 func Emit(p *ir.Prog, l *Linker, d *DataLayout) (int, error) {
+	funcs := reachableIRFuncs(p)
 	e := &em{l: l, a: l.Asm(), d: d, fn: map[string]x64.Label{}, lab: map[key]x64.Label{}}
 	// User code starts at offset 0; the anchor label marks the first byte so that call-trace
 	// return addresses are computed relative to this origin.
@@ -54,20 +143,20 @@ func Emit(p *ir.Prog, l *Linker, d *DataLayout) (int, error) {
 	// Detect whether this program starts any thread: only then is the @thread_begin entry
 	// address copied into the runtime slot at start-up. A program without threads produces
 	// byte-identical output and avoids three instructions for an unused address.
-	for _, f := range p.Funcs {
+	for _, f := range funcs {
 		for _, in := range f.Body {
 			if c, ok := in.(*ir.Call); ok && c.Fn == "@thread_start" {
 				e.usesThread = true
 			}
 		}
 	}
-	for _, f := range p.Funcs {
+	for _, f := range funcs {
 		if strings.HasPrefix(f.Name, "@") {
 			return 0, fmt.Errorf("function name %q starts with @, which is reserved for runtime routines", f.Name)
 		}
 		e.fn[f.Name] = l.Label()
 	}
-	for i, f := range p.Funcs {
+	for i, f := range funcs {
 		if err := e.function(f, int32(i), f.Name == p.Entry); err != nil {
 			return 0, fmt.Errorf("%s：%w", f.Name, err)
 		}

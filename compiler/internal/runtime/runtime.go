@@ -132,8 +132,9 @@ const (
 type RefKind int
 
 const (
-	RefData RefKind = iota // the runtime's own static data, Name looks up DataAt
-	RefIAT                 // slot Off in the import table
+	RefData    RefKind = iota // the runtime's own static data, Name looks up DataAt
+	RefIAT                    // slot Off in the import table
+	RefRoutine                // RIP-relative call or lea targeting another runtime routine Name
 )
 
 // Ref is one position in the code awaiting backfill; At is its offset within the whole Code
@@ -1167,7 +1168,17 @@ func (b *rt) routine(name string, build func(*rt)) {
 }
 
 // call invokes another routine, and only one already finished (@write comes first).
-func (b *rt) call(name string) { b.a.Call(b.lbl[name]) }
+func (b *rt) call(name string) {
+	b.a.Call(b.lbl[name])
+	b.refs = append(b.refs, Ref{At: b.a.PC() - 4, Kind: RefRoutine, Name: name})
+}
+
+// leaRoutine loads the RIP-relative address of another runtime routine into reg,
+// recording a RefRoutine fixup so the linker can relocate or prune routines independently.
+func (b *rt) leaRoutine(reg int, name string) {
+	b.a.LeaLabel(reg, b.lbl[name])
+	b.refs = append(b.refs, Ref{At: b.a.PC() - 4, Kind: RefRoutine, Name: name})
+}
 
 // label asks for a temporary label inside one function; it shares the counter with routine
 // labels, so they cannot collide.

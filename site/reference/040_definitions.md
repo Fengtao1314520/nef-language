@@ -176,17 +176,56 @@ interface Display {
 }
 ```
 
+### 单接口泛型约束（`<T:Interface>`）
+
+类型参数后可跟 `:接口名` 声明单个接口约束（如 `<T:Printable>`）。凡实现该接口（或其子接口）的 `class`/`struct` 均可作为类型实参；当声明中的全部类型参数都带有接口约束时，编译器会在声明处提前检查对受约束接口字段与方法的访问，编辑器也能在泛型体内直接补全接口成员。
+
+```nf
+interface Printable {
+    label:string
+    method format():string
+}
+
+class Note base Printable {
+    method format():string {
+        return this.label
+    }
+}
+
+method render<T:Printable>(item:T):string {
+    return item.format()
+}
+
+let n:Note = new Note(label: "ok")
+console.print(render(n))
+```
+
+```nf-bad
+interface Printable {
+    method format():string
+}
+
+class Plain {
+    id:int
+}
+
+method render<T:Printable>(item:T):string {
+    return item.format()
+}
+
+let p:Plain = new Plain(id: 1)
+console.print(render(p))    // 报：type Plain does not implement interface 'Printable' required by type parameter 'T'
+```
+
 ## 未提供的写法
 
 定义不能嵌在定义里，四种定义与 `type` 别名都写在文件顶层。接口里的方法声明不带函数体，也不带默认值。
 
-字段与方法都属于 `class` 的实例，没有 `static` 一类的类级成员。枚举成员只写名称与一个可选的整数，枚举不能定义方法。字段就是字段，没有 `get` 与 `set` 这类属性访问器，读写都直接写字段名。
+字段与方法都属于 `class` 的实例，没有 `static` 一类的类级成员。枚举成员只写名称与一个可选的整数（或带数据枚举的载荷字段列表），枚举不能定义方法。字段就是字段，没有 `get` 与 `set` 这类属性访问器，读写都直接写字段名。
 
-泛型这一族有四处窄处：
+泛型这一族有四处边界：
 
 - `interface` 里的方法声明不带类型参数，`type` 别名不带尖括号。
 - `new` 后面只写一个名称，`new 包.类型(...)` 不支持。包里的实例要拿值，得走包导出的函数。
-- 类型参数没有约束写法，不能写 `where` 或 `extends` 一类的条件。
-- 带类型参数的模板在声明处只查参数名是否合法、是否重名；字段类型与方法体等实例生成时才查。
-
-一只从未被用到的模板，它字段与方法体里的错误不会报出来。编译器要等尖括号里填上实参，才知道那个参数名是哪一种形状。用到哪一只就查哪一只，这是有意的范围。
+- 类型参数仅支持单个接口约束 `<T:Interface>`，不提供多接口组合约束、`where` 子句或关联类型。
+- 无约束泛型模板在声明处只查参数名是否合法、是否重名，字段类型与方法体等实例生成时才查；带单接口约束的泛型体会在声明处按接口契约提前检查成员访问。

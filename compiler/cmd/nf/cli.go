@@ -101,6 +101,9 @@ Commands:
   check     Type-check and ownership-check a .nf file or project (.)
   build     Compile a .nf file or project (.) to a standalone executable
   test      Discover and run .nf test files in memory
+  api       Export public package API signatures or diff two versions
+  explain   Explain ownership creation, handoff, borrow, and invalidation
+  doc       Statically check NEF code examples in Markdown documentation
   lock      Generate or verify nf.lock.json dependency hashes
   pack      Package a library into a .nfpack archive
   inspect   Audit a .nfpack archive without extracting
@@ -161,6 +164,36 @@ Generate or verify nf.lock.json dependency content hashes for a project.
 Options:
   --check      Verify existing nf.lock.json without modifying it
   -h, --help   Show this help message
+`,
+	"api": `usage: nf api [--format text|json] <file.nf|dir>
+       nf api diff [--format text|json] <old> <new>
+
+Export exported public signatures (including take parameters and tagged enums)
+or compare two API snapshots / .nf entries for breaking changes.
+
+Options:
+  --format <text|json>   Output format (default: text)
+  -h, --help             Show this help message
+`,
+	"explain": `usage: nf explain [options] <file.nf|dir>
+
+Explain object creation, take ownership transfers, borrow-table pruning,
+reassignment recovery, and invalidation reasons from check.Facts / OwnershipPlan.
+
+Options:
+  --symbol <name>        Filter explanations to a specific symbol or field name
+  --line <n>             Filter explanations touching 1-based source line n
+  --format <text|json>   Output format (default: text)
+  -h, --help             Show this help message
+`,
+	"doc": `usage: nf doc [options] <file.md|dir>...
+
+Extract fenced NEF code examples (` + "```nf" + `, ` + "```nf-bad" + `, ` + "```nf-frag" + `) from Markdown
+documentation and verify them statically with lexer, parser, and checker.
+
+Options:
+  --format <text|json>   Output format (default: text)
+  -h, --help             Show this help message
 `,
 	"pack": `usage: nf pack <facade.nf> [-o <archive.nfpack>]
 

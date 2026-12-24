@@ -393,3 +393,111 @@ func TestGenericRecursionIsStopped(t *testing.T) {
 console.print(f<int>(1))
 `, "generic instantiation nests type arguments more than 32 levels deep")
 }
+
+func TestSingleInterfaceGenericBounds(t *testing.T) {
+	common := `interface Printable {
+    label:string
+    method format():string
+}
+
+interface RichPrintable base Printable {
+    method detail():string
+}
+
+class Note base Printable {
+    method format():string {
+        return this.label
+    }
+}
+
+class Report base RichPrintable {
+    method format():string {
+        return this.label
+    }
+    method detail():string {
+        return this.label
+    }
+}
+
+class Plain {
+    id:int
+}
+`
+	// Valid function, class, and transitive base-interface satisfaction.
+	expectOK(t, common+`
+method render<T:Printable>(item:T):string {
+    return item.format() + item.label
+}
+
+class Printer<T:Printable> {
+    doc:T
+    method show():string {
+        return this.doc.format()
+    }
+}
+
+let n:Note = new Note(label: "hi")
+let r:Report = new Report(label: "rep")
+console.print(render(n), render(r))
+let p:Printer<Report> = new Printer<Report>(doc: take r)
+console.print(p.show())
+`)
+
+	// Non-implementing class and primitive rejected at instantiation.
+	expectErr(t, common+`
+method render<T:Printable>(item:T):string {
+    return item.format()
+}
+
+let pl:Plain = new Plain(id: 1)
+console.print(render(pl))
+`, "type Plain does not implement interface 'Printable' required by type parameter 'T'")
+
+	expectErr(t, common+`
+method render<T:Printable>(item:T):string {
+    return item.format()
+}
+console.print(render(42))
+`, "type int does not implement interface 'Printable' required by type parameter 'T'")
+
+	// Non-interface bound rejected at declaration time.
+	expectErr(t, common+`
+method badBound<T:Plain>(item:T) {
+}
+`, "generic constraint 'Plain' on type parameter 'T' must be an interface")
+
+	// Declaration-time body check catches missing member on bounded type parameter with zero callers.
+	expectErr(t, common+`
+method broken<T:Printable>(item:T):string {
+    return item.nope()
+}
+`, "type parameter T (constrained by Printable) has no field or method nope")
+
+	// Distinct type parameters with the same interface bound cannot be conflated.
+	expectErr(t, common+`
+method mix<T:Printable, U:Printable>(take a:T, take b:U):T {
+    return b
+}
+`, "expected T, got U; types do not convert automatically")
+
+	// Constrained generic struct and tagged enum.
+	expectOK(t, `interface HasX {
+    x:int
+}
+struct Vec base HasX {
+    y:int
+}
+struct Wrap<T:HasX> {
+    v:T
+}
+let w:Wrap<Vec> = Wrap<Vec>{v: Vec{x: 1, y: 2}}
+console.print(w.v.x)
+`)
+	expectErr(t, common+`
+enum Boxed<T:Printable> {
+    Empty
+    Full(item:T)
+}
+let e:Boxed<Plain> = Boxed<Plain>.Empty
+`, "type Plain does not implement interface 'Printable' required by type parameter 'T'")
+}

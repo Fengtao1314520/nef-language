@@ -366,6 +366,22 @@ func (c *Checker) refuseForwardLet(n *ast.Name) bool {
 func (c *Checker) usable(n *ast.Name, typ Type) bool {
 	if info := c.moved[n.Text]; info.moved {
 		c.failRelated(n.Where(), info.origins, "%s has already been handed out, this name cannot be written again", n.Text)
+		if c.facts != nil {
+			if sv, ok := c.lookup(n.Text); ok && sv.node != nil {
+				reason := fmt.Sprintf("use of moved value '%s'", n.Text)
+				if len(info.origins) > 0 {
+					o := info.origins[0]
+					reason = fmt.Sprintf("use of moved value '%s' (previously handed out at %s:%d:%d)", n.Text, o.File, o.Line, o.Col)
+				}
+				c.facts.Ownership.recordEvent(sv.node, OwnershipEvent{
+					Kind:   "invalidated",
+					File:   c.file.Path,
+					Line:   n.Where().Line,
+					Col:    n.Where().Col,
+					Reason: reason,
+				})
+			}
+		}
 		return false
 	}
 	return true
@@ -397,6 +413,17 @@ func (c *Checker) markMoved(n *ast.Name) {
 	info.addOrigin(handoverAt(c.file.Path, n.Where(), n.Text))
 	c.moved[n.Text] = info
 	c.noteMoved(n)
+	if c.facts != nil {
+		if sv, ok := c.lookup(n.Text); ok && sv.node != nil {
+			c.facts.Ownership.recordEvent(sv.node, OwnershipEvent{
+				Kind:   "handoff",
+				File:   c.file.Path,
+				Line:   n.Where().Line,
+				Col:    n.Where().Col,
+				Reason: fmt.Sprintf("ownership of '%s' transferred out; name is invalidated until reassigned", n.Text),
+			})
+		}
+	}
 }
 
 // noteMoved records "this slot handed its value over" in the notes given to the backend
@@ -474,6 +501,21 @@ func (c *Checker) markMovedTyped(n *ast.Name, t Type) {
 	if isExclusiveType(t) {
 		c.noteMoved(n)
 	}
+	if c.facts != nil {
+		if sv, ok := c.lookup(n.Text); ok && sv.node != nil {
+			reason := fmt.Sprintf("ownership of '%s' transferred via take; name is invalidated until reassigned", n.Text)
+			if !isExclusiveType(t) {
+				reason = fmt.Sprintf("'%s' passed to take parameter (copied/shared at runtime; name invalidated at compile time per uniform take rule)", n.Text)
+			}
+			c.facts.Ownership.recordEvent(sv.node, OwnershipEvent{
+				Kind:   "handoff",
+				File:   c.file.Path,
+				Line:   n.Where().Line,
+				Col:    n.Where().Col,
+				Reason: reason,
+			})
+		}
+	}
 }
 
 // fieldPath formats a dotted field access path (such as `o.a.b` or bare `child`) for diagnostics.
@@ -534,6 +576,14 @@ func (c *Checker) takeField(target ast.Expr, t Type, at ast.Pos) bool {
 		}
 		if c.facts != nil {
 			c.facts.Ownership.Taken[x] = true
+			c.facts.Ownership.recordFieldTake(OwnershipEvent{
+				Kind:   "field_take",
+				File:   c.file.Path,
+				Line:   x.Where().Line,
+				Col:    x.Where().Col,
+				Target: c.fieldPath(x),
+				Reason: fmt.Sprintf("field '%s' ownership extracted via take; source field set to null", c.fieldPath(x)),
+			})
 		}
 		return true
 	case *ast.Name:
@@ -550,6 +600,14 @@ func (c *Checker) takeField(target ast.Expr, t Type, at ast.Pos) bool {
 		}
 		if c.facts != nil {
 			c.facts.Ownership.Taken[x] = true
+			c.facts.Ownership.recordFieldTake(OwnershipEvent{
+				Kind:   "field_take",
+				File:   c.file.Path,
+				Line:   x.Where().Line,
+				Col:    x.Where().Col,
+				Target: x.Text,
+				Reason: fmt.Sprintf("field '%s' ownership extracted via take; source field set to null", x.Text),
+			})
 		}
 		return true
 	}
@@ -1192,6 +1250,24 @@ func (c *Checker) resolveMember(m *ast.Member) (member, bool) {
 		return member{}, false
 	}
 	if base.Kind == Iface {
+		if base.BoundParam != "" {
+			info := c.layout(base.Name)
+			if info != nil {
+				for _, f := range info.fields {
+					if f.Name == m.NameText {
+						c.fieldOf[m] = base
+						return member{kind: memberField, typ: f.Typ, owner: bareName(base.Name)}, true
+					}
+				}
+				for _, mm := range info.methods {
+					if mm.Name == m.NameText {
+						return member{kind: memberMethod, typ: Type{Kind: FuncT, Name: mm.Name}, sig: mm, owner: bareName(base.Name)}, true
+					}
+				}
+			}
+			c.fail(m.Where(), "type parameter %s (constrained by %s) has no field or method %s", base.BoundParam, bareName(base.Name), m.NameText)
+			return member{}, false
+		}
 		c.fail(m.Where(), "interface %s cannot be used as a concrete value or variable type", bareName(base.Name))
 		return member{}, false
 	}

@@ -84,6 +84,12 @@ func run(args []string) int {
 		return cmdRunSub(args[1:])
 	case "test":
 		return cmdTest(args[1:])
+	case "api":
+		return cmdAPI(args[1:])
+	case "explain":
+		return cmdExplain(args[1:])
+	case "doc":
+		return cmdDoc(args[1:])
 	case "lock":
 		return cmdLock(args[1:])
 	case "tokens":

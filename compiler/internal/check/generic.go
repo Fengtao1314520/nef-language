@@ -91,6 +91,209 @@ func (c *Checker) lookupTypeParam(name string) (Type, bool) {
 	return Type{}, false
 }
 
+// checkTypeParamBounds validates type parameter names, checks for duplicates, and verifies
+// that any `:Interface` constraint resolves to an interface. Returns a placeholder environment
+// mapping each bounded type parameter to its interface contract, and reports whether all type
+// parameters in tps carry valid interface bounds.
+func (c *Checker) checkTypeParamBounds(tps []*ast.TypeParam) (map[string]Type, bool) {
+	seenParam := map[string]ast.Pos{}
+	boundEnv := map[string]Type{}
+	allBounded := len(tps) > 0
+	for _, tp := range tps {
+		c.checkName(tp.Name, tp.Where())
+		if _, dup := seenParam[tp.Name]; dup {
+			c.fail(tp.Where(), "'%s' is already defined", tp.Name)
+			allBounded = false
+			continue
+		}
+		seenParam[tp.Name] = tp.Where()
+		if tp.Bound == nil {
+			allBounded = false
+			continue
+		}
+		bt := c.resolveType(tp.Bound, tp.Bound.Where())
+		if bt.Kind == ErrT {
+			allBounded = false
+			continue
+		}
+		if bt.Kind != Iface {
+			c.fail(tp.Bound.Where(), "generic constraint '%s' on type parameter '%s' must be an interface", bt, tp.Name)
+			allBounded = false
+			continue
+		}
+		c.layout(bt.Name)
+		boundEnv[tp.Name] = Type{Kind: Iface, Name: bt.Name, BoundParam: tp.Name}
+	}
+	return boundEnv, allBounded
+}
+
+// checkConstrainedFuncBody type-checks a generic top-level function body at declaration time
+// when all of its type parameters carry interface constraints.
+func (c *Checker) checkConstrainedFuncBody(fi funcInfo, boundEnv map[string]Type) {
+	prevTmpl := c.checkingTemplate
+	c.checkingTemplate = true
+	c.pushTypeEnv(boundEnv)
+	bodyFi := funcInfo{
+		file:   fi.file,
+		fn:     fi.fn,
+		ret:    c.retOf(fi.fn),
+		params: c.paramsOf(fi.fn),
+		key:    fi.key,
+	}
+	c.checkFuncBody(bodyFi)
+	c.popTypeEnv()
+	c.checkingTemplate = prevTmpl
+}
+
+// checkConstrainedMethodBody type-checks a generic class method (or generic method on a class)
+// at declaration time when all active type parameters carry interface constraints.
+func (c *Checker) checkConstrainedMethodBody(ownKey string, obj *ast.Object, m *ast.Func, boundEnv map[string]Type) {
+	prevTmpl := c.checkingTemplate
+	c.checkingTemplate = true
+	c.pushTypeEnv(boundEnv)
+	info := c.types[ownKey]
+	var savedFields []field
+	patchedFields := false
+	if info != nil && genericTemplate(info) {
+		savedFields = info.fields
+		var tmplFields []field
+		if base := c.baseName(info); base != "" {
+			if bn, _, ok := c.typeNameFor(base, obj.Where()); ok {
+				if bi := c.layout(bn); bi != nil {
+					tmplFields = append(tmplFields, bi.fields...)
+				}
+			}
+		}
+		for _, f := range obj.Fields {
+			tmplFields = append(tmplFields, field{Name: f.NameText, Typ: c.resolveType(f.Typ, f.Where()), Pos: f.Where()})
+		}
+		info.fields = tmplFields
+		patchedFields = true
+	}
+	bodyFi := funcInfo{
+		file:   c.file,
+		fn:     m,
+		ret:    c.retOf(m),
+		params: c.paramsOf(m),
+		method: true,
+		owner:  ownKey,
+		key:    ownKey + "." + m.NameText,
+	}
+	c.checkFuncBody(bodyFi)
+	if patchedFields {
+		info.fields = savedFields
+	}
+	c.popTypeEnv()
+	c.checkingTemplate = prevTmpl
+}
+
+// satisfiesInterface reports whether arg implements (directly or via base interface inheritance)
+// the canonical interface identified by ifaceKey.
+func (c *Checker) satisfiesInterface(arg Type, ifaceKey string) bool {
+	if arg.Kind == ErrT {
+		return true
+	}
+	if arg.Kind == Iface {
+		cur := arg.Name
+		seen := map[string]bool{}
+		for cur != "" && !seen[cur] {
+			if cur == ifaceKey {
+				return true
+			}
+			seen[cur] = true
+			info, ok := c.types[cur]
+			if !ok {
+				break
+			}
+			cur = c.resolveBaseKey(info)
+		}
+		return false
+	}
+	if arg.Kind != Class && arg.Kind != Struct {
+		return false
+	}
+	info, ok := c.types[arg.Name]
+	if !ok {
+		return false
+	}
+	cur := c.resolveBaseKey(info)
+	seen := map[string]bool{}
+	for cur != "" && !seen[cur] {
+		if cur == ifaceKey {
+			return true
+		}
+		seen[cur] = true
+		bi, ok := c.types[cur]
+		if !ok {
+			break
+		}
+		cur = c.resolveBaseKey(bi)
+	}
+	return false
+}
+
+// resolveBaseKey resolves the canonical type key of info's `base` interface in info.file's scope.
+func (c *Checker) resolveBaseKey(info *typeInfo) string {
+	bname := c.baseName(info)
+	if bname == "" {
+		return ""
+	}
+	if info.file != nil {
+		if root, ok := c.prog.packageOf(info.file.Path); ok {
+			if _, exists := c.types[qualKey(root, bname)]; exists {
+				return qualKey(root, bname)
+			}
+		}
+	}
+	if _, exists := c.types[bname]; exists {
+		return bname
+	}
+	if c.facts != nil && info.file != nil {
+		if imp, ok := c.facts.Imported[NameKey(info.file.Path, bname)]; ok && imp.TypeNm != "" {
+			return imp.TypeNm
+		}
+	}
+	if bn, _, ok := c.typeNameFor(bname, ast.Pos{}); ok {
+		return bn
+	}
+	return ""
+}
+
+// checkTypeParamConstraints validates that every concrete type argument in args satisfies
+// any single-interface constraint declared on the corresponding entry of tps.
+func (c *Checker) checkTypeParamConstraints(tmplFile *ast.File, tps []*ast.TypeParam, args []Type, where ast.Pos) bool {
+	okAll := true
+	prevFile, prevImported := c.file, c.imported
+	if tmplFile != nil && tmplFile != c.file {
+		c.file = tmplFile
+		c.imported = map[string]ImportedName{}
+	}
+	for i, tp := range tps {
+		if tp.Bound == nil || i >= len(args) {
+			continue
+		}
+		bt := c.resolveType(tp.Bound, tp.Bound.Where())
+		if bt.Kind != Iface {
+			continue
+		}
+		if !c.satisfiesInterface(args[i], bt.Name) {
+			c.fail(where, "type %s does not implement interface '%s' required by type parameter '%s'", args[i], bareName(bt.Name), tp.Name)
+			okAll = false
+		}
+	}
+	c.file, c.imported = prevFile, prevImported
+	return okAll
+}
+
+func hasBoundParamArg(args []Type) bool {
+	for _, a := range args {
+		if a.BoundParam != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // checkTypeArguments validates type arguments supplied to a built-in container or generic type.
 // System handles (`Socket`, `Listener`, `Process`, `Thread`) cannot be stored inside containers
 // or generic fields because their lifecycle requires single-owner handle release.
@@ -125,6 +328,12 @@ func (c *Checker) instantiate(tmpl *typeInfo, nt *ast.NamedType, where ast.Pos) 
 		args = append(args, c.resolveType(a, where))
 	}
 	c.checkTypeArguments(args, bareName(tmpl.name), where)
+	if !c.checkTypeParamConstraints(tmpl.file, tmpl.typeParams, args, where) {
+		return errType
+	}
+	if hasBoundParamArg(args) {
+		return Type{Kind: tmpl.kind, Name: instanceKey(tmpl.name, args), Args: args}
+	}
 	key := instanceKey(tmpl.name, args)
 	if made, ok := c.types[key]; ok {
 		return Type{Kind: made.kind, Name: made.name, Args: args}
@@ -190,6 +399,12 @@ func (c *Checker) instantiateEnum(tmpl *typeInfo, nt *ast.NamedType, where ast.P
 		args = append(args, c.resolveType(a, where))
 	}
 	c.checkTypeArguments(args, bareName(tmpl.name), where)
+	if !c.checkTypeParamConstraints(tmpl.file, tmpl.typeParams, args, where) {
+		return errType
+	}
+	if hasBoundParamArg(args) {
+		return Type{Kind: TaggedEnum, Name: instanceKey(tmpl.name, args), Args: args}
+	}
 	key := instanceKey(tmpl.name, args)
 	if made, ok := c.types[key]; ok {
 		return Type{Kind: made.kind, Name: made.name, Args: args}
@@ -376,6 +591,30 @@ func (c *Checker) instantiateCallable(tmplFile *ast.File, baseKey string, tmplFn
 			c.fail(where, "generic instantiation nests type arguments more than %d levels deep", maxInstantiationDepth)
 			return funcInfo{}, false
 		}
+	}
+	if !c.checkTypeParamConstraints(tmplFile, tmplFn.TypeParams, args, where) {
+		return funcInfo{}, false
+	}
+	if hasBoundParamArg(args) {
+		prevFile, prevImported := c.file, c.imported
+		if tmplFile != c.file {
+			c.imported = map[string]ImportedName{}
+		}
+		c.file = tmplFile
+		c.pushTypeEnv(env)
+		fi := funcInfo{
+			file:    tmplFile,
+			fn:      tmplFn,
+			ret:     c.retOf(tmplFn),
+			params:  c.paramsOf(tmplFn),
+			method:  ownerKey != "",
+			owner:   ownerKey,
+			key:     baseKey + callableSuffix(args),
+			laidOut: true,
+		}
+		c.popTypeEnv()
+		c.file, c.imported = prevFile, prevImported
+		return fi, true
 	}
 	key := baseKey + callableSuffix(args)
 	if made, ok := c.callables[key]; ok {

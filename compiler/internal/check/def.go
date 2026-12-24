@@ -34,7 +34,10 @@ func (c *Checker) checkDef(d ast.Def) {
 			k := c.key(def.NameText)
 			fi := c.funcs[k]
 			if len(def.TypeParams) > 0 {
-				// Generic top-level functions are instantiated and checked per concrete call site.
+				boundEnv, allBounded := c.checkTypeParamBounds(def.TypeParams)
+				if allBounded {
+					c.checkConstrainedFuncBody(fi, boundEnv)
+				}
 				return
 			}
 			fi.ret = c.retOf(def)
@@ -226,16 +229,26 @@ func (c *Checker) checkObject(o *ast.Object) {
 		c.fail(o.Methods[0].Where(), "structs cannot declare methods")
 	}
 	if len(o.TypeParams) > 0 {
-		// Generic templates validate member and type-parameter names up front;
-		// field types and method bodies are checked per concrete instantiation.
-		seenParam := map[string]ast.Pos{}
-		for _, tp := range o.TypeParams {
-			c.checkName(tp.Name, tp.Where())
-			if _, dup := seenParam[tp.Name]; dup {
-				c.fail(tp.Where(), "'%s' is already defined", tp.Name)
-				continue
+		// Generic templates validate member, type-parameter names, and interface bounds up front;
+		// when all type parameters carry interface bounds, non-generic methods are also checked
+		// early against their interface contracts.
+		boundEnv, allBounded := c.checkTypeParamBounds(o.TypeParams)
+		for _, m := range o.Methods {
+			if len(m.TypeParams) > 0 {
+				mEnv, mBounded := c.checkTypeParamBounds(m.TypeParams)
+				if allBounded && mBounded && o.Kind == "class" {
+					merged := map[string]Type{}
+					for k, v := range boundEnv {
+						merged[k] = v
+					}
+					for k, v := range mEnv {
+						merged[k] = v
+					}
+					c.checkConstrainedMethodBody(ownKey, o, m, merged)
+				}
+			} else if allBounded && o.Kind == "class" {
+				c.checkConstrainedMethodBody(ownKey, o, m, boundEnv)
 			}
-			seenParam[tp.Name] = tp.Where()
 		}
 		return
 	}
@@ -268,7 +281,10 @@ func (c *Checker) checkObject(o *ast.Object) {
 	}
 	for _, m := range o.Methods {
 		if len(m.TypeParams) > 0 {
-			// Generic methods are instantiated and checked per call site in instantiateCallable.
+			mEnv, mBounded := c.checkTypeParamBounds(m.TypeParams)
+			if mBounded {
+				c.checkConstrainedMethodBody(ownKey, o, m, mEnv)
+			}
 			continue
 		}
 		fi := funcInfo{file: c.file, fn: m, ret: c.retOf(m), params: c.paramsOf(m), method: true, owner: ownKey, key: ownKey + "." + m.NameText}
@@ -431,15 +447,7 @@ func (c *Checker) checkTaggedEnumDef(e *ast.Enum) {
 		}
 	}
 	if len(e.TypeParams) > 0 {
-		seenParam := map[string]ast.Pos{}
-		for _, tp := range e.TypeParams {
-			c.checkName(tp.Name, tp.Where())
-			if _, dup := seenParam[tp.Name]; dup {
-				c.fail(tp.Where(), "'%s' is already defined", tp.Name)
-				continue
-			}
-			seenParam[tp.Name] = tp.Where()
-		}
+		c.checkTypeParamBounds(e.TypeParams)
 		return
 	}
 	c.layoutTaggedEnumDef(ownKey, e)
@@ -616,7 +624,7 @@ func sameType(a, b Type) bool {
 	if a.Kind == ErrT || b.Kind == ErrT {
 		return true
 	}
-	if a.Kind != b.Kind || a.Name != b.Name {
+	if a.Kind != b.Kind || a.Name != b.Name || a.BoundParam != b.BoundParam {
 		return false
 	}
 	if len(a.Args) != len(b.Args) {

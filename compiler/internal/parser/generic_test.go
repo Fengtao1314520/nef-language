@@ -134,3 +134,51 @@ func paramNames(params []*ast.TypeParam) string {
 	}
 	return strings.Join(out, ", ")
 }
+
+func TestParseSingleInterfaceGenericBound(t *testing.T) {
+	file, err := parse(t, `
+class Box<T:Printable> {
+    v:T
+}
+
+struct Wrap<A:HasX, B> {
+    a:A
+    b:B
+}
+
+enum Holder<T:Printable> {
+    Empty
+    Full(item:T)
+}
+
+method render<T:pkg.Printable>(x:T):string {
+    return x.format()
+}
+`)
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	box := file.Defs[0].(*ast.Object)
+	if len(box.TypeParams) != 1 || box.TypeParams[0].Name != "T" || box.TypeParams[0].Bound == nil {
+		t.Fatalf("Box<T:Printable> not parsed: %+v", box.TypeParams)
+	}
+	if bt, ok := box.TypeParams[0].Bound.(*ast.NamedType); !ok || bt.Name != "Printable" {
+		t.Fatalf("expected bound Printable, got %#v", box.TypeParams[0].Bound)
+	}
+	wrap := file.Defs[1].(*ast.Object)
+	if len(wrap.TypeParams) != 2 || wrap.TypeParams[0].Bound == nil || wrap.TypeParams[1].Bound != nil {
+		t.Fatalf("Wrap<A:HasX, B> bounds mismatch: %+v", wrap.TypeParams)
+	}
+	holder := file.Defs[2].(*ast.Enum)
+	if len(holder.TypeParams) != 1 || holder.TypeParams[0].Bound == nil {
+		t.Fatalf("Holder<T:Printable> bound missing")
+	}
+	fn := file.Defs[3].(*ast.Func)
+	if bt, ok := fn.TypeParams[0].Bound.(*ast.NamedType); !ok || bt.Name != "pkg.Printable" {
+		t.Fatalf("expected qualified bound pkg.Printable, got %#v", fn.TypeParams[0].Bound)
+	}
+	// Multi-bound syntax (e.g. `<T:A + B>`) is intentionally rejected.
+	if _, err := parse(t, "method bad<T:A + B>(x:T) {}\n"); err == nil {
+		t.Fatalf("expected parse error for multi-bound syntax")
+	}
+}

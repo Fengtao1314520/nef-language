@@ -65,10 +65,10 @@ const (
 )
 
 // countTrace counts user function call sites carrying call-trace metadata,
-// traversing Prog.Funcs and instructions in the exact order used by code emission.
-func countTrace(p *ir.Prog) int {
+// traversing reachable Prog.Funcs and instructions in the exact order used by code emission.
+func countTrace(funcs []*ir.Func) int {
 	n := 0
-	for _, f := range p.Funcs {
+	for _, f := range funcs {
 		for _, in := range f.Body {
 			if ca, ok := in.(*ir.Call); ok && ca.Site != nil {
 				n++
@@ -114,7 +114,8 @@ func BuildData(p *ir.Prog) *DataLayout {
 // return-address code offsets are patched later during instruction emission.
 func (d *DataLayout) buildTrace(p *ir.Prog) {
 	d.TraceBase, d.TraceN = -1, 0
-	n := countTrace(p)
+	funcs := reachableIRFuncs(p)
+	n := countTrace(funcs)
 	if n == 0 {
 		return
 	}
@@ -122,7 +123,7 @@ func (d *DataLayout) buildTrace(p *ir.Prog) {
 	d.TraceN = n
 	d.User = append(d.User, make([]byte, traceRowSize*n)...)
 	k := 0
-	for _, f := range p.Funcs {
+	for _, f := range funcs {
 		for _, in := range f.Body {
 			ca, ok := in.(*ir.Call)
 			if !ok || ca.Site == nil {

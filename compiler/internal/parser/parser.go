@@ -687,8 +687,8 @@ func (p *parser) parseDecl(export bool) (*ast.Decl, error) {
 
 // ---- Types ----
 
-// parseTypeParams parses an optional `<T1, T2>` type parameter list after a declaration name.
-// Collisions with built-in or reserved names are diagnosed later during type checking.
+// parseTypeParams parses an optional `<T1, T2:Interface>` type parameter list after a declaration name.
+// Collisions with built-in or reserved names and non-interface bounds are diagnosed during type checking.
 func (p *parser) parseTypeParams() ([]*ast.TypeParam, error) {
 	if !p.opIs("<") {
 		return nil, nil
@@ -700,7 +700,15 @@ func (p *parser) parseTypeParams() ([]*ast.TypeParam, error) {
 		if err != nil {
 			return out, err
 		}
-		out = append(out, &ast.TypeParam{Pos: posOf(tok), Name: tok.Text})
+		tp := &ast.TypeParam{Pos: posOf(tok), Name: tok.Text}
+		if p.eatOp(":") {
+			bt, err := p.parseType()
+			if err != nil {
+				return out, err
+			}
+			tp.Bound = bt
+		}
+		out = append(out, tp)
 		if p.eatOp(",") {
 			continue
 		}

@@ -82,10 +82,12 @@ func (f *Func) Where() Pos     { return f.Pos }
 func (f *Func) Exported() bool { return f.Export }
 func (f *Func) Name() string   { return f.NameText }
 
-// TypeParam represents a type parameter in a generic declaration such as `class Box<Content>`.
+// TypeParam represents a type parameter in a generic declaration such as `class Box<Content>`
+// or with a single-interface constraint such as `method show<T:Printable>(x:T)`.
 type TypeParam struct {
-	Pos  Pos
-	Name string
+	Pos   Pos
+	Name  string
+	Bound Type // optional single-interface constraint after `:`, or nil
 }
 
 func (t *TypeParam) Where() Pos { return t.Pos }

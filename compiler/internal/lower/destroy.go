@@ -58,6 +58,11 @@ func buildDestroy(l *L) {
 	// Descriptor child references store relative byte offsets from `desc`.
 	child := func(off int) ir.Val { return b.bin("+", desc, b.ld(desc, off)) }
 
+	usedKinds := map[ir.DescKind]bool{}
+	for _, desc := range l.p.Descs {
+		usedKinds[desc.Kind] = true
+	}
+
 	cases := []struct {
 		k  ir.DescKind
 		fn func()
@@ -98,33 +103,6 @@ func buildDestroy(l *L) {
 		}},
 		// Byte buffers contain no nested pointers; b.block stamps DestroyingTag and frees the block.
 		{ir.KindBytes, func() { b.block(v, func() {}) }},
-		// OS network handles are not heap blocks and have no 8-byte allocator header;
-		// @net_close closes the socket and ignores zero/already-closed handles.
-		{ir.KindHandle, func() {
-			b.emit(&ir.Call{Fn: "@net_close", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
-		}},
-		// Child process handles terminate unawaited processes and close OS handles via @proc_close.
-		{ir.KindProc, func() {
-			b.emit(&ir.Call{Fn: "@proc_close", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
-		}},
-		// Unclosed HTTP streams release their three WinHTTP handles at scope exit.
-		{ir.KindHttpStream, func() {
-			b.emit(&ir.Call{Fn: "@http_stream_close_quiet", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
-		}},
-		// Unclosed file line readers release their OS file handle and read buffer at scope exit.
-		{ir.KindFileReader, func() {
-			b.emit(&ir.Call{Fn: "@file_reader_close_quiet", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
-		}},
-		// Thread handles join once via @thread_join and release any unconsumed return value
-		// using the element descriptor stored in KindThread.
-		{ir.KindThread, func() {
-			r := b.t()
-			b.emit(&ir.Call{D: r, HasD: true, Fn: "@thread_join", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
-			none := b.fresh()
-			b.jz(r, none) // Zero if the thread returned a zero/null value or was already joined.
-			b.cellVal(r, child(pdElem))
-			b.at(none)
-		}},
 		// Strings are intentionally omitted from this switch: reading a string from a field
 		// or container borrows or shares the block, whereas direct string owners emit @free_guarded.
 		//
@@ -154,10 +132,61 @@ func buildDestroy(l *L) {
 			b.free(v)
 			b.at(done)
 		}},
-		// JSON trees delegate recursive teardown and DestroyingTag/FreeSentinel checks to nef.json.free.
-		{ir.KindJson, func() {
+	}
+	// Emit OS-handle and JSON teardown arms only when the program actually references
+	// those descriptor kinds, allowing the linker to prune unused runtime routines and DLLs.
+	if usedKinds[ir.KindHandle] {
+		cases = append(cases, struct {
+			k  ir.DescKind
+			fn func()
+		}{ir.KindHandle, func() {
+			b.emit(&ir.Call{Fn: "@net_close", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+		}})
+	}
+	if usedKinds[ir.KindProc] {
+		cases = append(cases, struct {
+			k  ir.DescKind
+			fn func()
+		}{ir.KindProc, func() {
+			b.emit(&ir.Call{Fn: "@proc_close", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+		}})
+	}
+	if usedKinds[ir.KindHttpStream] {
+		cases = append(cases, struct {
+			k  ir.DescKind
+			fn func()
+		}{ir.KindHttpStream, func() {
+			b.emit(&ir.Call{Fn: "@http_stream_close_quiet", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+		}})
+	}
+	if usedKinds[ir.KindFileReader] {
+		cases = append(cases, struct {
+			k  ir.DescKind
+			fn func()
+		}{ir.KindFileReader, func() {
+			b.emit(&ir.Call{Fn: "@file_reader_close_quiet", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+		}})
+	}
+	if usedKinds[ir.KindThread] {
+		cases = append(cases, struct {
+			k  ir.DescKind
+			fn func()
+		}{ir.KindThread, func() {
+			r := b.t()
+			b.emit(&ir.Call{D: r, HasD: true, Fn: "@thread_join", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+			none := b.fresh()
+			b.jz(r, none) // Zero if the thread returned a zero/null value or was already joined.
+			b.cellVal(r, child(pdElem))
+			b.at(none)
+		}})
+	}
+	if usedKinds[ir.KindJson] {
+		cases = append(cases, struct {
+			k  ir.DescKind
+			fn func()
+		}{ir.KindJson, func() {
 			b.emit(&ir.Call{Fn: fnJSONFree, Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
-		}},
+		}})
 	}
 	// Dispatch by descriptor kind; scalar types and strings fall through to a no-op return.
 	body := make([]ir.Label, len(cases))

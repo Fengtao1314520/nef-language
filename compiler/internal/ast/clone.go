@@ -302,7 +302,7 @@ func cloneTypeParams(ps []*TypeParam) []*TypeParam {
 	}
 	out := make([]*TypeParam, 0, len(ps))
 	for _, p := range ps {
-		out = append(out, &TypeParam{Pos: p.Pos, Name: p.Name})
+		out = append(out, &TypeParam{Pos: p.Pos, Name: p.Name, Bound: CloneType(p.Bound)})
 	}
 	return out
 }

@@ -305,7 +305,17 @@ func (c *Checker) assignStmt(a *ast.Assign) {
 			c.facts.Binds[target] = Bind{By: v.by, Global: depth == 0, Decl: decl, Param: param, Typ: v.typ, At: v.pos}
 		}
 		c.checkValueTransfer(a.Value, v.typ, false)
+		wasMoved := c.moved[target.Text].moved
 		c.moved[target.Text] = moveInfo{}
+		if c.facts != nil && wasMoved && v.node != nil {
+			c.facts.Ownership.recordEvent(v.node, OwnershipEvent{
+				Kind:   "reassigned",
+				File:   c.file.Path,
+				Line:   target.Where().Line,
+				Col:    target.Where().Col,
+				Reason: "'" + target.Text + "' reassigned a fresh value; ownership restored and name usable again",
+			})
+		}
 		delete(c.narrow, target.Text)
 		return
 	}

@@ -38,7 +38,7 @@ console.print("hello, " + name + "; sum = " + number.to_string(sum(nums)))
 - **编译期所有权，无垃圾回收**：所有权由位置决定。赋给变量、写入字段或容器槽位、装箱或 `return` 会转移所有权；读取位置或传参得到只读借用。释放点在编译期确定，于最后持有者的作用域结束时按声明逆序执行。
 - **直接生成 x86-64 机器码**：编译器使用 Go 编写，零第三方依赖，直接输出独立的 Windows PE 可执行文件。产物仅调用操作系统库（`kernel32`、`ws2_32`、`winhttp`），不需要单独安装运行时，也不链接 C 运行时。
 - **一套编译链，两种运行方式**：`nf 文件.nf` 在内存中编译并直接执行，不生成中间文件；`nf build 文件.nf` 输出独立的 `.exe`。两者使用相同的静态检查与机器码生成逻辑。
-- **单态化泛型**：`class`、`struct`、顶层函数与方法均支持类型参数（`class Bucket<Item>`）。每个具体实例单态化为独立代码与内存布局，运行期不存在类型参数。
+- **单态化泛型与单接口约束**：`class`、`struct`、`enum`、顶层函数与方法均支持类型参数及单接口约束（`class Bucket<Item>`、`method show<T:Printable>(item:T)`）。受约束泛型体在声明处即可提前检查并获得 LSP 成员补全，每个具体实例单态化为独立代码与内存布局，运行期不存在类型参数。
 - **值传递线程模型**：`thread.start(函数, 值)` 在新线程中执行函数并返回 `Thread<T>`，`wait()` 等待结束并取回返回值。没有锁与条件变量：一个值移入，一个值移出。
 - **标准库与工具链**：内置十五组标准库（文本、容器、文件、时间、数学、JSON、正则、TCP/HTTP、子进程、线程），支持源码包分发（`.nfpack`），附带格式化工具（`nf fmt`）、语言服务器（`nf lsp`）、调试适配器（`nf dap`）和 VS Code 插件。
 
@@ -72,7 +72,12 @@ go build -trimpath -o ..\nf.exe .\cmd\nf
 | `nf build 文件.nf [-o 产物.exe]` | 编译生成独立的 Windows x64 可执行文件 |
 | `nf pack 门面.nf [-o 包.nfpack]` | 将包的源码打包为 `.nfpack` 文件 |
 | `nf inspect 包.nfpack` | 只读审计包的元数据、依赖树与条目校验状态，不解压也不写盘 |
-| `nf check 文件.nf` | 执行词法、语法与静态检查，报错附带文件名、行号与列号 |
+| `nf check 文件.nf [--format json] [--lint]` | 执行词法、语法与静态检查，报错附带文件名、行号与列号 |
+| `nf test [路径…] [--filter 关键词] [--format json]` | 发现并在内存中直跑 `.nf` 测试文件 |
+| `nf api [--format json] <文件.nf\|目录>` / `nf api diff <旧> <新>` | 导出公共 API 签名（含 `take`、带数据枚举、单接口约束）或对比破坏性变更 |
+| `nf explain [--symbol 名字] [--line 行号] <文件.nf\|目录>` | 解释对象的创建、`take` 移交、借用表剪枝与失效原因 |
+| `nf doc [--format json] <文件.md\|目录>…` | 静态检查 Markdown 文档中的 `nf`/`nf-bad` 代码示例 |
+| `nf lock [目录] [--check]` | 生成或校验 `nf.lock.json` 依赖 SHA-256 锁文件 |
 | `nf tokens 文件.nf` | 输出记号流（每行一个 `类型:文字`） |
 | `nf ir 文件.nf` | 输出降级后的中间码，不生成机器码 |
 | `nf fmt 文件.nf [-w]` | 按编辑器规则格式化源码；默认输出到标准输出，`-w` 原地写回 |

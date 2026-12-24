@@ -155,13 +155,17 @@ func (k Kind) String() string {
 
 // Type represents a resolved static type.
 type Type struct {
-	Kind      Kind
-	Name      string
-	Args      []Type
-	ParamTake []bool // For FuncVal only: parallel to Args[1:], true when parameter requires `take`.
+	Kind       Kind
+	Name       string
+	Args       []Type
+	ParamTake  []bool // For FuncVal only: parallel to Args[1:], true when parameter requires `take`.
+	BoundParam string // Non-empty for a bounded generic type parameter (e.g. `T` in `<T:Printable>`) during template body checking.
 }
 
 func (t Type) String() string {
+	if t.BoundParam != "" {
+		return t.BoundParam
+	}
 	switch t.Kind {
 	case List:
 		return "list<" + t.Args[0].String() + ">"
@@ -479,11 +483,24 @@ type DeclOwnership struct {
 	ParamBorrow  bool  // True if this reference parameter registers in the runtime borrow table.
 }
 
+// OwnershipEvent records one compile-time ownership lifecycle event for a declaration node
+// or field-extraction site, consumed by `nf explain` and editor tooling.
+type OwnershipEvent struct {
+	Kind   string // "handoff" | "reassigned" | "invalidated" | "field_take"
+	File   string
+	Line   int
+	Col    int
+	Target string // optional field path for field_take
+	Reason string
+}
+
 // OwnershipPlan groups all per-declaration and per-expression ownership records produced by
 // semantic checking for IR lowering and editor tooling.
 type OwnershipPlan struct {
-	Decls map[any]*DeclOwnership
-	Taken map[ast.Expr]bool
+	Decls      map[any]*DeclOwnership
+	Taken      map[ast.Expr]bool
+	Events     map[any][]OwnershipEvent
+	FieldTakes []OwnershipEvent
 }
 
 func (o *OwnershipPlan) decl(node any) *DeclOwnership {
@@ -493,6 +510,20 @@ func (o *OwnershipPlan) decl(node any) *DeclOwnership {
 	d := &DeclOwnership{}
 	o.Decls[node] = d
 	return d
+}
+
+func (o *OwnershipPlan) recordEvent(node any, ev OwnershipEvent) {
+	if node == nil {
+		return
+	}
+	if o.Events == nil {
+		o.Events = map[any][]OwnershipEvent{}
+	}
+	o.Events[node] = append(o.Events[node], ev)
+}
+
+func (o *OwnershipPlan) recordFieldTake(ev OwnershipEvent) {
+	o.FieldTakes = append(o.FieldTakes, ev)
 }
 
 // IsMoved reports whether declaration node transferred ownership on at least one path.
@@ -711,8 +742,9 @@ func newFacts() *Facts {
 		BorrowRead: map[ast.Expr]bool{},
 		Members:    map[*ast.Member]MemberNote{},
 		Ownership: OwnershipPlan{
-			Decls: map[any]*DeclOwnership{},
-			Taken: map[ast.Expr]bool{},
+			Decls:  map[any]*DeclOwnership{},
+			Taken:  map[ast.Expr]bool{},
+			Events: map[any][]OwnershipEvent{},
 		},
 	}
 }
@@ -1066,9 +1098,10 @@ type Checker struct {
 	fieldOf         map[ast.Expr]Type
 	typeEnv         []map[string]Type
 	pending         []pendingBody
-	callables       map[string]funcInfo
-	displayPass     bool
-	facts           *Facts
+	callables        map[string]funcInfo
+	displayPass      bool
+	checkingTemplate bool
+	facts            *Facts
 }
 
 // pendingBody represents a monomorphized generic function or method body queued for type checking.
@@ -2050,7 +2083,7 @@ func baseType(name string) (Type, bool) {
 }
 
 func (c *Checker) checkTypeUsable(t Type, where ast.Pos) {
-	if t.Kind == Iface {
+	if t.Kind == Iface && t.BoundParam == "" {
 		c.fail(where, "interface '%s' cannot be used as a concrete value or variable type", bareName(t.Name))
 	}
 }

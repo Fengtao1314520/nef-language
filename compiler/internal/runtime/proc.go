@@ -871,7 +871,7 @@ func procRun(b *rt) {
 	startReader := func(cell string, hslot, tslot int) {
 		a.Xor(x64.RCX, x64.RCX) // lpThreadAttributes
 		a.Xor(x64.RDX, x64.RDX) // default stack
-		a.LeaLabel(x64.R8, b.lbl["@proc_drain"])
+		b.leaRoutine(x64.R8, "@proc_drain")
 		b.leaCell(x64.R9, cell)
 		a.Xor(x64.RAX, x64.RAX)
 		a.MovStore(x64.RBP, arg5, x64.RAX) // lpThreadId unused
@@ -1405,7 +1405,7 @@ func procExec(b *rt) {
 	startReader := func(cell string, hslot, tslot int) {
 		a.Xor(x64.RCX, x64.RCX)
 		a.Xor(x64.RDX, x64.RDX)
-		a.LeaLabel(x64.R8, b.lbl["@proc_drain"])
+		b.leaRoutine(x64.R8, "@proc_drain")
 		b.leaCell(x64.R9, cell)
 		a.Xor(x64.RAX, x64.RAX)
 		a.MovStore(x64.RBP, arg5, x64.RAX)

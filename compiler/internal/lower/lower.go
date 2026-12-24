@@ -158,13 +158,13 @@ func Run(prog *check.Program, f *check.Facts) (*ir.Prog, error) {
 	// Reserve the implicit entry-file `args` static slot after all user top-level declarations.
 	l.args = ir.G(l.gcount)
 	l.gcount++
-	// Synthesize `nef.print`, `nef.destroy`, and `nef.json.*` upfront so all IR symbols
-	// and static helper slots are registered before lowering user code.
+	// Synthesize `nef.print` and `nef.json.*` upfront, and pre-declare `nef.destroy` and
+	// `nef.release_top` so user code can reference them before all descriptors and top-level
+	// owners are collected. `buildDestroy` runs once lowering finishes so only descriptor kinds
+	// actually present in the program pull in OS-handle or JSON teardown routines.
 	buildPrint(l)
-	buildDestroy(l)
+	l.p.Func(destroyFn)
 	ensureJSON(l)
-	// Pre-declare `nef.release_top` so `exit` statements lowered inside functions can call it
-	// before all top-level file bodies have finished populating `l.topOwns`.
 	l.p.Func(releaseTopFn)
 
 	var errs []Error
@@ -290,6 +290,7 @@ func Run(prog *check.Program, f *check.Facts) (*ir.Prog, error) {
 	release.Emit(&ir.Call{Fn: "@release_begin", FT: []ir.T{}})
 	(&fc{l: l, f: release, name: releaseTopFn}).destroyAll(l.topOwns)
 	release.Emit(&ir.Ret{})
+	buildDestroy(l)
 	// Normal completion: pop the root exception handler, run top-level teardown, and exit 0.
 	main.Emit(&ir.PopHandler{})
 	main.Emit(&ir.Call{Fn: releaseTopFn, FT: []ir.T{}})

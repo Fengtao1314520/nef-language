@@ -269,6 +269,8 @@ func (d *drv) finish(t *testing.T, exitCode int64) []byte {
 			case runtime.RefIAT:
 				patch.Sec = pe.SecIAT
 				patch.Off = r.Off
+			case runtime.RefRoutine:
+				continue
 			default:
 				t.Fatalf("未知的引用种类 %d", r.Kind)
 			}

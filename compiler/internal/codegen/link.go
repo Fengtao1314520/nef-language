@@ -18,22 +18,24 @@ package codegen
 
 import (
 	"fmt"
+	"sort"
 
 	"neflang.org/nf/internal/pe"
 	"neflang.org/nf/internal/runtime"
 	"neflang.org/nf/internal/x64"
 )
 
-// Linker combines emitted user machine code, prebuilt runtime routines, and
+// Linker combines emitted user machine code, reachable prebuilt runtime routines, and
 // static data into a standalone Windows x64 PE executable or in-memory JIT image.
 //
-// User code is emitted first, followed by the runtime code blob; cross-references
-// between code, .data, and the PE Import Address Table (IAT) are resolved via
-// x64 labels and RIP-relative patch records passed to `pe.Build` or `pe.Jit`.
+// User code is emitted first, followed by only the transitively reachable runtime routines;
+// cross-references between routines, .data, and the PE Import Address Table (IAT) are
+// resolved via x64 labels and RIP-relative patch records passed to `pe.Build` or `pe.Jit`.
 type Linker struct {
 	a       *x64.Asm
 	rt      runtime.Blob
 	rtLabel map[string]x64.Label
+	usedRt  map[string]bool
 	patches []pe.Patch
 	next    x64.Label
 	// userRefs records RIP-relative references from user code into runtime-owned .data slots.
@@ -61,7 +63,13 @@ func (l *Linker) Sites() []Site { return l.sites }
 // NewLinker constructs a Linker and pre-allocates labels for all runtime routines.
 func NewLinker() *Linker {
 	rt := runtime.Build()
-	l := &Linker{a: x64.New(), rt: rt, rtLabel: map[string]x64.Label{}, next: 1}
+	l := &Linker{
+		a:       x64.New(),
+		rt:      rt,
+		rtLabel: map[string]x64.Label{},
+		usedRt:  map[string]bool{},
+		next:    1,
+	}
 	for _, p := range rt.Parts {
 		l.rtLabel[p.Name] = l.take()
 	}
@@ -89,11 +97,15 @@ func (l *Linker) StoreRtData(name string, reg int) {
 
 // CallRt emits a direct call to a named runtime routine (such as `@put_int`).
 func (l *Linker) CallRt(name string) {
+	l.usedRt[name] = true
 	l.a.Call(l.rtLabel[name])
 }
 
-// RtLabel returns the label assigned to a named runtime routine.
-func (l *Linker) RtLabel(name string) x64.Label { return l.rtLabel[name] }
+// RtLabel returns the label assigned to a named runtime routine and marks it as referenced.
+func (l *Linker) RtLabel(name string) x64.Label {
+	l.usedRt[name] = true
+	return l.rtLabel[name]
+}
 
 // LeaData emits `lea reg, [rip + disp32]` targeting offset `off` in user static data.
 func (l *Linker) LeaData(reg, off int) {
@@ -128,6 +140,7 @@ func (l *Linker) StackFloorSet() {
 
 // StateInit calls `@state_init` to allocate and bind the current thread's state block in R12.
 func (l *Linker) StateInit() {
+	l.usedRt["@state_init"] = true
 	l.a.Call(l.rtLabel["@state_init"])
 }
 
@@ -139,25 +152,112 @@ func (l *Linker) StoreState(reg int, off int32) {
 // StackGuard emits the per-frame stack overflow check (`cmp rsp, [r12 + StStackFloor]; jb @die_stack`)
 // immediately after `sub rsp` before any memory write occurs in the new frame.
 func (l *Linker) StackGuard() {
+	l.usedRt["@die_stack"] = true
 	l.a.CmpRspMem(x64.R12, runtime.StStackFloor)
 	l.a.Jcc(x64.B, l.rtLabel["@die_stack"])
 }
 
-// assemble appends the runtime code and data blobs, collects all RIP-relative
-// patches, and produces a `pe.Layout` shared by both PE executable and JIT image builders.
+// reachableRoutines computes the transitive closure of runtime routines reachable from
+// user-referenced roots (`l.usedRt`) through `runtime.RefRoutine` edges.
+func (l *Linker) reachableRoutines() map[string]bool {
+	byName := make(map[string]runtime.Part, len(l.rt.Parts))
+	for _, p := range l.rt.Parts {
+		byName[p.Name] = p
+	}
+	kept := make(map[string]bool, len(l.usedRt))
+	queue := make([]string, 0, len(l.usedRt))
+	for name := range l.usedRt {
+		if _, ok := byName[name]; ok && !kept[name] {
+			kept[name] = true
+			queue = append(queue, name)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		part := byName[cur]
+		for _, r := range part.Refs {
+			if r.Kind != runtime.RefRoutine {
+				continue
+			}
+			if _, ok := byName[r.Name]; ok && !kept[r.Name] {
+				kept[r.Name] = true
+				queue = append(queue, r.Name)
+			}
+		}
+	}
+	return kept
+}
+
+// KeptRoutines returns the ordered list of runtime routine names retained after
+// reachability pruning for this linker instance.
+func (l *Linker) KeptRoutines() []string {
+	kept := l.reachableRoutines()
+	out := make([]string, 0, len(kept))
+	for _, p := range l.rt.Parts {
+		if kept[p.Name] {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
+// assemble appends only reachable runtime routines, compacts the PE import table to
+// referenced IAT entries, relocates inter-routine/data/IAT fixups, and produces a
+// `pe.Layout` shared by both PE executable and JIT image builders.
 func (l *Linker) assemble(userData []byte, entry int, info pe.VersionInfo) (pe.Layout, error) {
-	base := l.a.PC()
+	kept := l.reachableRoutines()
+	partBase := make(map[string]int, len(kept))
+	usedIAT := map[int]bool{}
+
 	for i, p := range l.rt.Parts {
+		if !kept[p.Name] {
+			continue
+		}
+		partBase[p.Name] = l.a.PC()
 		l.a.Mark(l.rtLabel[p.Name])
 		end := len(l.rt.Code)
 		if i+1 < len(l.rt.Parts) {
 			end = l.rt.Parts[i+1].Off
 		}
 		l.a.Append(l.rt.Code[p.Off:end])
-	}
-	for _, p := range l.rt.Parts {
 		for _, r := range p.Refs {
-			patch := pe.Patch{At: base + r.At}
+			if r.Kind == runtime.RefIAT {
+				usedIAT[r.Off] = true
+			}
+		}
+	}
+
+	// Compact IAT slots while preserving ascending original index order so imports from the
+	// same DLL remain contiguous as required by `pe.Build`.
+	iatOrder := make([]int, 0, len(usedIAT))
+	for slot := range usedIAT {
+		iatOrder = append(iatOrder, slot)
+	}
+	sort.Ints(iatOrder)
+	iatRemap := make(map[int]int, len(iatOrder))
+	imports := make([]pe.Import, 0, len(iatOrder))
+	for _, slot := range iatOrder {
+		if slot < 0 || slot >= len(l.rt.Imports) {
+			return pe.Layout{}, fmt.Errorf("invalid runtime IAT slot %d", slot)
+		}
+		iatRemap[slot] = len(imports)
+		imp := l.rt.Imports[slot]
+		imports = append(imports, pe.Import{DLL: imp.DLL, Name: imp.Name})
+	}
+	if len(imports) == 0 && len(l.rt.Imports) > 0 {
+		imp := l.rt.Imports[0]
+		imports = append(imports, pe.Import{DLL: imp.DLL, Name: imp.Name})
+	}
+
+	for _, p := range l.rt.Parts {
+		if !kept[p.Name] {
+			continue
+		}
+		base := partBase[p.Name]
+		for _, r := range p.Refs {
+			site := base + (r.At - p.Off)
+			patch := pe.Patch{At: site}
 			switch r.Kind {
 			case runtime.RefData:
 				off, ok := l.rt.DataAt[r.Name]
@@ -167,8 +267,19 @@ func (l *Linker) assemble(userData []byte, entry int, info pe.VersionInfo) (pe.L
 				patch.Sec = pe.SecData
 				patch.Off = len(userData) + off
 			case runtime.RefIAT:
+				newSlot, ok := iatRemap[r.Off]
+				if !ok {
+					return pe.Layout{}, fmt.Errorf("missing remapped IAT slot %d", r.Off)
+				}
 				patch.Sec = pe.SecIAT
-				patch.Off = r.Off
+				patch.Off = newSlot
+			case runtime.RefRoutine:
+				targetOff, ok := partBase[r.Name]
+				if !ok {
+					return pe.Layout{}, fmt.Errorf("missing reachable runtime routine %q referenced by %q", r.Name, p.Name)
+				}
+				patch.Sec = pe.SecCode
+				patch.Off = targetOff
 			default:
 				return pe.Layout{}, fmt.Errorf("unknown runtime reference kind %d", r.Kind)
 			}
@@ -190,10 +301,6 @@ func (l *Linker) assemble(userData []byte, entry int, info pe.VersionInfo) (pe.L
 		return pe.Layout{}, err
 	}
 	data := append(append([]byte{}, userData...), l.rt.Data...)
-	imports := make([]pe.Import, 0, len(l.rt.Imports))
-	for _, imp := range l.rt.Imports {
-		imports = append(imports, pe.Import{DLL: imp.DLL, Name: imp.Name})
-	}
 	return pe.Layout{
 		Code:        code,
 		Data:        data,

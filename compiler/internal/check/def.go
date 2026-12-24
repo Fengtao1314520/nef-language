@@ -107,7 +107,7 @@ func (c *Checker) paramsOf(m *ast.Func) []Param {
 			c.exprExpected(p.Default, t)
 			c.checkDefaultShape(p.Default)
 		}
-		out = append(out, Param{Name: p.NameText, Typ: t, Default: p.Default, Node: p})
+		out = append(out, Param{Name: p.NameText, Typ: t, Take: p.Take, Default: p.Default, Node: p})
 	}
 	return out
 }
@@ -304,6 +304,10 @@ func (c *Checker) checkImpl(name string, own []methodSig, ownFields []*ast.Field
 				c.fail(got.Pos, "method '%s.%s' parameter %d must be named '%s'",
 					name, want.Name, i+1, want.Params[i].Name)
 			}
+			if got.Params[i].Take != want.Params[i].Take {
+				c.fail(got.Pos, "method '%s.%s' parameter %d 'take' modifier does not match interface '%s'",
+					name, want.Name, i+1, baseName)
+			}
 			if !sameType(got.Params[i].Typ, want.Params[i].Typ) {
 				c.fail(got.Pos, "method '%s.%s' parameter %d must have type %s",
 					name, want.Name, i+1, want.Params[i].Typ)
@@ -349,7 +353,25 @@ func (c *Checker) checkInterfaceDef(i *ast.Interface) {
 	}
 }
 
+// enumKindOf classifies e as TaggedEnum when it declares generic type parameters or any
+// payload variant, and as plain integer Enum otherwise.
+func enumKindOf(e *ast.Enum) Kind {
+	if len(e.TypeParams) > 0 {
+		return TaggedEnum
+	}
+	for _, m := range e.Members {
+		if len(m.Fields) > 0 {
+			return TaggedEnum
+		}
+	}
+	return Enum
+}
+
 func (c *Checker) checkEnumDef(e *ast.Enum) {
+	if enumKindOf(e) == TaggedEnum {
+		c.checkTaggedEnumDef(e)
+		return
+	}
 	seenName := map[string]bool{}
 	seenVal := map[int64]string{}
 	next := int64(0)
@@ -384,6 +406,93 @@ func (c *Checker) checkEnumDef(e *ast.Enum) {
 	}
 }
 
+func (c *Checker) checkTaggedEnumDef(e *ast.Enum) {
+	ownKey := c.key(e.NameText)
+	seenName := map[string]bool{}
+	for _, m := range e.Members {
+		c.checkName(m.NameText, m.Pos)
+		if seenName[m.NameText] {
+			c.fail(m.Pos, "duplicate enum member '%s'", m.NameText)
+		}
+		seenName[m.NameText] = true
+		if m.Value != nil {
+			c.fail(m.Pos, "tagged enum '%s' cannot mix payload variants with explicit integer values", e.NameText)
+		}
+		seenField := map[string]bool{}
+		for _, f := range m.Fields {
+			c.checkName(f.NameText, f.Pos)
+			if f.NameText == "tag" {
+				c.fail(f.Pos, "tagged enum variant '%s.%s' cannot declare a field named 'tag'", e.NameText, m.NameText)
+			}
+			if seenField[f.NameText] {
+				c.fail(f.Pos, "duplicate field '%s' in variant '%s.%s'", f.NameText, e.NameText, m.NameText)
+			}
+			seenField[f.NameText] = true
+		}
+	}
+	if len(e.TypeParams) > 0 {
+		seenParam := map[string]ast.Pos{}
+		for _, tp := range e.TypeParams {
+			c.checkName(tp.Name, tp.Where())
+			if _, dup := seenParam[tp.Name]; dup {
+				c.fail(tp.Where(), "'%s' is already defined", tp.Name)
+				continue
+			}
+			seenParam[tp.Name] = tp.Where()
+		}
+		return
+	}
+	c.layoutTaggedEnumDef(ownKey, e)
+}
+
+func (c *Checker) layoutTaggedEnumDef(key string, e *ast.Enum) TaggedEnumInfo {
+	if existing, ok := c.taggedEnums[key]; ok {
+		return existing
+	}
+	// Insert a placeholder first so direct recursive value containment is caught without infinite recursion.
+	c.taggedEnums[key] = TaggedEnumInfo{Name: key, MaxSize: 8}
+	raw := make([]EnumVariantInfo, 0, len(e.Members))
+	for i, m := range e.Members {
+		fields := make([]FieldInfo, 0, len(m.Fields))
+		for _, f := range m.Fields {
+			ft := c.resolveType(f.Typ, f.Where())
+			c.checkTypeUsable(ft, f.Where())
+			if ft.Kind == TaggedEnum && ft.Name == key {
+				c.fail(f.Where(), "tagged enum '%s' cannot recursively contain itself by value", bareName(key))
+			}
+			fields = append(fields, FieldInfo{Name: f.NameText, Typ: ft})
+		}
+		raw = append(raw, EnumVariantInfo{Name: m.NameText, Tag: int64(i), Fields: fields})
+	}
+	info := computeTaggedEnumLayout(key, raw)
+	c.taggedEnums[key] = info
+	if c.facts != nil {
+		c.facts.TaggedEnums[key] = info
+		for _, v := range info.Variants {
+			c.facts.EnumVals[key+"."+v.Name] = v.Tag
+		}
+	}
+	return info
+}
+
+func (c *Checker) taggedEnumInfo(key string) (TaggedEnumInfo, bool) {
+	if info, ok := c.taggedEnums[key]; ok {
+		return info, true
+	}
+	ti, ok := c.types[key]
+	if !ok || ti.kind != TaggedEnum || ti.enum == nil || len(ti.typeParams) > 0 {
+		return TaggedEnumInfo{}, false
+	}
+	prevFile, prevImported := c.file, c.imported
+	if ti.file != nil && ti.file != c.file {
+		c.file = ti.file
+		c.imported = map[string]ImportedName{}
+	}
+	info := c.layoutTaggedEnumDef(key, ti.enum)
+	c.file, c.imported = prevFile, prevImported
+	return info, true
+}
+
 // namedType constructs a Type for a registered user-defined type name.
 func (c *Checker) namedType(name string) Type {
 	if info, ok := c.types[name]; ok {
@@ -408,15 +517,19 @@ func (c *Checker) checkFuncBody(fi funcInfo) {
 	}
 	pruneBorrow := c.isStaticPureReadLeaf(fi)
 	for _, p := range m.Params {
-		c.declareKind(p.NameText, c.resolveType(p.Typ, p.Pos), m.Where(), p, BindParam)
-		if pt := c.resolveType(p.Typ, p.Pos); !pt.ByValue() && pt.Kind != Str && !IsSystemHandle(pt.Kind) &&
-			!c.threadTake[p] {
-			if c.facts != nil && !pruneBorrow {
+		pt := c.resolveType(p.Typ, p.Pos)
+		c.declareKind(p.NameText, pt, m.Where(), p, BindParam)
+		if p.Take {
+			if c.facts != nil {
+				c.facts.Ownership.decl(p).Take = true
+			}
+			continue
+		}
+		if isExclusiveType(pt) {
+			if c.facts != nil && !pruneBorrow && !IsSystemHandle(pt.Kind) {
 				c.facts.Ownership.decl(p).ParamBorrow = true
 			}
-			// Reference parameters are read-only borrows unless the parameter is a string
-			// (immutable shared storage), a system handle (ownership transferred), or a
-			// thread entry parameter (ownership transferred to the worker thread).
+			// Non-`take` exclusive reference/handle parameters are read-only borrows.
 			c.borrowed[p.NameText] = borrowParam
 		}
 	}
@@ -512,6 +625,13 @@ func sameType(a, b Type) bool {
 	for i := range a.Args {
 		if !sameType(a.Args[i], b.Args[i]) {
 			return false
+		}
+	}
+	if a.Kind == FuncVal {
+		for i := 0; i < len(a.Args)-1; i++ {
+			if a.paramTake(i) != b.paramTake(i) {
+				return false
+			}
 		}
 	}
 	return true

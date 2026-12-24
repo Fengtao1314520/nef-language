@@ -368,11 +368,16 @@ func (p *parser) parseFunc(export, isMethod bool) (*ast.Func, error) {
 }
 
 func (p *parser) parseParam() (*ast.Param, error) {
+	take := false
+	if p.isName("take") && p.peek(1).Kind == lexer.Name {
+		p.advance()
+		take = true
+	}
 	nameTok, err := p.expectName()
 	if err != nil {
 		return nil, err
 	}
-	pm := &ast.Param{Pos: posOf(nameTok), NameText: nameTok.Text}
+	pm := &ast.Param{Pos: posOf(nameTok), Take: take, NameText: nameTok.Text}
 	if err := p.expectOp(":"); err != nil {
 		return nil, err
 	}
@@ -565,6 +570,11 @@ func (p *parser) parseEnum(export bool) (*ast.Enum, error) {
 		return nil, err
 	}
 	e.NameText = nameTok.Text
+	tps, err := p.parseTypeParams()
+	if err != nil {
+		return nil, err
+	}
+	e.TypeParams = tps
 	if err := p.expectOp("{"); err != nil {
 		return nil, err
 	}
@@ -575,7 +585,32 @@ func (p *parser) parseEnum(export bool) (*ast.Enum, error) {
 			return nil, err
 		}
 		m := ast.EnumMember{Pos: posOf(mTok), NameText: mTok.Text}
-		if p.eatOp("=") {
+		if p.eatOp("(") {
+			p.skipLines()
+			for !p.opIs(")") {
+				f, err := p.parseField()
+				if err != nil {
+					return nil, err
+				}
+				m.Fields = append(m.Fields, f)
+				p.skipLines()
+				if !p.eatOp(",") {
+					break
+				}
+				p.skipLines()
+			}
+			if err := p.expectOp(")"); err != nil {
+				return nil, err
+			}
+			if len(m.Fields) == 0 {
+				return nil, &Error{File: p.file, Line: mTok.Line, Col: mTok.Col,
+					Msg: "enum variant payload must declare at least one field; omit parentheses for unit variants"}
+			}
+			if p.opIs("=") {
+				return nil, &Error{File: p.file, Line: p.cur().Line, Col: p.cur().Col,
+					Msg: "tagged enum variants cannot specify an explicit integer value"}
+			}
+		} else if p.eatOp("=") {
 			v, err := p.parseExpr()
 			if err != nil {
 				return nil, err
@@ -583,12 +618,16 @@ func (p *parser) parseEnum(export bool) (*ast.Enum, error) {
 			m.Value = v
 		}
 		e.Members = append(e.Members, m)
-		if !p.eatOp(",") {
-			break
+		if p.eatOp(",") {
+			p.skipTerminators()
+			continue
 		}
-		p.skipTerminators()
+		if p.isTerminator() {
+			p.skipTerminators()
+			continue
+		}
+		break
 	}
-	// Allow a trailing newline before the closing `}`.
 	p.skipTerminators()
 	if err := p.expectOp("}"); err != nil {
 		return nil, err
@@ -717,11 +756,16 @@ func (p *parser) parseFuncType() (ast.Type, error) {
 	ft := &ast.FuncType{Pos: posOf(t)}
 	p.skipLines()
 	for !p.opIs(")") {
+		take := false
+		if p.isName("take") && p.peek(1).Kind == lexer.Name {
+			p.advance()
+			take = true
+		}
 		pt, err := p.parseType()
 		if err != nil {
 			return nil, err
 		}
-		ft.Params = append(ft.Params, ast.FuncParam{Typ: pt})
+		ft.Params = append(ft.Params, ast.FuncParam{Take: take, Typ: pt})
 		p.skipLines()
 		if !p.eatOp(",") {
 			break
@@ -992,6 +1036,9 @@ func (p *parser) parseSwitch() (ast.Stmt, error) {
 	}
 	p.skipTerminators()
 	for !p.opIs("}") {
+		if p.atEOF() {
+			return nil, p.err("unclosed '{'")
+		}
 		c := &ast.Case{}
 		if p.isName("default") {
 			dt := p.advance()
@@ -999,21 +1046,38 @@ func (p *parser) parseSwitch() (ast.Stmt, error) {
 			c.Labels = nil
 			s.HasDefault = true
 		} else {
-			for {
-				label, err := p.parseExpr()
+			// Accept optional contextual `case` keyword before a label or variant pattern,
+			// unless `case` is used directly as a bare label (`case { ... }` or `case, ...`).
+			if p.isSwitchCaseHeader() {
+				ct := p.advance()
+				c.Pos = posOf(ct)
+			}
+			if p.isCasePatternAhead() {
+				pat, err := p.parseCasePattern()
 				if err != nil {
 					return nil, err
 				}
 				if c.Pos.Line == 0 {
-					c.Pos = label.Where()
+					c.Pos = pat.Pos
 				}
-				c.Labels = append(c.Labels, label)
-				if !p.eatOp(",") {
-					break
+				c.Pattern = pat
+			} else {
+				for {
+					label, err := p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+					if c.Pos.Line == 0 {
+						c.Pos = label.Where()
+					}
+					c.Labels = append(c.Labels, label)
+					if !p.eatOp(",") {
+						break
+					}
 				}
 			}
 		}
-		body, err := p.parseBraceStmts()
+		body, err := p.parseSwitchBody()
 		if err != nil {
 			return nil, err
 		}
@@ -1023,6 +1087,110 @@ func (p *parser) parseSwitch() (ast.Stmt, error) {
 	}
 	p.advance() // }
 	return s, nil
+}
+
+// isSwitchCaseHeader reports whether the current `case` token begins a switch branch rather than
+// an identifier used as a bare label or assignment target.
+func (p *parser) isSwitchCaseHeader() bool {
+	if !p.isName("case") {
+		return false
+	}
+	next := p.peek(1)
+	if next.Kind == lexer.EOF || next.Kind == lexer.NL {
+		return false
+	}
+	if next.Kind == lexer.Op {
+		switch next.Text {
+		case "{", ",", ":", ";", "=", "++", "--", "(", ".", "[":
+			return false
+		}
+	}
+	return true
+}
+
+// isCasePatternAhead reports whether the upcoming tokens form `Variant(...)` or `Enum.Variant(...)`.
+func (p *parser) isCasePatternAhead() bool {
+	if p.cur().Kind != lexer.Name {
+		return false
+	}
+	if p.peek(1).Kind == lexer.Op && p.peek(1).Text == "(" {
+		return true
+	}
+	return p.peek(1).Kind == lexer.Op && p.peek(1).Text == "." &&
+		p.peek(2).Kind == lexer.Name &&
+		p.peek(3).Kind == lexer.Op && p.peek(3).Text == "("
+}
+
+// parseCasePattern parses a tagged-enum destructuring arm such as `Failed(code, msg)` or
+// `TaskState.Success(take out)`.
+func (p *parser) parseCasePattern() (*ast.CasePattern, error) {
+	first, err := p.expectName()
+	if err != nil {
+		return nil, err
+	}
+	pat := &ast.CasePattern{Pos: posOf(first), Variant: first.Text}
+	if p.eatOp(".") {
+		second, err := p.expectName()
+		if err != nil {
+			return nil, err
+		}
+		pat.EnumName = first.Text
+		pat.Variant = second.Text
+	}
+	if err := p.expectOp("("); err != nil {
+		return nil, err
+	}
+	p.skipLines()
+	for !p.opIs(")") {
+		take := false
+		if p.isName("take") && p.peek(1).Kind == lexer.Name {
+			p.advance()
+			take = true
+		}
+		bt, err := p.expectName()
+		if err != nil {
+			return nil, err
+		}
+		pat.Bindings = append(pat.Bindings, ast.CaseBinding{
+			Pos:      posOf(bt),
+			Take:     take,
+			NameText: bt.Text,
+		})
+		p.skipLines()
+		if !p.eatOp(",") {
+			break
+		}
+		p.skipLines()
+	}
+	if err := p.expectOp(")"); err != nil {
+		return nil, err
+	}
+	return pat, nil
+}
+
+// parseSwitchBody reads either a `{ ... }` block (with optional leading `:`) or a colon-delimited
+// statement list ending at the next `case`, `default`, or closing `}`.
+func (p *parser) parseSwitchBody() ([]ast.Stmt, error) {
+	if p.eatOp(":") {
+		if p.opIs("{") {
+			return p.parseBraceStmts()
+		}
+		var out []ast.Stmt
+		p.skipTerminators()
+		for !p.opIs("}") && !p.atEOF() && !p.isName("default") && !p.isSwitchCaseHeader() {
+			s, err := p.parseStmt()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, s)
+			if err := p.endOfStmt(); err != nil {
+				return nil, err
+			}
+			p.skipTerminators()
+		}
+		return out, nil
+	}
+	return p.parseBraceStmts()
 }
 
 func (p *parser) parseTry() (ast.Stmt, error) {
@@ -1269,11 +1437,46 @@ func (p *parser) parseUnary() (ast.Expr, error) {
 	return p.parsePostfix()
 }
 
+// isTakeExprAhead reports whether the current `take` token starts a contextual
+// ownership-transfer expression (`take expr`) rather than an identifier named `take`.
+func (p *parser) isTakeExprAhead() bool {
+	if !p.isName("take") {
+		return false
+	}
+	next := p.peek(1)
+	switch next.Kind {
+	case lexer.Name:
+		// Infix keywords that can directly follow an expression (`take as T`,
+		// `take is T`, `for (i:int from take until n)`) keep `take` as an identifier.
+		return next.Text != "as" && next.Text != "is" && next.Text != "until"
+	case lexer.Num, lexer.Str, lexer.Char:
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *parser) parsePostfix() (ast.Expr, error) {
+	if p.isTakeExprAhead() {
+		tok := p.advance() // take
+		what, err := p.parsePrimary()
+		if err != nil {
+			return nil, err
+		}
+		what, err = p.parsePostfixOps(what, false)
+		if err != nil {
+			return nil, err
+		}
+		return p.parsePostfixOps(&ast.Take{Pos: posOf(tok), What: what}, true)
+	}
 	left, err := p.parsePrimary()
 	if err != nil {
 		return nil, err
 	}
+	return p.parsePostfixOps(left, true)
+}
+
+func (p *parser) parsePostfixOps(left ast.Expr, allowAs bool) (ast.Expr, error) {
 	for {
 		switch {
 		case p.opIs("."):
@@ -1320,7 +1523,7 @@ func (p *parser) parsePostfix() (ast.Expr, error) {
 				return nil, err
 			}
 			left = &ast.Call{Pos: left.Where(), Callee: left, Args: args, ArgNames: argNames, ArgNamePos: argNamePos}
-		case p.isName("as"):
+		case allowAs && p.isName("as"):
 			op := p.advance()
 			t, err := p.parseType()
 			if err != nil {
@@ -1343,6 +1546,9 @@ func (p *parser) parseArgs() ([]ast.Expr, []string, []ast.Pos, error) {
 	var namePos []ast.Pos
 	seenNamed := false
 	for !p.opIs(")") {
+		if p.isName("take") && p.peek(1).Kind == lexer.Name && p.peek(2).Kind == lexer.Op && p.peek(2).Text == ":" {
+			return nil, nil, nil, p.err("named argument with 'take' must be written 'name: take expr', not 'take name: expr'")
+		}
 		if p.cur().Kind == lexer.Name && p.peek(1).Kind == lexer.Op && p.peek(1).Text == ":" {
 			seenNamed = true
 			nt := p.advance()
@@ -1597,6 +1803,9 @@ func (p *parser) parseNameStart() (ast.Expr, error) {
 				return &ast.Call{Pos: posOf(t), Callee: &ast.Name{Pos: posOf(t), Text: t.Text},
 					TypeArgs: args, Args: callArgs, ArgNames: argNames, ArgNamePos: argNamePos}, nil
 			}
+			if p.opIs(".") {
+				return &ast.Name{Pos: posOf(t), Text: t.Text, TypeArgs: args}, nil
+			}
 			return p.parseStructLit(posOf(t), t.Text, args)
 		}
 	}
@@ -1650,7 +1859,7 @@ func (p *parser) tryTypeArgsAhead() ([]ast.Type, bool) {
 		p.i = save
 		return nil, false
 	}
-	if !p.opIs("(") && !p.opIs("{") {
+	if !p.opIs("(") && !p.opIs("{") && !(p.opIs(".") && p.peek(1).Kind == lexer.Name) {
 		p.i = save
 		return nil, false
 	}
@@ -1689,6 +1898,9 @@ func (p *parser) peekPastLines(off int) lexer.Tok {
 }
 
 func (p *parser) parseNamedValue() (*ast.StructLitField, error) {
+	if p.isName("take") && p.peek(1).Kind == lexer.Name && p.peek(2).Kind == lexer.Op && p.peek(2).Text == ":" {
+		return nil, p.err("named field with 'take' must be written 'name: take expr', not 'take name: expr'")
+	}
 	nameTok, err := p.expectName()
 	if err != nil {
 		return nil, err

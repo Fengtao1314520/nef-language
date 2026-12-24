@@ -8,12 +8,12 @@
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `thread.start(worker, argument)` | `Thread<T>` | 10095、10096 | 起一条线程跑那一个函数，返回一张句柄（`Thread<int>`、`Thread<string>` 这一种，尖括号里是被起的那个函数的返回类型）。第一个入参要么是一个写出来的顶层函数名，要么是一个 `fn` 名字；那一个函数只收一个参数、必须有返回值，第二个入参就是交给它的那一个值。交进去的那个值按“交出”处理：原来那个名字立即作废。能交过去的类型只有不参与递归析构的那几样——值类型、文本与 `class` 句柄；容器、`bytes`、JSON 的值、盒子、系统句柄与函数值（第一个入参那个位置除外）都在编译期拦下，理由是它们的归还点还没按线程各一份定下来。同时挂着的线程没有固定上限：线程表按每块 128 项扩容，只有扩容失败（内存不够）才报 10095 号；系统起不出这条线程报 10096 号并带上系统号码 |
+| `thread.start(worker, argument)` | `Thread<T>` | 10095、10096 | 起一条线程跑那一个函数，返回一张句柄（`Thread<int>`、`Thread<string>` 这一种，尖括号里是被起的那个函数的返回类型）。第一个入参要么是一个写出来的顶层函数名，要么是一个 `fn(take Arg):Ret` 名字；工作函数必须显式声明唯一一个 `take` 参数且必须有返回值，第二个入参按 `take` 移交（具名变量须写 `take x` 并立即失效，字面量与临时表达式免写 `take`）。能交过去的类型只有值类型、文本与 `class` 句柄；容器、`bytes`、JSON 的值、盒子、系统句柄与函数值（第一个入参那个位置除外）都在编译期拦下。同时挂着的线程没有固定上限：线程表按每块 128 项扩容，只有扩容失败（内存不够）才报 10095 号；系统起不出这条线程报 10096 号并带上系统号码 |
 | `Thread.wait()` | `T` | 10094、10092 | 等那条线程跑完，返回它那个函数返回的值。等到的是 `another thread exited with an error`（它的抛出没人捕获）时立即抛 10094 号那一句——那一条线程自己那一句 `error (…)` 与它的调用链已经先打过了。等过一次之后这个名字就是空句柄，再等一次是 10092 号。名字走到作用域尽头时不需要写这一句：语言自动等一次并归还那条线程的运行期状态，那一次自动等不抛 10094 |
 | `Thread.number()` | `int` | 不抛 | 返回那张线程表上的位置。它只是给人看的编号（排查、打印时用），不能拿来等那条线程——等它只走 `Thread.wait()` |
 
 ```nf
-method double(n:int):int {
+method double(take n:int):int {
     return n * 2
 }
 let t:Thread<int> = thread.start(double, 21)
@@ -26,20 +26,20 @@ console.print(t.wait())
 
 ## 起线程那一处要的是什么
 
-被起的那个函数写在文件顶层，收一个参数，返回一个值。
+被起的那个函数写在文件顶层，显式声明唯一一个 `take` 参数，并返回一个值。
 
 两个限制都在编译期说。一张线程表里只留得下一个位置放实参；句柄身上那一个尖括号参数要有出处，它写的就是那个函数的返回类型。
 
-第一个入参写函数名，也写 `fn` 类型的名字：
+第一个入参写函数名，也写 `fn(take Arg):Ret` 类型的名字：
 
 ```nf
-method work(n:int):int {
+method work(take n:int):int {
     return n + 1
 }
-method use(job:fn(int):int, v:int):Thread<int> {
-    return thread.start(job, v)
+method use(job:fn(take int):int, take v:int):Thread<int> {
+    return thread.start(job, take v)
 }
-let f:fn(int):int = work
+let f:fn(take int):int = work
 let t:Thread<int> = use(f, 41)
 console.print(t.wait())
 ```
@@ -56,7 +56,7 @@ console.print(t.wait())
 method twice<Element>(v:Element):Element {
     return v
 }
-method step(n:int):int {
+method step(take n:int):int {
     return twice(n) + 1
 }
 let t:Thread<int> = thread.start(step, 41)
@@ -69,24 +69,22 @@ console.print(t.wait())
 
 写 `thread.start(twice<int>, 41)` 不行：尖括号只在后面紧跟左括号或左花括号时才当成类型实参收，这一处过不去，编译器在那里报的是 `unexpected "," in expression`。
 
-## 交进去的值按“交出”处理
+## 交进去的值按 `take` 移交
 
-`thread.start` 的第二个入参与递给普通函数不同：值类型与文本是拷贝，`class` 句柄是交出。
+`thread.start` 的第二个入参是 `take` 参数：传入具名变量（无论值类型、`string` 还是 `class` 句柄）均须显式写 `take c`，移交后原变量立即失效；传入字面量或临时表达式（如 `21`、`new Count(n: 41)`）免写 `take`。
 
-交出之后原来那个名字不再持有那一个对象，再写它就是“这个名字已经交出去了”那一句。
-
-这样定是因为两条线程同时读同一块内存需要锁，而语言不提供锁。把交出记在起线程的这一处，一块内存同一时刻就只有一个持有者。
+这样定是因为两条线程同时读同一块内存需要锁，而语言不提供锁。把 `take` 移交明确写在起线程与工作函数签名上，一块内存同一时刻就只有一个持有者。
 
 ```nf
 class Count {
     n:int
 }
-method build(box:Count):int {
+method build(take box:Count):int {
     box.n = box.n + 1
     return box.n
 }
 let c:Count = new Count(n: 41)
-let t:Thread<int> = thread.start(build, c)
+let t:Thread<int> = thread.start(build, take c)
 console.print(t.wait())
 ```
 
@@ -111,7 +109,7 @@ console.print(t.wait())
 不写 `wait()` 的程序也是对的：名字走到所在那一段的尽头时语言等一次，所以下面这两行的先后每回相同。
 
 ```nf
-method greet(part:string):int {
+method greet(take part:string):int {
     console.print("甲" + part)
     return 0
 }
@@ -139,7 +137,7 @@ console.print("这一行一定排在上面那一行后面")
 method inner(n:int):int {
     return text.to_int("不是数字")
 }
-method outer(n:int):int {
+method outer(take n:int):int {
     return inner(n) + 1
 }
 let t:Thread<int> = thread.start(outer, 1)

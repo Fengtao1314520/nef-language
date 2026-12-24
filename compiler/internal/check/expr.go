@@ -159,6 +159,9 @@ func (c *Checker) inferRaw(e ast.Expr, want Type) Type {
 		return c.binary(x)
 	case *ast.Unary:
 		return c.unary(x)
+	case *ast.Take:
+		c.fail(x.Where(), "'take' is only allowed when transferring ownership")
+		return c.infer(x.What, want)
 	case *ast.Call:
 		return c.call(x)
 	case *ast.Member:
@@ -426,23 +429,339 @@ func (c *Checker) isConstName(name string) bool {
 	return false
 }
 
-// fieldPath gives WHICH field: `this.name`, `h.peer`, or a field name written bare inside a
-// method body (`leaf`). The error sentence has to name what was written; "that field" alone does
-// not tell the reader which one.
+// isExclusiveType reports whether t is a single-owner reference or handle type whose
+// ownership moves on transfer (as opposed to copied value types and shared strings).
+func isExclusiveType(t Type) bool {
+	return !t.ByValue() && t.Kind != Str && t.Kind != ErrT && t.Kind != Null && t.Kind != NoRet && t.Kind != FuncT
+}
+
+func (c *Checker) isConstBinding(name string) bool {
+	if c.isConstName(name) {
+		return true
+	}
+	if sv, ok := c.lookup(name); ok && sv.by == BindGlobalConst {
+		return true
+	}
+	return false
+}
+
+// markMovedTyped invalidates variable n at compile time (for all types per 1A) and,
+// for exclusive types, records the runtime ownership transfer in Facts.Ownership.
+func (c *Checker) markMovedTyped(n *ast.Name, t Type) {
+	if c.isShared(n.Text) {
+		c.fail(n.Where(), "%s is an 'export shared' name and can only be used in place, not handed out", n.Text)
+		return
+	}
+	if kind := c.borrowed[n.Text]; kind != "" {
+		switch kind {
+		case borrowReceiver:
+			c.fail(n.Where(), "'this' is a read-only borrow of the method receiver and cannot be handed out")
+		case borrowParam:
+			c.fail(n.Where(), "parameter %s is a read-only borrow and cannot be handed out", n.Text)
+		default:
+			c.fail(n.Where(), "%s handed out by iteration is a read-only borrow and cannot be handed out", n.Text)
+		}
+		return
+	}
+	if c.isConstBinding(n.Text) {
+		c.fail(n.Where(), "%s is a const and cannot be handed out", n.Text)
+		return
+	}
+	info := c.moved[n.Text]
+	info.moved = true
+	info.addOrigin(handoverAt(c.file.Path, n.Where(), n.Text))
+	c.moved[n.Text] = info
+	if isExclusiveType(t) {
+		c.noteMoved(n)
+	}
+}
+
+// fieldPath formats a dotted field access path (such as `o.a.b` or bare `child`) for diagnostics.
 func (c *Checker) fieldPath(v ast.Expr) string {
+	if tk, ok := v.(*ast.Take); ok {
+		v = tk.What
+	}
 	if cv, ok := v.(*ast.Convert); ok {
 		v = cv.What
 	}
 	switch x := v.(type) {
 	case *ast.Member:
-		if n, ok := x.What.(*ast.Name); ok {
-			return n.Text + "." + x.NameText
+		base := c.fieldPath(x.What)
+		if base != "" && base != "this position" {
+			return base + "." + x.NameText
 		}
 		return x.NameText
 	case *ast.Name:
 		return x.Text
 	}
 	return "this position"
+}
+
+// takeField validates an explicit `take` applied to a field access (`o.child`, `o.a.b`,
+// or bare `BindField` inside a method). Returns true when target resolved to a field.
+func (c *Checker) takeField(target ast.Expr, t Type, at ast.Pos) bool {
+	switch x := target.(type) {
+	case *ast.Member:
+		ownerKind := c.fieldOf[x].Kind
+		if ownerKind != Class && ownerKind != Struct {
+			return false
+		}
+		if !isExclusiveType(t) {
+			// Inside a generic instantiation `T` may become a value type or string; allow
+			// `take this.item` without nulling so generic bodies work uniformly across types.
+			if len(c.typeEnv) > 0 {
+				return true
+			}
+			c.fail(at, "cannot apply 'take' to value-type or string field '%s'", c.fieldPath(x))
+			return true
+		}
+		if ownerKind != Class {
+			return true
+		}
+		if c.borrowRead[x.What] {
+			c.fail(at, "cannot apply 'take' to a read-only borrow; extract ownership with remove_at, d.take, or j.take")
+			return true
+		}
+		if root, ok := rootName(x.What); ok {
+			switch c.borrowed[root] {
+			case borrowLoop:
+				c.fail(x.Where(), "%s handed out by iteration is a read-only borrow; its contents cannot be handed out", root)
+				return true
+			case borrowParam:
+				c.fail(x.Where(), "parameter %s is a read-only borrow; its contents cannot be handed out", root)
+				return true
+			}
+		}
+		if c.facts != nil {
+			c.facts.Ownership.Taken[x] = true
+		}
+		return true
+	case *ast.Name:
+		sv, ok := c.lookup(x.Text)
+		if !ok || sv.by != BindField {
+			return false
+		}
+		if !isExclusiveType(t) {
+			if len(c.typeEnv) > 0 {
+				return true
+			}
+			c.fail(at, "cannot apply 'take' to value-type or string field '%s'", x.Text)
+			return true
+		}
+		if c.facts != nil {
+			c.facts.Ownership.Taken[x] = true
+		}
+		return true
+	}
+	return false
+}
+
+// checkTakeExpr validates an explicit `take <place>` in a legal ownership-transfer position.
+func (c *Checker) checkTakeExpr(tk *ast.Take, want Type) Type {
+	got := c.exprExpected(tk.What, want)
+	if c.facts != nil && got.Kind != ErrT {
+		c.facts.Types[tk] = got
+	}
+	if got.Kind == ErrT {
+		return errType
+	}
+	if c.borrowRead[tk.What] {
+		c.fail(tk.Where(), "cannot apply 'take' to a read-only borrow; extract ownership with remove_at, d.take, or j.take")
+		return got
+	}
+	if c.takeField(tk.What, got, tk.Where()) {
+		return got
+	}
+	if n, ok := tk.What.(*ast.Name); ok {
+		c.markMovedTyped(n, got)
+		return got
+	}
+	c.fail(tk.Where(), "'take' requires a mutable variable or exclusive class field")
+	return got
+}
+
+// checkTakeParamArg validates argument a passed to a `take` parameter (rule 1A).
+func (c *Checker) checkTakeParamArg(a ast.Expr, want Type) Type {
+	if tk, ok := a.(*ast.Take); ok {
+		return c.checkTakeExpr(tk, want)
+	}
+	got := c.exprExpected(a, want)
+	if got.Kind == ErrT {
+		return errType
+	}
+	if c.borrowRead[a] && isExclusiveType(got) {
+		c.fail(a.Where(), "cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take")
+		return got
+	}
+	if n, ok := a.(*ast.Name); ok {
+		if sv, exists := c.lookup(n.Text); exists {
+			if sv.by == BindField {
+				if isExclusiveType(got) {
+					c.fail(a.Where(), "field '%s' holds an exclusive value; write 'take %s' to transfer ownership", n.Text, n.Text)
+				}
+				return got
+			}
+			if !c.isConstBinding(n.Text) && sv.typ.Kind != FuncT {
+				c.fail(a.Where(), "argument '%s' is passed to a 'take' parameter; write 'take %s' to transfer ownership", n.Text, n.Text)
+				return got
+			}
+		}
+		return got
+	}
+	if m, ok := a.(*ast.Member); ok && c.fieldOf[m].Kind == Class && isExclusiveType(got) {
+		fp := c.fieldPath(m)
+		c.fail(a.Where(), "field '%s' holds an exclusive value; write 'take %s' to transfer ownership", fp, fp)
+		return got
+	}
+	return got
+}
+
+// checkBorrowParamArg validates argument a passed to a non-`take` (borrowed) parameter.
+func (c *Checker) checkBorrowParamArg(a ast.Expr, want Type) Type {
+	if tk, ok := a.(*ast.Take); ok {
+		c.fail(tk.Where(), "parameter does not take ownership; remove 'take'")
+		return c.exprExpected(tk.What, want)
+	}
+	got := c.exprExpected(a, want)
+	if n, ok := a.(*ast.Name); ok && c.isShared(n.Text) && !want.ByValue() && want.Kind != ErrT {
+		c.fail(a.Where(), "%s is an 'export shared' name and can only be used in place, not passed as an argument", n.Text)
+	}
+	return got
+}
+
+// checkValueTransfer checks a value-transfer position (`let`, assignment, `new` field,
+// container element, or `return`). Exclusive named variables and class fields require explicit
+// `take` (unless allowBareLocal is true for a local variable in `return x`).
+func (c *Checker) checkValueTransfer(v ast.Expr, want Type, allowBareLocal bool) Type {
+	if tk, ok := v.(*ast.Take); ok {
+		return c.checkTakeExpr(tk, want)
+	}
+	got := c.exprExpected(v, want)
+	c.checkNonTakeExclusive(v, got, allowBareLocal)
+	return got
+}
+
+// checkNonTakeExclusive rejects unannotated exclusive-value moves from variables, fields, or
+// borrows after v has already been type-checked to got.
+func (c *Checker) checkNonTakeExclusive(v ast.Expr, got Type, allowBareLocal bool) {
+	if got.Kind == ErrT || !isExclusiveType(got) {
+		return
+	}
+	if c.borrowRead[v] {
+		c.fail(v.Where(), "cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at")
+		return
+	}
+	if n, ok := v.(*ast.Name); ok {
+		if sv, exists := c.lookup(n.Text); exists && sv.by == BindField {
+			c.fail(v.Where(), "field '%s' holds an exclusive value; write 'take %s' to transfer ownership", n.Text, n.Text)
+			return
+		}
+		if allowBareLocal {
+			c.markMovedTyped(n, got)
+			return
+		}
+		c.fail(v.Where(), "variable '%s' holds an exclusive value; write 'take %s' to transfer ownership", n.Text, n.Text)
+		return
+	}
+	if m, ok := v.(*ast.Member); ok && c.fieldOf[m].Kind == Class {
+		fp := c.fieldPath(m)
+		c.fail(v.Where(), "field '%s' holds an exclusive value; write 'take %s' to transfer ownership", fp, fp)
+		return
+	}
+}
+
+type callParticipant struct {
+	pos    ast.Pos
+	root   string
+	path   string
+	isTake bool
+}
+
+// exprAccessPath extracts (root, dottedFieldPath) from a place or borrow expression.
+// Bare instance fields inside a method normalize to root "this".
+func (c *Checker) exprAccessPath(e ast.Expr) (string, string, bool) {
+	var fields []string
+	cur := e
+	for {
+		switch x := cur.(type) {
+		case *ast.Take:
+			cur = x.What
+		case *ast.Convert:
+			cur = x.What
+		case *ast.Index:
+			// Indexing borrows from the container path; discard sub-field suffixes after `[...]`.
+			fields = nil
+			cur = x.What
+		case *ast.Member:
+			fields = append(fields, x.NameText)
+			cur = x.What
+		case *ast.Name:
+			if isStdGroup(x.Text) {
+				return "", "", false
+			}
+			if _, isPkg := c.packages[x.Text]; isPkg {
+				return "", "", false
+			}
+			sv, ok := c.lookup(x.Text)
+			if !ok || sv.typ.Kind == FuncT {
+				return "", "", false
+			}
+			for i, j := 0, len(fields)-1; i < j; i, j = i+1, j-1 {
+				fields[i], fields[j] = fields[j], fields[i]
+			}
+			if sv.by == BindField {
+				fields = append([]string{x.Text}, fields...)
+				return "this", strings.Join(fields, "."), true
+			}
+			return x.Text, strings.Join(fields, "."), true
+		default:
+			return "", "", false
+		}
+	}
+}
+
+// checkTakeOverlap enforces B1: no call or constructor may borrow and `take` (or `take` twice)
+// overlapping ancestor/descendant object paths in the same expression.
+func (c *Checker) checkTakeOverlap(parts []callParticipant) {
+	for i := 0; i < len(parts); i++ {
+		for j := i + 1; j < len(parts); j++ {
+			a, b := parts[i], parts[j]
+			if !a.isTake && !b.isTake {
+				continue
+			}
+			if a.root == "" || a.root != b.root {
+				continue
+			}
+			if pathPrefix(a.path, b.path) || pathPrefix(b.path, a.path) {
+				if a.isTake && b.isTake {
+					c.fail(b.pos, "cannot 'take' overlapping paths on '%s' more than once in the same call", a.root)
+				} else {
+					c.fail(b.pos, "cannot borrow and 'take' overlapping paths on '%s' in the same call", a.root)
+				}
+				return
+			}
+		}
+	}
+}
+
+// checkCallTakeOverlap collects receiver and argument paths in source order and enforces B1.
+func (c *Checker) checkCallTakeOverlap(call *ast.Call, recv ast.Expr) {
+	var parts []callParticipant
+	if recv != nil {
+		if root, fp, ok := c.exprAccessPath(recv); ok {
+			parts = append(parts, callParticipant{pos: recv.Where(), root: root, path: fp, isTake: false})
+		}
+	}
+	for _, a := range call.Args {
+		if tk, isTake := a.(*ast.Take); isTake {
+			if root, fp, ok := c.exprAccessPath(tk.What); ok {
+				parts = append(parts, callParticipant{pos: tk.Where(), root: root, path: fp, isTake: true})
+			}
+		} else if root, fp, ok := c.exprAccessPath(a); ok {
+			parts = append(parts, callParticipant{pos: a.Where(), root: root, path: fp, isTake: false})
+		}
+	}
+	c.checkTakeOverlap(parts)
 }
 
 // markFieldTaken pins one rule: when a `class` reference-typed field is read out and handed to
@@ -702,19 +1021,15 @@ func (c *Checker) memberExpr(m *ast.Member, callPos bool) Type {
 	if !ok {
 		return errType
 	}
-	// Reading a field through a borrowed position (`xs[0].name`) yields what still belongs to
-	// the container, so the borrow propagates along the chain. Without it, one read would empty
-	// somebody else's slot - measured on the v0.5.0 product: after `console.print(xs[0].name)`
-	// prints the text, `xs[0]` reads back as null. A field read off an object the program owns does
-	// NOT register as a borrow (the field handover stays, for the reason given at markFieldTaken): taking that
-	// value into a name hands the position over, and the position reads back empty afterwards.
-	// Text does not take this path - the receiving end shares the block and the position stays.
+	if t.kind == memberEnumCtor && !callPos {
+		c.fail(m.Where(), "variant '%s.%s' requires %d payload argument(s)", bareName(t.owner), t.variant.Name, len(t.variant.Fields))
+		return errType
+	}
 	if t.kind == memberField && c.borrowRead[m.What] {
 		if ft := c.fieldOf[m]; !ft.ByValue() && ft.Kind != Str {
 			c.borrowRead[m] = true
 		}
 	}
-	_ = callPos
 	return t.typ
 }
 
@@ -724,27 +1039,21 @@ const (
 	memberField memberKind = iota
 	memberMethod
 	memberEnumValue
+	memberEnumCtor
 	memberStd
-	// memberPkgFunc is a function in a package: `a.make(...)`. It goes through the same argument checks and ownership
-	// rules as a user function called by name; only the name carries a package qualifier.
 	memberPkgFunc
-	// memberPkgConst is a number exported by a package: `greet.LIMIT`. It is read-only: the value is a value type
-	// (a const can only have a value type), so reading it yields a plain number and does not enter the handover ledger.
 	memberPkgConst
 )
 
 type member struct {
-	takes bool
-	// takesVal is the "only the last argument is handed over" form: in `d.get(key, default)` the key is only read,
-	// while the default is handed over (and destroyed on the spot if unused). The all-handover form uses takes.
+	takes    bool
 	takesVal bool
 	kind     memberKind
 	typ      Type
 	sig      methodSig
-	fi       *funcInfo // Only memberPkgFunc carries this: the callee's own inference result from the package
-	// owner says which type or package a member belongs to; only fields and methods of classes and structs are recorded here:
-	// standard-library and enum members can be read from the prefix of typ.Name. Editor categorisation and hover use Facts.Members.
-	owner string
+	fi       *funcInfo
+	owner    string
+	variant  *EnumVariantInfo // Set when kind == memberEnumCtor.
 }
 
 // memberOf resolves one `.name` and records the kind and owner in Facts.Members. That table is
@@ -765,7 +1074,7 @@ func noteKind(k memberKind) MemberKind {
 		return MemberField
 	case memberMethod:
 		return MemberMethod
-	case memberEnumValue:
+	case memberEnumValue, memberEnumCtor:
 		return MemberEnumValue
 	case memberStd:
 		return MemberStd
@@ -803,8 +1112,19 @@ func (c *Checker) resolveMember(m *ast.Member) (member, bool) {
 			return c.pkgMember(m, n.Text, b.root)
 		}
 	}
-	// Enum member: the left side of `D.a` is a type name, not a value. Writing it through an alias counts too.
+	// Enum member (plain integer enum or tagged data enum, including generic `Option<int>.Some`).
 	if n, ok := m.What.(*ast.Name); ok {
+		if len(n.TypeArgs) > 0 {
+			et := c.resolveType(&ast.NamedType{Pos: n.Pos, Name: n.Text, Args: n.TypeArgs}, m.Where())
+			if et.Kind == ErrT {
+				return member{}, false
+			}
+			if et.Kind == TaggedEnum {
+				return c.resolveTaggedEnumVariant(et, m)
+			}
+			c.fail(m.Where(), "type %s has no member %s", et, m.NameText)
+			return member{}, false
+		}
 		dn, info, isType := c.typeNameFor(n.Text, m.Where())
 		if isType && info.kind == Enum {
 			for _, mem := range info.enum.Members {
@@ -814,6 +1134,13 @@ func (c *Checker) resolveMember(m *ast.Member) (member, bool) {
 			}
 			c.fail(m.Where(), "type %s has no member %s", bareName(dn), m.NameText)
 			return member{}, false
+		}
+		if isType && info.kind == TaggedEnum {
+			if len(info.typeParams) > 0 {
+				c.fail(m.Where(), "'%s' expects %d type argument(s), got 0", n.Text, len(info.typeParams))
+				return member{}, false
+			}
+			return c.resolveTaggedEnumVariant(Type{Kind: TaggedEnum, Name: dn}, m)
 		}
 	}
 	// Standard-library group names: console.print(...), text.to_int(s), math.absolute_value(n), ...
@@ -874,6 +1201,28 @@ func (c *Checker) resolveMember(m *ast.Member) (member, bool) {
 		}
 	}
 	c.fail(m.Where(), "%s has no member %s", base, m.NameText)
+	return member{}, false
+}
+
+// resolveTaggedEnumVariant resolves `Enum.Variant` or `Option<T>.Variant` to either a
+// unit variant value (`memberEnumValue`) or a payload variant constructor (`memberEnumCtor`).
+func (c *Checker) resolveTaggedEnumVariant(et Type, m *ast.Member) (member, bool) {
+	te, ok := c.taggedEnumInfo(et.Name)
+	if !ok {
+		c.fail(m.Where(), "type %s has no member %s", et, m.NameText)
+		return member{}, false
+	}
+	for i := range te.Variants {
+		v := &te.Variants[i]
+		if v.Name != m.NameText {
+			continue
+		}
+		if len(v.Fields) == 0 {
+			return member{kind: memberEnumValue, typ: et, owner: et.Name}, true
+		}
+		return member{kind: memberEnumCtor, typ: et, owner: et.Name, variant: v}, true
+	}
+	c.fail(m.Where(), "type %s has no member %s", et, m.NameText)
 	return member{}, false
 }
 
@@ -946,12 +1295,12 @@ func stdMember(base Type, name string) member {
 				if name == "add" {
 					return member{}
 				}
-				return member{takes: true, kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: key}, {Typ: val}}}}
+				return member{takes: true, kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: key, Take: true}, {Typ: val, Take: true}}}}
 			}
 			if name == "set" {
 				return member{}
 			}
-			return member{takes: true, kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: elem}}}}
+			return member{takes: true, kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: elem, Take: true}}}}
 		case "remove":
 			// Whether it was removed has to be answerable: remove on all three containers
 			// returns that boolean. The removed element is still dismantled on the spot; the
@@ -1025,9 +1374,9 @@ func stdMember(base Type, name string) member {
 				return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group},
 					sig: methodSig{Params: []Param{{Typ: typeInt}, {Typ: typeInt}}, Ret: base}}
 			case "insert_at":
-				// The position is only read and is handed over just like a subscript: same dispatch as `d.get(key, default)` (takesVal).
+				// The position is only read and the inserted value transfers ownership (`take`).
 				return member{takesVal: true, kind: memberStd, typ: Type{Kind: FuncT, Name: group},
-					sig: methodSig{Params: []Param{{Typ: typeInt}, {Typ: elem}}}}
+					sig: methodSig{Params: []Param{{Typ: typeInt}, {Typ: elem, Take: true}}}}
 			default: // remove_at
 				return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group},
 					sig: methodSig{Params: []Param{{Typ: typeInt}}, Ret: elem}}
@@ -1110,11 +1459,11 @@ func stdMember(base Type, name string) member {
 		// language. The value position carries no annotation: whatever can be written as JSON
 		// counts, and a Json among them goes in as a handover (see jsonArg).
 		case "set":
-			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeStr}, {Typ: typeJson}}}}
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeStr}, {Typ: typeJson, Take: true}}}}
 		case "add":
-			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeJson}}}}
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeJson, Take: true}}}}
 		case "insert_at":
-			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeInt}, {Typ: typeJson}}}}
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeInt}, {Typ: typeJson, Take: true}}}}
 		case "remove":
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeStr}}, Ret: typeBool}}
 		case "remove_at":
@@ -1203,8 +1552,34 @@ var JsonValueArg = map[string]int{
 }
 
 // jsonArg checks the value position of the three write members: everything writable as JSON
-// is accepted, and a Json goes in as a handover.
+// is accepted, and a Json value transfers ownership via `take`.
 func (c *Checker) jsonArg(a ast.Expr) {
+	if tk, ok := a.(*ast.Take); ok {
+		t := c.infer(tk.What, typeAuto)
+		if t.Kind == ErrT {
+			return
+		}
+		if why, ok := c.canBeJson(t, nil, true); !ok {
+			c.fail(a.Where(), "cannot convert %s to JSON: %s", t, why)
+			return
+		}
+		if c.facts != nil {
+			c.facts.Types[tk] = t
+		}
+		if c.borrowRead[tk.What] {
+			c.fail(tk.Where(), "cannot apply 'take' to a read-only borrow; extract ownership with remove_at, d.take, or j.take")
+			return
+		}
+		if c.takeField(tk.What, t, tk.Where()) {
+			return
+		}
+		if n, ok := tk.What.(*ast.Name); ok {
+			c.markMovedTyped(n, t)
+			return
+		}
+		c.fail(tk.Where(), "'take' requires a mutable variable or exclusive class field")
+		return
+	}
 	t := c.infer(a, typeAuto)
 	if t.Kind == ErrT {
 		return
@@ -1214,7 +1589,7 @@ func (c *Checker) jsonArg(a ast.Expr) {
 		return
 	}
 	if t.Kind == Json {
-		c.arg(a, typeJson, Param{})
+		c.checkNonTakeExclusive(a, typeJson, false)
 		return
 	}
 	c.refuseNoValue(a, t)
@@ -1257,6 +1632,26 @@ func (c *Checker) canFromJson(t Type, seen map[string]bool) (string, bool) {
 		for _, f := range lay.fields {
 			if why, ok := c.canFromJson(f.Typ, seen); !ok {
 				return fmt.Sprintf("%s field %s cannot be read back: %s", bareName(t.Name), f.Name, why), false
+			}
+		}
+		return "", true
+	case TaggedEnum:
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[t.Name] {
+			return "", true
+		}
+		seen[t.Name] = true
+		te, ok := c.taggedEnumInfo(t.Name)
+		if !ok {
+			return "no variant table is available", false
+		}
+		for _, v := range te.Variants {
+			for _, f := range v.Fields {
+				if why, ok := c.canFromJson(f.Typ, seen); !ok {
+					return fmt.Sprintf("%s.%s field %s cannot be read back: %s", bareName(t.Name), v.Name, f.Name, why), false
+				}
 			}
 		}
 		return "", true
@@ -1323,6 +1718,26 @@ func (c *Checker) canBeJson(t Type, seen map[string]bool, allowJson bool) (strin
 		for _, f := range lay.fields {
 			if why, ok := c.canBeJson(f.Typ, seen, false); !ok {
 				return fmt.Sprintf("%s field %s cannot be written: %s", bareName(t.Name), f.Name, why), false
+			}
+		}
+		return "", true
+	case TaggedEnum:
+		if seen == nil {
+			seen = map[string]bool{}
+		}
+		if seen[t.Name] {
+			return "", true
+		}
+		seen[t.Name] = true
+		te, ok := c.taggedEnumInfo(t.Name)
+		if !ok {
+			return "no variant table is available", false
+		}
+		for _, v := range te.Variants {
+			for _, f := range v.Fields {
+				if why, ok := c.canBeJson(f.Typ, seen, false); !ok {
+					return fmt.Sprintf("%s.%s field %s cannot be written: %s", bareName(t.Name), v.Name, f.Name, why), false
+				}
 			}
 		}
 		return "", true
@@ -1423,14 +1838,16 @@ func (c *Checker) callExprPos(call *ast.Call) ast.Pos { return call.Where() }
 // refused where the function is defined.
 func (c *Checker) funcValueType(fi funcInfo) Type {
 	params := make([]Type, 0, len(fi.params))
+	takes := make([]bool, 0, len(fi.params))
 	for _, p := range fi.params {
 		params = append(params, p.Typ)
+		takes = append(takes, p.Take)
 	}
 	if fi.ret.Kind != NoRet && !callPlainValue(fi.ret) {
 		c.fail(fi.fn.Where(), "cannot pass %s as a value: it returns %s, and only return types that do not require cleanup are supported",
 			fi.fn.NameText, fi.ret)
 	}
-	return funcTypeOf(fi.ret, params)
+	return funcTypeOfTake(fi.ret, params, takes)
 }
 
 // callPlainValue asks whether passing this type through one call raises any question of
@@ -1608,6 +2025,7 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 		if len(call.ArgNames) > 0 {
 			argOrder = argForSlot
 		}
+		c.checkCallTakeOverlap(call, m.What)
 		c.recordCall(call, CallRef{Kind: CallUser, Func: recv.Name + "." + m.NameText, Recv: recv, ArgOrder: argOrder})
 		for i, a := range call.Args {
 			j := slotForArg[i]
@@ -1678,6 +2096,7 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 		if len(call.ArgNames) > 0 {
 			argOrder = argForSlot
 		}
+		c.checkCallTakeOverlap(call, m.What)
 		c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, ArgOrder: argOrder})
 		var got []Type
 		if !mm.sig.VarArg {
@@ -1685,6 +2104,10 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 		}
 		for i, a := range call.Args {
 			if mm.sig.VarArg {
+				if tk, ok := a.(*ast.Take); ok {
+					c.fail(tk.Where(), "parameter does not take ownership; remove 'take'")
+					a = tk.What
+				}
 				t := c.expr(a)
 				if t.Kind == Null {
 					c.fail(a.Where(), bareNullMsg)
@@ -1706,13 +2129,21 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 					continue
 				}
 				if mm.takes || (mm.takesVal && j == len(mm.sig.Params)-1) {
-					c.arg(a, mm.sig.Params[j].Typ, mm.sig.Params[j])
-					got[j] = mm.sig.Params[j].Typ
+					tp := mm.sig.Params[j]
+					tp.Take = true
+					c.arg(a, tp.Typ, tp)
+					got[j] = tp.Typ
 				} else {
 					p := mm.sig.Params[j].Typ
-					if JSONBodySlot(mm.typ.Name, j) && c.exprTypeOf(a).Kind == Json {
-						got[j] = c.exprExpected(a, typeJson)
-						continue
+					if JSONBodySlot(mm.typ.Name, j) {
+						if tk, ok := a.(*ast.Take); ok {
+							c.fail(tk.Where(), "parameter does not take ownership; remove 'take'")
+							a = tk.What
+						}
+						if c.exprTypeOf(a).Kind == Json {
+							got[j] = c.exprExpected(a, typeJson)
+							continue
+						}
 					}
 					t := c.argBorrow(a, p)
 					if p.Kind == ErrT && t.Kind == Null {
@@ -1766,7 +2197,30 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 			return c.valueCall(call, m.NameText, ft)
 		}
 		c.fail(call.Where(), "%s is a field and cannot be called", m.NameText)
+	case memberEnumCtor:
+		params := make([]Param, 0, len(mm.variant.Fields))
+		for _, f := range mm.variant.Fields {
+			params = append(params, Param{Name: f.Name, Typ: f.Typ})
+		}
+		slotForArg, argForSlot, _ := c.resolveCallArgs(call, bareName(mm.owner)+"."+mm.variant.Name, params, "", false)
+		var argOrder []int
+		if len(call.ArgNames) > 0 {
+			argOrder = argForSlot
+		}
+		c.checkCallTakeOverlap(call, nil)
+		c.recordCall(call, CallRef{Kind: CallEnumCtor, Func: mm.owner + "." + mm.variant.Name, Type: mm.typ, ArgOrder: argOrder})
+		for i, a := range call.Args {
+			j := slotForArg[i]
+			if j >= 0 && j < len(params) {
+				c.checkValueTransfer(a, params[j].Typ, false)
+			}
+		}
+		return mm.typ
 	case memberEnumValue:
+		if mm.typ.Kind == TaggedEnum {
+			c.fail(call.Where(), "unit variant '%s.%s' takes no arguments and cannot be called", bareName(mm.typ.Name), m.NameText)
+			return errType
+		}
 		c.fail(call.Where(), "%s is an enum member and cannot be called", m.NameText)
 	case memberPkgConst:
 		c.fail(call.Where(), "%s is a package-exported number and cannot be called", m.NameText)
@@ -1774,73 +2228,21 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 	return errType
 }
 
-// arg checks one argument: the type must match and a reference-typed value is handed over.
-// p is the parameter receiving this position: user-written functions and methods have a node,
-// while a standard-library group function's signature is arranged by hand (Node is nil). The
-// handover is recorded in Handoff so the backend can ask "did the callee keep it", which is what
-// check.noteConsumed reads.
+// arg checks one argument according to whether parameter p is declared `take` or borrowed.
 func (c *Checker) arg(a ast.Expr, want Type, p Param) {
-	c.exprExpected(a, want)
-	if p.isUserParam() && !c.threadTake[p.Node] && !IsSystemHandle(want.Kind) {
-		// Every parameter of a user-written function or method is a read-only borrow: that read creates no new owner,
-		// so the name stays valid, the field position is untouched, and names borrowed from walks or `this` can be passed in.
-		// System-provided handles are not in that category: that position is handed over (see the rule below), or the callee closes it at frame end
-		// and the caller's name closes it a second time.
-		// An `export shared` name still cannot be passed in: it is one mutable state shared across files,
-		// and once lent out anybody in the call chain can change it - the same rule as "use it in place only".
-		if n, ok := a.(*ast.Name); ok && c.isShared(n.Text) && !want.ByValue() {
-			c.fail(a.Where(), "%s is an 'export shared' name and can only be used in place, not passed as an argument", n.Text)
-		}
+	if p.Take {
+		c.checkTakeParamArg(a, want)
 		return
 	}
-	if want.Kind == Str {
-		// A text argument shares: the callee's position and the caller's hold one and the
-		// same block, so the name is not voided and neither a field nor a container position is
-		// emptied. A value read out of a position therefore goes in - it was the original block
-		// anyway, and one more position holding it only means one more reader, since a text is
-		// immutable and adds no writer.
-		return
-	}
-	if c.borrowRead[a] && !want.ByValue() && want.Kind != ErrT {
-		// What you get by reading a position is borrowed; handing it to a parameter that keeps its own copy would create two owners.
-		// The same on the field side: `sink(o.item)` reads the position and cannot be passed to a parameter that takes it away.
-		c.fail(a.Where(), "cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take")
-		return
-	}
-	if !want.ByValue() && want.Kind != ErrT && c.markFieldTaken(a, want) {
-		// Hand a field to a parameter that takes over the position: the position takes over, and the field is written empty after the read.
-		return
-	}
-	if n, ok := a.(*ast.Name); ok && !want.ByValue() && want.Kind != ErrT {
-		if c.isShared(n.Text) {
-			c.fail(a.Where(), "%s is an 'export shared' name and can only be used in place, not passed as an argument", n.Text)
-			return
-		}
-		if kind := c.borrowed[n.Text]; kind != "" {
-			if kind == borrowReceiver {
-				c.fail(a.Where(), "'this' is a read-only borrow of the method receiver and cannot be passed as an argument")
-				return
-			}
-			if kind == borrowParam {
-				c.fail(a.Where(), "parameter %s is a read-only borrow and cannot be passed to a parameter that takes ownership", n.Text)
-				return
-			}
-			c.fail(a.Where(), "%s is a read-only borrow from iteration and cannot be passed as an argument", n.Text)
-			return
-		}
-		c.markMoved(n)
-		if p.Node != nil && c.facts != nil {
-			if sv, ok := c.lookup(n.Text); ok && sv.node != nil {
-				d := c.facts.Ownership.decl(sv.node)
-				d.Handoff = append(d.Handoff, p.Node)
-			}
-		}
-	}
+	c.checkBorrowParamArg(a, want)
 }
 
-// argBorrow checks only the type and leaves ownership alone: the read-only borrow
-// parameters of the standard library.
+// argBorrow checks a read-only borrow parameter and rejects stray `take`.
 func (c *Checker) argBorrow(a ast.Expr, want Type) Type {
+	if tk, ok := a.(*ast.Take); ok {
+		c.fail(tk.Where(), "parameter does not take ownership; remove 'take'")
+		return c.exprExpected(tk.What, want)
+	}
 	return c.exprExpected(a, want)
 }
 
@@ -1964,16 +2366,22 @@ func (c *Checker) resolveCallArgs(call *ast.Call, calleeName string, params []Pa
 // inferOrderedArgTypes evaluates call.Args in strict source order and maps their inferred
 // types into formal parameter slots for generic type inference.
 func (c *Checker) inferOrderedArgTypes(call *ast.Call, calleeName string, tmplParams []*ast.Param) []Type {
+	inferArg := func(a ast.Expr) Type {
+		if tk, ok := a.(*ast.Take); ok {
+			return c.expr(tk.What)
+		}
+		return c.expr(a)
+	}
 	if len(call.ArgNames) == 0 {
 		out := make([]Type, len(call.Args))
 		for i, a := range call.Args {
-			out[i] = c.expr(a)
+			out[i] = inferArg(a)
 		}
 		return out
 	}
 	raw := make([]Type, len(call.Args))
 	for i, a := range call.Args {
-		raw[i] = c.expr(a)
+		raw[i] = inferArg(a)
 	}
 	out := make([]Type, len(tmplParams))
 	seenNamed := false
@@ -2005,6 +2413,13 @@ func (c *Checker) finishUserCall(call *ast.Call, ref CallRef, fi funcInfo, name 
 	if len(call.ArgNames) > 0 {
 		ref.ArgOrder = argForSlot
 	}
+	var recv ast.Expr
+	if ref.Recv.Name != "" {
+		if m, ok := call.Callee.(*ast.Member); ok {
+			recv = m.What
+		}
+	}
+	c.checkCallTakeOverlap(call, recv)
 	c.recordCall(call, ref)
 	for i, a := range call.Args {
 		j := slotForArg[i]
@@ -2044,12 +2459,14 @@ func (c *Checker) valueCall(call *ast.Call, name string, fv Type) Type {
 		c.fail(call.Where(), "%s accepts %d argument(s), got %d", name, n, len(call.Args))
 		return funcRetOf(fv)
 	}
-	// That name is read once: it does not hand anything over itself; what is handed over is the address inside it.
-	// Every position passed in a by-value call is a read-only borrow: the function value points at the kind of function written by the user,
-	// and such functions take all parameters by borrow, so only types are matched here and no ownership ledger is recorded.
+	c.checkCallTakeOverlap(call, nil)
 	c.expr(call.Callee)
 	for i, a := range call.Args {
-		c.exprExpected(a, fv.Args[i+1])
+		if fv.paramTake(i) {
+			c.checkTakeParamArg(a, fv.Args[i+1])
+		} else {
+			c.checkBorrowParamArg(a, fv.Args[i+1])
+		}
 	}
 	return funcRetOf(fv)
 }
@@ -2147,7 +2564,15 @@ func (c *Checker) lookupOf(m *ast.Member) (string, bool) {
 }
 
 func (c *Checker) convert(cv *ast.Convert) Type {
-	from := c.expr(cv.What)
+	tk, hasTake := cv.What.(*ast.Take)
+	inner := cv.What
+	if hasTake {
+		inner = tk.What
+	}
+	from := c.expr(inner)
+	if hasTake && c.facts != nil && from.Kind != ErrT {
+		c.facts.Types[tk] = from
+	}
 	to := c.resolveType(cv.Typ, cv.Where())
 	if to.Kind == Iface {
 		c.fail(cv.Where(), "interface %s cannot be used as a concrete value or variable type", bareName(to.Name))
@@ -2162,9 +2587,6 @@ func (c *Checker) convert(cv *ast.Convert) Type {
 		return errType
 	}
 	if to.Kind == Obj {
-		// A null handle cannot go into a box (boxes hold only class, struct and value types). This used to be deferred to code generation
-		// and reported as "null's type tag not laid out", although it is a language rule.
-		// Putting null in an `object` position in a declaration is not boxing - that is a nullable reference type and remains legal.
 		if from.Kind == Null {
 			c.fail(cv.Where(), "null cannot be boxed: boxing stores a value, and a null handle has none")
 			return errType
@@ -2173,11 +2595,7 @@ func (c *Checker) convert(cv *ast.Convert) Type {
 			c.fail(cv.Where(), "cannot box %s: boxed values need a runtime type tag, which function values do not have", from)
 			return errType
 		}
-		// Whole containers, Json and bytes do not go into boxes: unpacking would need to recognise the angle-bracket layer, and one type tag is not enough;
-		// so does a Json tree. Both used to be reported at code generation ("type tag not laid out"),
-		// which turned a language rule into a missing backend feature. bytes is the same: a box slot holds only one handle,
-		// and unpacking relies on the type tag, which is compared against the memory block rather than the handle.
-		if from.Kind == List || from.Kind == Dict || from.Kind == Set || from.Kind == Json || from.Kind == Bytes || IsSystemHandle(from.Kind) {
+		if from.Kind == List || from.Kind == Dict || from.Kind == Set || from.Kind == Json || from.Kind == Bytes || from.Kind == TaggedEnum || IsSystemHandle(from.Kind) {
 			c.fail(cv.Where(), "cannot box %s: a box holds class, struct, or value types; store each value separately", from)
 			return errType
 		}
@@ -2185,42 +2603,65 @@ func (c *Checker) convert(cv *ast.Convert) Type {
 			c.fail(cv.Where(), "%s is already boxed and does not need boxing again", from)
 			return errType
 		}
-		// Boxing hands over that value: when the source is a name the original is invalidated; when it is a mutable field of a `class`
-		// the position is written empty. Text does not take this path: the box holds the same block, so the position is untouched.
-		// When the source is borrowed (read from a container position or a tree position), the box holds that borrow as well:
-		// the expression can be read and printed, but the box cannot be bound to a name, put into a container or returned (registered as the same borrow below).
-		if c.isReadBorrow(cv.What) && !from.ByValue() {
+		if c.inTypeTest {
+			if hasTake {
+				c.fail(tk.Where(), "'take' is only allowed when transferring ownership")
+			}
+			return to
+		}
+		if hasTake {
+			if c.borrowRead[inner] {
+				c.fail(tk.Where(), "cannot apply 'take' to a read-only borrow; extract ownership with remove_at, d.take, or j.take")
+				return to
+			}
+			if !c.takeField(inner, from, tk.Where()) {
+				if n, ok := inner.(*ast.Name); ok {
+					c.markMovedTyped(n, from)
+				} else {
+					c.fail(tk.Where(), "'take' requires a mutable variable or exclusive class field")
+				}
+			}
+			return to
+		}
+		if c.isReadBorrow(inner) && !from.ByValue() {
 			c.borrowRead[cv] = true
 			return to
 		}
-		if !from.ByValue() && c.markFieldTaken(cv, from) {
-			return to
-		}
-		if n, ok := cv.What.(*ast.Name); ok && !from.ByValue() {
-			c.markMoved(n)
+		if isExclusiveType(from) {
+			c.checkNonTakeExclusive(inner, from, false)
 		}
 		return to
 	}
 	if from.Kind == Obj {
-		// An unbox target must be a category that can be boxed: containers, Json and bytes never went in, so `o as list<int>` or
-		// `o as Json` unboxes something that could not be boxed. This used to be reported at code generation as
-		// "%s: type tag not laid out, cannot open this box"; it looked like missing backend work, but the `as` is what needs fixing.
-		if to.Kind == List || to.Kind == Dict || to.Kind == Set || to.Kind == Json || to.Kind == Bytes || IsSystemHandle(to.Kind) || to.Kind == FuncVal {
+		if to.Kind == List || to.Kind == Dict || to.Kind == Set || to.Kind == Json || to.Kind == Bytes || to.Kind == TaggedEnum || IsSystemHandle(to.Kind) || to.Kind == FuncVal {
 			c.fail(cv.Where(), "a box cannot contain %s: it cannot be boxed or unboxed", to)
 			return errType
 		}
-		if c.isReadBorrow(cv.What) {
-			// What is unpacked is also a borrow: the handle returned still belongs to the original container or tree.
+		if hasTake {
+			if c.borrowRead[inner] {
+				c.fail(tk.Where(), "cannot apply 'take' to a read-only borrow; extract ownership with remove_at, d.take, or j.take")
+				return to
+			}
+			if !c.takeField(inner, from, tk.Where()) {
+				if n, ok := inner.(*ast.Name); ok {
+					c.markMovedTyped(n, from)
+				} else {
+					c.fail(tk.Where(), "'take' requires a mutable variable or exclusive class field")
+				}
+			}
+			return to
+		}
+		if c.isReadBorrow(inner) {
 			c.borrowRead[cv] = true
 			return to
 		}
-		if c.markFieldTaken(cv, from) {
-			return to
-		}
-		if n, ok := cv.What.(*ast.Name); ok && c.borrowed[n.Text] == "" {
-			c.markMoved(n)
+		if to.Kind == Class || to.Kind == Struct {
+			c.checkNonTakeExclusive(inner, from, false)
 		}
 		return to
+	}
+	if hasTake {
+		c.fail(tk.Where(), "'take' is only allowed when transferring ownership")
 	}
 	if enumConvert(from, to) {
 		return to
@@ -2383,6 +2824,17 @@ func (c *Checker) newExpr(n *ast.New) Type {
 		c.fail(n.Where(), "undefined type '%s'", name)
 		return errType
 	}
+	var parts []callParticipant
+	for _, f := range n.Fields {
+		if tk, isTake := f.Value.(*ast.Take); isTake {
+			if root, fp, ok := c.exprAccessPath(tk.What); ok {
+				parts = append(parts, callParticipant{pos: tk.Where(), root: root, path: fp, isTake: true})
+			}
+		} else if root, fp, ok := c.exprAccessPath(f.Value); ok {
+			parts = append(parts, callParticipant{pos: f.Value.Where(), root: root, path: fp, isTake: false})
+		}
+	}
+	c.checkTakeOverlap(parts)
 	seen := map[string]bool{}
 	for _, f := range n.Fields {
 		if seen[f.NameText] {
@@ -2399,12 +2851,7 @@ func (c *Checker) newExpr(n *ast.New) Type {
 			c.fail(f.Pos, "type %s has no field %s", name, f.NameText)
 			continue
 		}
-		// A field position follows the same rule as a container literal position:
-		// handing in a reference type transfers ownership and invalidates the original name; a value type is copied whole and the name remains an owner.
-		// The order matters: check the initialiser as an expression first, then record the handover. Reversing it makes the name check hit
-		// "already handed over" first and produce the vague "this name can no longer be written" message.
-		c.exprExpected(f.Value, want.Typ)
-		c.putInCell(f.Value, want.Typ)
+		c.checkValueTransfer(f.Value, want.Typ, false)
 	}
 	return ret
 }
@@ -2504,15 +2951,17 @@ func elemWants(want Type, kind Kind, at int) Type {
 }
 
 func (c *Checker) listLit(l *ast.ListLit, want Type) Type {
-	// The element type inside the angle brackets must be passed down. Previously this side only had a boolean "is there an expected type",
-	// so the rule "a literal in a byte position is treated as byte" could not reach the element level,
-	// and `let xs:list<byte> = [0, 255]` was inferred as list<int> and rejected.
 	elemWant := elemWants(want, List, 0)
 	var elem Type
 	for _, it := range l.Items {
-		t := c.infer(it, elemWant)
-		t = c.acceptElem(it, elemWant, t)
-		c.putInCell(it, t)
+		var t Type
+		if tk, ok := it.(*ast.Take); ok {
+			t = c.checkTakeExpr(tk, elemWant)
+		} else {
+			t = c.infer(it, elemWant)
+			t = c.acceptElem(it, elemWant, t)
+			c.checkNonTakeExclusive(it, t, false)
+		}
 		if elem.Kind == 0 || elem.Kind == ErrT {
 			elem = t
 			continue
@@ -2543,10 +2992,19 @@ func (c *Checker) mapLit(m *ast.MapLit, want Type) Type {
 	valWant := elemWants(want, Dict, 1)
 	var k, v Type
 	for _, p := range m.Pairs {
-		kt := c.acceptElem(p.Key, keyWant, c.infer(p.Key, keyWant))
-		vt := c.acceptElem(p.Value, valWant, c.infer(p.Value, valWant))
-		c.putInCell(p.Key, kt)
-		c.putInCell(p.Value, vt)
+		var kt, vt Type
+		if tk, ok := p.Key.(*ast.Take); ok {
+			kt = c.checkTakeExpr(tk, keyWant)
+		} else {
+			kt = c.acceptElem(p.Key, keyWant, c.infer(p.Key, keyWant))
+			c.checkNonTakeExclusive(p.Key, kt, false)
+		}
+		if tk, ok := p.Value.(*ast.Take); ok {
+			vt = c.checkTakeExpr(tk, valWant)
+		} else {
+			vt = c.acceptElem(p.Value, valWant, c.infer(p.Value, valWant))
+			c.checkNonTakeExclusive(p.Value, vt, false)
+		}
 		if k.Kind == 0 || k.Kind == ErrT {
 			k, v = kt, vt
 		} else if !sameType(kt, k) || !sameType(vt, v) {
@@ -2566,8 +3024,13 @@ func (c *Checker) setLit(s *ast.SetLit, want Type) Type {
 	elemWant := elemWants(want, Set, 0)
 	var e Type
 	for _, it := range s.Items {
-		t := c.acceptElem(it, elemWant, c.infer(it, elemWant))
-		c.putInCell(it, t)
+		var t Type
+		if tk, ok := it.(*ast.Take); ok {
+			t = c.checkTakeExpr(tk, elemWant)
+		} else {
+			t = c.acceptElem(it, elemWant, c.infer(it, elemWant))
+			c.checkNonTakeExclusive(it, t, false)
+		}
 		if e.Kind == 0 || e.Kind == ErrT {
 			e = t
 		} else if !sameType(t, e) {
@@ -2800,7 +3263,7 @@ var stdFuncs = map[string]stdSig{
 	// The thread group has only this member on the group name. Its result type follows the first argument, so it does not go through all of
 	// stdCall (it branches off at the top of stdCall; see threadStart in thread.go):
 	// the table entry exists only so completion and documentation can list the name; both parameter positions are marked "follow the argument".
-	"thread.start": {params: []Param{{Typ: Type{Kind: ErrT}}, {Typ: Type{Kind: ErrT}}}, ret: typeThread},
+	"thread.start": {params: []Param{{Typ: Type{Kind: ErrT}}, {Typ: Type{Kind: ErrT}, Take: true}}, ret: typeThread},
 }
 
 // stdFunc looks up a function on a group name; a false second result means "no such
@@ -2872,6 +3335,10 @@ func (c *Checker) stdCall(call *ast.Call, name string, sig stdSig) Type {
 		}
 		var got []Type
 		for _, a := range call.Args {
+			if tk, ok := a.(*ast.Take); ok {
+				c.fail(tk.Where(), "parameter does not take ownership; remove 'take'")
+				a = tk.What
+			}
 			t := c.expr(a)
 			if t.Kind == Null {
 				c.fail(a.Where(), bareNullMsg)
@@ -2905,6 +3372,10 @@ func (c *Checker) stdCall(call *ast.Call, name string, sig stdSig) Type {
 		}
 		want := sig.params[j].Typ
 		if want.Kind == ErrT {
+			if tk, ok := a.(*ast.Take); ok {
+				c.fail(tk.Where(), "parameter does not take ownership; remove 'take'")
+				a = tk.What
+			}
 			t := c.expr(a)
 			if t.Kind == Null {
 				c.fail(a.Where(), bareNullMsg)
@@ -2916,7 +3387,7 @@ func (c *Checker) stdCall(call *ast.Call, name string, sig stdSig) Type {
 			got[j] = t
 			continue
 		}
-		c.exprExpected(a, want)
+		c.argBorrow(a, want)
 		got[j] = want
 	}
 	nGot := 0

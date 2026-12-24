@@ -69,7 +69,7 @@ if (s == null) {
 }
 s = net.connect("127.0.0.1", 1, 0)
 `)
-	expectOK(t, `method pick(l:Listener):Listener {
+	expectOK(t, `method pick(take l:Listener):Listener {
     return l
 }
 `)

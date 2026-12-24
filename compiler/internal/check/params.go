@@ -320,7 +320,7 @@ func ParamLabels(key string, params []Param, vararg bool) []string {
 	return out
 }
 
-// paramLabel formats a single parameter label (`name: type = default`).
+// paramLabel formats a single parameter label (`[take ]name: type = default`).
 func paramLabel(key string, i int, p Param) string {
 	name := p.Name
 	if name == "" {
@@ -335,6 +335,9 @@ func paramLabel(key string, i int, p Param) string {
 		text = name + ": " + text
 	case name != "":
 		text = name
+	}
+	if p.Take && text != "" {
+		text = "take " + text
 	}
 	if p.Default != nil {
 		text += " = " + defaultText(p.Default)

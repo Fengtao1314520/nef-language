@@ -339,6 +339,14 @@ func buildPrint(l *L) {
 		{ir.KindClass, func() ir.Val {
 			return b.orNull(v, func() ir.Val { return b.guarded(v, func() ir.Val { return b.shape(v, desc) }) })
 		}},
+		{ir.KindTaggedEnum, func() ir.Val {
+			return b.orNull(v, func() ir.Val {
+				return b.guarded(v, func() ir.Val {
+					vd := b.variantDesc(b.ld(v, 0), desc)
+					return b.orNull(vd, func() ir.Val { return b.shape(v, vd) })
+				})
+			})
+		}},
 		// Boxed values delegate cycle/depth tracking to the unwrapped inner descriptor
 		// so boxed class/struct handles do not trigger false self-cycles on the same address.
 		{ir.KindBox, func() ir.Val {

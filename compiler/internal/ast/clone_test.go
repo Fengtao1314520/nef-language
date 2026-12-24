@@ -292,6 +292,75 @@ func collectPointers(val reflect.Value, out *[]uintptr) {
 	}
 }
 
+func TestCloneTakeNodes(t *testing.T) {
+	f := parseClone(t, `method forward(take x:Job, cb:fn(take Job):Job):Job {
+    let y:Job = take x
+    return cb(take y)
+}
+`)
+	fn := findFunc(t, f, "forward")
+	cp := ast.CloneFunc(fn)
+	if !cp.Params[0].Take {
+		t.Fatal("cloned param lost Take flag")
+	}
+	ft := cp.Params[1].Typ.(*ast.FuncType)
+	if !ft.Params[0].Take {
+		t.Fatal("cloned FuncType param lost Take flag")
+	}
+	if got, want := nodeShape(cp), nodeShape(fn); got != want {
+		t.Fatalf("cloned shape differs:\noriginal %s\ncopy %s", want, got)
+	}
+	origin := map[uintptr]bool{}
+	for _, p := range nodePointers(fn) {
+		origin[p] = true
+	}
+	for _, p := range nodePointers(cp) {
+		if origin[p] {
+			t.Fatalf("cloned Take AST shares pointer %d with original", p)
+		}
+	}
+}
+
+func TestCloneEnumAndSwitchPattern(t *testing.T) {
+	f := parseClone(t, `enum Option<T> {
+    None
+    Some(value:T)
+}
+
+method unwrap(o:Option<int>):int {
+    let x:Option<int> = Option<int>.None
+    switch (o) {
+        case Some(take v):
+            return v
+        case None:
+            return 0
+    }
+}
+`)
+	en := f.Defs[0].(*ast.Enum)
+	enCopy := ast.CloneEnum(en)
+	if got, want := nodeShape(enCopy), nodeShape(en); got != want {
+		t.Fatalf("cloned enum shape differs:\noriginal %s\ncopy %s", want, got)
+	}
+	fn := findFunc(t, f, "unwrap")
+	fnCopy := ast.CloneFunc(fn)
+	if got, want := nodeShape(fnCopy), nodeShape(fn); got != want {
+		t.Fatalf("cloned func shape differs:\noriginal %s\ncopy %s", want, got)
+	}
+	origin := map[uintptr]bool{}
+	for _, p := range nodePointers(en) {
+		origin[p] = true
+	}
+	for _, p := range nodePointers(fn) {
+		origin[p] = true
+	}
+	for _, p := range append(nodePointers(enCopy), nodePointers(fnCopy)...) {
+		if origin[p] {
+			t.Fatalf("cloned enum/pattern AST shares pointer %d with original", p)
+		}
+	}
+}
+
 func parseClone(t *testing.T, src string) *ast.File {
 	t.Helper()
 	toks, err := lexer.Lex(src)

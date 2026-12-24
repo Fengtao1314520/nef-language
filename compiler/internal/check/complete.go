@@ -83,7 +83,7 @@ func MembersOn(receiver string, t Type, f *Facts) []Member {
 			out = append(out, Member{Name: name, Detail: SigText(name, containerGroup(t.Kind)+"."+name, mm.sig.Params, mm.sig.Ret, false)})
 		}
 		return sorted(out)
-	case Struct, Class, Iface, Enum:
+	case Struct, Class, Iface, Enum, TaggedEnum:
 		if t.Kind == Struct && t.Name == "Response" {
 			out := make([]Member, 0, 2)
 			for _, name := range stdMemberNames {
@@ -98,7 +98,7 @@ func MembersOn(receiver string, t Type, f *Facts) []Member {
 		if f == nil {
 			return nil
 		}
-		if t.Kind == Enum {
+		if t.Kind == Enum || t.Kind == TaggedEnum {
 			return enumValues(t, f)
 		}
 		return typeMembers(t, f)
@@ -202,6 +202,25 @@ func typeMembers(t Type, f *Facts) []Member {
 }
 
 func enumValues(t Type, f *Facts) []Member {
+	if te, ok := f.TaggedEnums[t.Name]; ok {
+		out := make([]Member, 0, len(te.Variants))
+		for _, v := range te.Variants {
+			if len(v.Fields) == 0 {
+				out = append(out, Member{Name: v.Name, Detail: v.Name + ": " + t.String(), Field: true})
+				continue
+			}
+			parts := make([]string, 0, len(v.Fields))
+			for _, fl := range v.Fields {
+				parts = append(parts, fl.Name+": "+fl.Typ.String())
+			}
+			out = append(out, Member{
+				Name:   v.Name,
+				Detail: v.Name + "(" + strings.Join(parts, ", ") + "): " + t.String(),
+				Field:  false,
+			})
+		}
+		return sorted(out)
+	}
 	prefix := t.Name + "."
 	var out []Member
 	for key, v := range f.EnumVals {

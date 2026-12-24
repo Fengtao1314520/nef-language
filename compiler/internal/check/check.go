@@ -72,6 +72,7 @@ const (
 	Class
 	Iface
 	Enum
+	TaggedEnum // Tagged data enum (`enum Option<T> { None; Some(value:T) }`), heap-allocated with discriminant tag.
 	List
 	Dict
 	Set
@@ -154,9 +155,10 @@ func (k Kind) String() string {
 
 // Type represents a resolved static type.
 type Type struct {
-	Kind Kind
-	Name string
-	Args []Type
+	Kind      Kind
+	Name      string
+	Args      []Type
+	ParamTake []bool // For FuncVal only: parallel to Args[1:], true when parameter requires `take`.
 }
 
 func (t Type) String() string {
@@ -172,7 +174,7 @@ func (t Type) String() string {
 			return "Thread"
 		}
 		return "Thread<" + t.Args[0].String() + ">"
-	case Struct, Class, Iface, Enum:
+	case Struct, Class, Iface, Enum, TaggedEnum:
 		if len(t.Args) > 0 {
 			return instanceDisplay(t.Name, t.Args)
 		}
@@ -187,12 +189,23 @@ func (t Type) String() string {
 	}
 }
 
+// paramTake reports whether parameter index i (0-based) of a FuncVal type is declared `take`.
+func (t Type) paramTake(i int) bool {
+	return i >= 0 && i < len(t.ParamTake) && t.ParamTake[i]
+}
+
+// IsParamTake reports whether parameter index i (0-based) of a FuncVal type is declared `take`.
+func (t Type) IsParamTake(i int) bool { return t.paramTake(i) }
+
 // funcText formats a function value type as `fn(int,string):int` (omitting `:Ret` when void).
 func (t Type) funcText() string {
 	out := "fn("
 	for i, p := range t.Args[1:] {
 		if i > 0 {
 			out += ","
+		}
+		if t.paramTake(i) {
+			out += "take "
 		}
 		out += p.String()
 	}
@@ -207,6 +220,19 @@ func (t Type) funcText() string {
 func funcTypeOf(ret Type, params []Type) Type {
 	args := []Type{ret}
 	return Type{Kind: FuncVal, Name: "fn", Args: append(args, params...)}
+}
+
+// funcTypeOfTake constructs a FuncVal type with per-parameter `take` modifiers.
+func funcTypeOfTake(ret Type, params []Type, takes []bool) Type {
+	args := []Type{ret}
+	var pt []bool
+	for _, tk := range takes {
+		if tk {
+			pt = append([]bool(nil), takes...)
+			break
+		}
+	}
+	return Type{Kind: FuncVal, Name: "fn", Args: append(args, params...), ParamTake: pt}
 }
 
 // funcRetOf extracts the return type of a FuncVal type (or NoRet if absent).
@@ -232,6 +258,22 @@ func (t Type) Key() string {
 			return "Thread"
 		}
 		return "Thread<" + t.Args[0].Key() + ">"
+	case FuncVal:
+		out := "fn("
+		for i, p := range t.Args[1:] {
+			if i > 0 {
+				out += ","
+			}
+			if t.paramTake(i) {
+				out += "take "
+			}
+			out += p.Key()
+		}
+		out += ")"
+		if len(t.Args) > 0 && t.Args[0].Kind != NoRet {
+			out += ":" + t.Args[0].Key()
+		}
+		return out
 	default:
 		if t.Name != "" {
 			return t.Name
@@ -311,7 +353,7 @@ func (t Type) HasFuncInside() bool {
 // Nullable reports whether t is a reference or handle type that may hold `null`.
 func (t Type) Nullable() bool {
 	switch t.Kind {
-	case Str, Obj, Class, Iface, List, Dict, Set, Json, Bytes, Socket, Listener, Process, Thread, HttpStream, FileReader:
+	case Str, Obj, Class, Iface, TaggedEnum, List, Dict, Set, Json, Bytes, Socket, Listener, Process, Thread, HttpStream, FileReader:
 		return true
 	}
 	return false
@@ -387,6 +429,12 @@ type Facts struct {
 	// Packages maps NameKey(file, alias) to the bound package root.
 	Packages map[string]string
 	Fields   map[string][]FieldInfo // Canonical type name -> flattened field layout.
+	// TaggedEnums records variant layouts (0-based tag, aligned payload field offsets, sizes) for tagged data enums.
+	TaggedEnums map[string]TaggedEnumInfo
+	// CasePatterns records resolved variant tags and synthetic binding declarations for destructuring switch cases.
+	CasePatterns map[*ast.Case]CasePatternFact
+	// LabelTags records the 0-based variant tag for unit-variant switch labels on tagged enums.
+	LabelTags map[ast.Expr]int64
 	// Instances records monomorphized generic struct/class instances for lowering.
 	Instances map[string]Instance
 	// InstFuncs records monomorphized generic functions and methods for lowering.
@@ -420,6 +468,7 @@ type Facts struct {
 // DeclOwnership consolidates compile-time ownership transfer, return-through, and
 // runtime borrow-table decisions for a single variable or parameter declaration node.
 type DeclOwnership struct {
+	Take         bool  // True if this parameter declaration explicitly takes ownership (`take`).
 	Moved        bool  // True if ownership was transferred out on at least one path.
 	Outs         int   // Count of static ownership-transfer sites.
 	Handoff      []any // Callee parameter nodes receiving ownership transfers from this node.
@@ -490,6 +539,21 @@ func (f *Facts) IsParamBorrow(p *ast.Param) bool {
 	return d != nil && d.ParamBorrow
 }
 
+// IsTakeParam reports whether parameter p is declared with `take` ownership transfer.
+func (f *Facts) IsTakeParam(p *ast.Param) bool {
+	if p == nil {
+		return false
+	}
+	if p.Take {
+		return true
+	}
+	if f == nil {
+		return false
+	}
+	d := f.Ownership.Decls[p]
+	return d != nil && d.Take
+}
+
 // ParamWriteSummary returns the names of mutated mutable-reference parameters for callable key,
 // and reports whether the callable declares any mutable reference parameter at all.
 func (f *Facts) ParamWriteSummary(key string) (mutated []string, hasMutableRef bool) {
@@ -502,7 +566,7 @@ func (f *Facts) ParamWriteSummary(key string) (mutated []string, hasMutableRef b
 	}
 	writes := f.Writes[key]
 	for i, p := range sg.Params {
-		if p.Typ.ByValue() || p.Typ.Kind == Str || IsSystemHandle(p.Typ.Kind) {
+		if p.Take || p.Typ.ByValue() || p.Typ.Kind == Str || IsSystemHandle(p.Typ.Kind) {
 			continue
 		}
 		hasMutableRef = true
@@ -560,9 +624,10 @@ type Bind struct {
 type CallKind uint8
 
 const (
-	CallUser  CallKind = iota // User-defined function or method.
-	CallStd                   // Built-in function or method.
-	CallValue                 // Indirect call through a `FuncVal` variable or field.
+	CallUser     CallKind = iota // User-defined function or method.
+	CallStd                      // Built-in function or method.
+	CallValue                    // Indirect call through a `FuncVal` variable or field.
+	CallEnumCtor                 // Tagged-enum payload variant constructor (`Enum.Variant(...)`).
 )
 
 // CallRef records the resolved callee target of an `*ast.Call`.
@@ -633,9 +698,12 @@ func newFacts() *Facts {
 		TmplSigs:   map[*ast.Func]Signature{},
 		Declared:   map[string]Declared{},
 		Imported:   map[string]ImportedName{},
-		Packages:   map[string]string{},
-		Fields:     map[string][]FieldInfo{},
-		Instances:  map[string]Instance{},
+		Packages:     map[string]string{},
+		Fields:       map[string][]FieldInfo{},
+		TaggedEnums:  map[string]TaggedEnumInfo{},
+		CasePatterns: map[*ast.Case]CasePatternFact{},
+		LabelTags:    map[ast.Expr]int64{},
+		Instances:    map[string]Instance{},
 		InstFuncs:  map[string]InstFunc{},
 		TopValues:  map[string]TopValue{},
 		PkgValues:  map[ast.Expr]*ast.Decl{},
@@ -661,7 +729,7 @@ func RunWithFacts(p *Program, wantFacts bool) ([]Error, *Facts) {
 	if wantFacts {
 		facts = newFacts()
 	}
-	c := &Checker{prog: p, types: map[string]*typeInfo{}, typeAlias: map[string]*typeAliasInfo{}, funcs: map[string]funcInfo{},
+	c := &Checker{prog: p, types: map[string]*typeInfo{}, taggedEnums: map[string]TaggedEnumInfo{}, typeAlias: map[string]*typeAliasInfo{}, funcs: map[string]funcInfo{},
 		vars: map[string]Type{}, moved: map[string]moveInfo{}, narrow: map[string]narrowFact{},
 		writes: map[string][]bool{}, writeRecv: map[string]bool{}, writeRecvFields: map[string]map[string]bool{},
 		pureReadLeaf: map[string]bool{},
@@ -683,7 +751,6 @@ func RunWithFacts(p *Program, wantFacts bool) ([]Error, *Facts) {
 		c.file = f
 		c.collect(f)
 	}
-	c.noteThreadEntries(order)
 	c.summarizeWrites()
 	for _, f := range order {
 		c.file = f
@@ -842,6 +909,7 @@ type funcInfo struct {
 type Param struct {
 	Name    string
 	Typ     Type
+	Take    bool       // True when declared with `take` ownership transfer.
 	Default ast.Expr   // Optional default value expression, or nil.
 	Node    *ast.Param // Source AST parameter node for user-defined callables (nil for built-ins).
 }
@@ -962,6 +1030,7 @@ type Checker struct {
 	errs        []Error
 	warns       []Error
 	types       map[string]*typeInfo
+	taggedEnums map[string]TaggedEnumInfo
 	typeAlias   map[string]*typeAliasInfo
 	funcs       map[string]funcInfo
 	vars        map[string]Type
@@ -981,7 +1050,6 @@ type Checker struct {
 	hoistedDecl     map[*ast.Decl]bool
 	shared          map[string]bool
 	borrowed        map[string]string
-	threadTake      map[*ast.Param]bool
 	inTypeTest      bool
 	borrowRead      map[ast.Expr]bool
 	scopes          []scope
@@ -1203,7 +1271,7 @@ func (c *Checker) collect(f *ast.File) {
 				c.fail(def.Where(), "'%s' is already defined", def.NameText)
 				continue
 			}
-			c.types[k] = &typeInfo{file: f, name: k, kind: Enum, enum: def}
+			c.types[k] = &typeInfo{file: f, name: k, kind: enumKindOf(def), enum: def, typeParams: def.TypeParams}
 		case *ast.TypeAlias:
 			c.checkName(def.NameText, def.Where())
 			k := c.key(def.NameText)
@@ -1322,10 +1390,11 @@ func (c *Checker) checkImports(f *ast.File) {
 					}
 					c.imported[local] = ImportedName{Kind: Iface, TypeNm: nm.Name, From: target, Name: local, At: nm.Where()}
 				case *ast.Enum:
+					ek := enumKindOf(def)
 					if _, dup := c.types[c.key(local)]; !dup {
-						c.types[c.key(local)] = &typeInfo{file: g, name: canon, kind: Enum, enum: def}
+						c.types[c.key(local)] = &typeInfo{file: g, name: canon, kind: ek, enum: def, typeParams: def.TypeParams}
 					}
-					c.imported[local] = ImportedName{Kind: Enum, TypeNm: nm.Name, From: target, Name: local, At: nm.Where()}
+					c.imported[local] = ImportedName{Kind: ek, TypeNm: nm.Name, From: target, Name: local, At: nm.Where()}
 				case *ast.TypeAlias:
 					if _, dup := c.types[c.key(local)]; !dup {
 						if _, isAlias := c.typeAlias[c.key(local)]; !isAlias {
@@ -1765,7 +1834,7 @@ func (c *Checker) signatureOf(m *ast.Func) methodSig {
 	sig := methodSig{Name: m.NameText, Ret: c.retOf(m), Pos: m.Where()}
 	for _, p := range m.Params {
 		sig.Params = append(sig.Params, Param{Name: p.NameText, Typ: c.resolveType(p.Typ, p.Pos),
-			Default: p.Default, Node: p})
+			Take: p.Take, Default: p.Default, Node: p})
 	}
 	return sig
 }
@@ -1866,10 +1935,12 @@ func (c *Checker) resolveType(t ast.Type, where ast.Pos) Type {
 			c.checkTypeUsable(ret, ft.Where())
 		}
 		params := make([]Type, 0, len(ft.Params))
+		takes := make([]bool, 0, len(ft.Params))
 		for _, p := range ft.Params {
 			params = append(params, c.resolveType(p.Typ, ft.Where()))
+			takes = append(takes, p.Take)
 		}
-		fv := funcTypeOf(ret, params)
+		fv := funcTypeOfTake(ret, params, takes)
 		c.checkTypeUsable(fv, ft.Where())
 		return fv
 	}
@@ -1943,6 +2014,9 @@ func (c *Checker) resolveType(t ast.Type, where ast.Pos) Type {
 		return errType
 	}
 	if len(info.typeParams) > 0 {
+		if info.kind == TaggedEnum {
+			return c.instantiateEnum(info, nt, nt.Where())
+		}
 		return c.instantiate(info, nt, nt.Where())
 	}
 	if len(nt.Args) > 0 {

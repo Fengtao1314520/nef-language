@@ -25,21 +25,21 @@ func handoverErr(t *testing.T, errs []Error) Error {
 }
 
 func TestHandoverRelatedIsFirstHandoverSite(t *testing.T) {
-	const src = "class Bag {\n    n:int\n}\nlet b:Bag = new Bag(n: 1)\nlet keep:list<Bag> = [b]\nconsole.print(b)\n"
+	const src = "class Bag {\n    n:int\n}\nlet b:Bag = new Bag(n: 1)\nlet keep:list<Bag> = [take b]\nconsole.print(b)\n"
 	errs := Run(&Program{Files: []*ast.File{mustFile(t, "t.nf", src)}, Entry: "t.nf"})
 	e := handoverErr(t, errs)
 	if e.Line != 6 || e.Col != 15 {
-		t.Fatalf("非法复用点应在 6:15，得到 %d:%d", e.Line, e.Col)
+		t.Fatalf("expected illegal reuse at 6:15, got %d:%d", e.Line, e.Col)
 	}
 	if len(e.Related) != 1 {
-		t.Fatalf("应有一个初次交出点，得到 %d 个：%+v", len(e.Related), e.Related)
+		t.Fatalf("expected 1 related handover site, got %d: %+v", len(e.Related), e.Related)
 	}
 	r := e.Related[0]
-	if r.File != "t.nf" || r.Line != 5 || r.Col != 23 {
-		t.Fatalf("初次交出点应在 t.nf:5:23，得到 %+v", r)
+	if r.File != "t.nf" || r.Line != 5 || r.Col != 28 {
+		t.Fatalf("expected first handover site at t.nf:5:28, got %+v", r)
 	}
 	if r.Msg != "'b' was handed out here" {
-		t.Fatalf("附带说明不对：%q", r.Msg)
+		t.Fatalf("unexpected related message: %q", r.Msg)
 	}
 }
 
@@ -68,19 +68,19 @@ func TestHandoverRelatedAcrossFiles(t *testing.T) {
 
 func TestHandoverRelatedBothBranches(t *testing.T) {
 	const src = "class Bag {\n    n:int\n}\nlet b:Bag = new Bag(n: 1)\n" +
-		"if (true) {\n    let keep:list<Bag> = [b]\n    console.print(length(keep))\n" +
-		"} else {\n    let more:list<Bag> = [b]\n    console.print(length(more))\n}\nconsole.print(b)\n"
+		"if (true) {\n    let keep:list<Bag> = [take b]\n    console.print(length(keep))\n" +
+		"} else {\n    let more:list<Bag> = [take b]\n    console.print(length(more))\n}\nconsole.print(b)\n"
 	e := handoverErr(t, Run(&Program{Files: []*ast.File{mustFile(t, "t.nf", src)}, Entry: "t.nf"}))
 	if len(e.Related) != 2 {
-		t.Fatalf("两个分支各交出一次，应有两个位置，得到 %d 个：%+v", len(e.Related), e.Related)
+		t.Fatalf("expected 2 related handover sites, got %d: %+v", len(e.Related), e.Related)
 	}
-	want := map[string]bool{"t.nf:6:27": true, "t.nf:9:27": true}
+	want := map[string]bool{"t.nf:6:32": true, "t.nf:9:32": true}
 	for _, r := range e.Related {
 		key := r.File + ":" + itoa(r.Line) + ":" + itoa(r.Col)
 		delete(want, key)
 	}
 	if len(want) != 0 {
-		t.Fatalf("分支交出点不匹配，还剩 %v；实际 %+v", want, e.Related)
+		t.Fatalf("branch handover sites mismatch, remaining %v; got %+v", want, e.Related)
 	}
 }
 

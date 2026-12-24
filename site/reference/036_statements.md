@@ -46,7 +46,7 @@ xs[0][0] = 7       // 报：cannot mutate nested reference through borrowed cont
 let xs:list<list<int>> = [[1, 2]]
 let row:list<int> = xs.remove_at(0)
 row[0] = 7
-xs.add(row)
+xs.add(take row)
 console.print(xs[0][0], length(xs))   // 7 1
 ```
 
@@ -82,17 +82,18 @@ if (x > 0) {
 
 ## switch
 
-可以作为判定对象的类型有六种：`enum`、`int`、`byte`、`unicode`、`boolean`、`string`。
+可以作为判定对象的类型包括纯整数 `enum`、带数据 `enum`、`int`、`byte`、`unicode`、`boolean`、`string`。
 
 | 规则 | 内容 |
 | --- | --- |
-| 标签 | 必须是常量或者 `const` 的值：数字、`enum` 成员、`true` 与 `false`、带负号的数。变量不支持，`null` 也不支持（能判定的六种类型都取不到它），区间（`0` 到 `10`）同样不支持 |
+| 标签 | 标量与纯整数枚举的标签必须是常量或者 `const` 的值；带数据枚举的分支写无载荷变体名（如 `case Pending:`）或载荷解构模式（如 `case Failed(code, msg):`、`case Ok(take d):`），`case` 与 `take` 均为上下文关键字 |
 | 贯穿 | 没有。分支执行完不会继续执行下一个分支，不需要书写跳出语句 |
-| 并列标签 | 一个分支可以书写多个标签：`Day.mon, Day.tue { }` |
-| 重复 | 同一个标签写两遍是编译错误 |
-| `enum` | 成员必须列全，漏掉一个又没写 `default` 是编译错误 |
+| 并列标签 | 标量/无载荷分支可以并列多个标签：`Day.mon, Day.tue { }` |
+| 重复与死分支 | 重复匹配同一分支、已覆盖全部分支后仍有 `default`、或 `default` 后仍有分支，均为编译错误 |
+| `enum` 穷尽性 | 成员/变体必须列全，漏掉且无 `default` 时编译报错（带数据枚举会直接列出缺失变体名） |
+| 载荷绑定与 `take` | 解构绑定的变量作用域仅限当前分支；默认借用不破坏原枚举变量，写 `case Ok(take d):` 则按 `#7` 规则移出该载荷资源并使原变量在移交路径上失效 |
 | `boolean` | 列全 `true`、`false` 之后再写一个执行不到的 `default` 是编译错误 |
-| 视为正常结束 | 分支在每条路径上都 `return`，加上标签已列全，函数就不必再写 `default` 或者函数末尾的 `return` |
+| 视为正常结束 | 分支在每条路径上都 `return`，加上标签/变体已列全，函数就不必再写 `default` 或者函数末尾的 `return` |
 
 ## 运算顺序
 

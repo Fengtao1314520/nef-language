@@ -18,6 +18,8 @@
 package check
 
 import (
+	"strings"
+
 	"neflang.org/nf/internal/ast"
 )
 
@@ -58,7 +60,17 @@ func (c *Checker) stmt(s ast.Stmt) {
 		c.exprExpected(st.Cond, typeBool)
 		saved := c.pushNarrow()
 		c.noteNarrow(st.Cond)
-		c.loopBody(st.Body)
+		c.loopDepth++
+		enter := c.snapshotMoved()
+		out := c.snapshotMoved()
+		c.runBranch(enter, st.Body, out)
+		if movedExpanded(enter, out) {
+			c.moved = c.snapshotOf(out)
+			c.exprExpected(st.Cond, typeBool)
+			c.runBranch(out, st.Body, out)
+		}
+		c.moved = out
+		c.loopDepth--
 		c.popNarrow(saved)
 		c.clearAssignedNarrow(st.Body)
 	case *ast.For:
@@ -96,14 +108,15 @@ func (c *Checker) stmt(s ast.Stmt) {
 			if st.TraceName != "" {
 				c.declare(st.TraceName, typeStr, st.Where())
 			}
-			c.runBranch(enter, st.Catch, out)
+			c.runBranch(out, st.Catch, out)
 			c.closeScope()
 		}
 		// `finally` runs in an independent scope (catch bindings are out of scope) and
 		// cannot override active control-flow exits via return, break, or continue.
+		// Any variable moved in `try` or `catch` may already be invalid when `finally` runs.
 		if st.HasFinally {
 			c.finallyDepth++
-			c.runBranch(enter, st.Finally, out)
+			c.runBranch(out, st.Finally, out)
 			c.finallyDepth--
 		}
 		c.moved = out
@@ -172,6 +185,16 @@ func (c *Checker) snapshotMoved() map[string]moveInfo {
 	return c.snapshotOf(c.moved)
 }
 
+// movedExpanded reports whether any variable became moved in after that was not moved in before.
+func movedExpanded(before, after map[string]moveInfo) bool {
+	for k, v := range after {
+		if v.moved && !before[k].moved {
+			return true
+		}
+	}
+	return false
+}
+
 // mergeMoved folds variables newly moved inside a branch into before.
 func (c *Checker) mergeMoved(before map[string]moveInfo) {
 	for k, v := range c.moved {
@@ -202,8 +225,7 @@ func (c *Checker) declStmt(d *ast.Decl) {
 		c.fail(d.Where(), "'const' requires a value type or string, got %s", t)
 	}
 	if d.Value != nil {
-		c.exprExpected(d.Value, t)
-		c.takeFrom(d.Value, t)
+		c.checkValueTransfer(d.Value, t, false)
 	}
 	if d.IsConst {
 		c.consts[d.NameText] = true
@@ -230,15 +252,13 @@ func (c *Checker) assignStmt(a *ast.Assign) {
 			c.fail(a.Where(), "cannot assign to index of immutable string")
 		case List:
 			c.exprExpected(target.At, typeInt)
-			c.exprExpected(a.Value, base.Args[0])
-			c.transferOut(base, target, a.Value)
+			c.checkValueTransfer(a.Value, base.Args[0], false)
 		case Bytes:
 			c.exprExpected(target.At, typeInt)
 			c.exprExpected(a.Value, typeByte)
 		case Dict:
 			c.exprExpected(target.At, base.Args[0])
-			c.exprExpected(a.Value, base.Args[1])
-			c.transferOut(base, target, a.Value)
+			c.checkValueTransfer(a.Value, base.Args[1], false)
 		case Json:
 			at := c.expr(target.At)
 			if at.Kind != ErrT && at.Kind != Str && at.Kind != Int {
@@ -255,8 +275,7 @@ func (c *Checker) assignStmt(a *ast.Assign) {
 			return
 		}
 		if m.kind == memberField {
-			c.exprExpected(a.Value, m.typ)
-			c.takeFrom(a.Value, m.typ)
+			c.checkValueTransfer(a.Value, m.typ, false)
 			return
 		}
 		if subj, isPkgConst := c.pkgConstRead(target); isPkgConst {
@@ -275,9 +294,6 @@ func (c *Checker) assignStmt(a *ast.Assign) {
 			c.fail(target.Where(), "cannot assign to function '%s'", target.Text)
 			return
 		}
-		if !c.usable(target, v.typ) {
-			return
-		}
 		if c.isConstName(target.Text) {
 			c.fail(target.Where(), "cannot assign to const '%s'", target.Text)
 			return
@@ -288,8 +304,7 @@ func (c *Checker) assignStmt(a *ast.Assign) {
 			param, _ := v.node.(*ast.Param)
 			c.facts.Binds[target] = Bind{By: v.by, Global: depth == 0, Decl: decl, Param: param, Typ: v.typ, At: v.pos}
 		}
-		c.exprExpected(a.Value, v.typ)
-		c.takeFrom(a.Value, v.typ)
+		c.checkValueTransfer(a.Value, v.typ, false)
 		c.moved[target.Text] = moveInfo{}
 		delete(c.narrow, target.Text)
 		return
@@ -399,10 +414,12 @@ func (c *Checker) forStmt(f *ast.For) {
 	savedNarrow := c.pushNarrow()
 	enter := c.snapshotMoved()
 	out := c.snapshotMoved()
-	// Check the loop body twice to catch values moved on the first iteration and reused on the next.
+	// Check the loop body twice when any outer variable becomes moved inside the loop.
 	c.runBranch(enter, f.Body, out)
-	c.moved = out
-	c.runBranch(out, f.Body, out)
+	if movedExpanded(enter, out) {
+		c.moved = out
+		c.runBranch(out, f.Body, out)
+	}
 	c.moved = out
 	c.popNarrow(savedNarrow)
 	c.clearAssignedNarrow(f.Body)
@@ -436,10 +453,34 @@ func (c *Checker) switchStmt(s *ast.Switch) {
 	if msg := switchable(head); msg != "" {
 		c.fail(s.Where(), "%s", msg)
 	}
+	// Reject duplicate `default` and any case branch written after `default`.
+	seenDefault := false
+	for _, cs := range s.Cases {
+		isDef := cs.Labels == nil && cs.Pattern == nil
+		if isDef {
+			if seenDefault {
+				c.fail(cs.Pos, "duplicate 'default' branch in switch")
+			}
+			seenDefault = true
+			continue
+		}
+		if seenDefault {
+			c.fail(cs.Pos, "unreachable branch after 'default' in switch")
+		}
+	}
+	if head.Kind == TaggedEnum {
+		c.switchTaggedEnum(s, head)
+		return
+	}
 	seen := map[string]bool{}
 	enter := c.snapshotMoved()
 	out := c.snapshotMoved()
 	for _, cs := range s.Cases {
+		if cs.Pattern != nil {
+			c.fail(cs.Pattern.Pos, "variant destructuring pattern requires a tagged enum switch expression, got %s", head)
+			c.runBranch(enter, cs.Body, out)
+			continue
+		}
 		for _, l := range cs.Labels {
 			if !c.labelIsConstant(l) {
 				c.fail(l.Where(), "switch case label must be a literal, const, or enum member")
@@ -462,6 +503,13 @@ func (c *Checker) switchStmt(s *ast.Switch) {
 		}
 		if len(seen) >= want {
 			c.covered[s] = true
+			if s.HasDefault {
+				for _, cs := range s.Cases {
+					if cs.Labels == nil && cs.Pattern == nil {
+						c.fail(cs.Pos, "unreachable 'default' branch in exhaustive switch on enum '%s'", bareName(head.Name))
+					}
+				}
+			}
 		}
 	}
 	if head.Kind == Bool && allBoolLabels(s.Cases) {
@@ -476,6 +524,201 @@ func (c *Checker) switchStmt(s *ast.Switch) {
 				c.fail(cs.Pos, "unreachable 'default' branch in exhaustive boolean switch")
 			}
 		}
+	}
+}
+
+func (c *Checker) switchTaggedEnum(s *ast.Switch, head Type) {
+	te, ok := c.taggedEnumInfo(head.Name)
+	if !ok {
+		return
+	}
+	byName := map[string]*EnumVariantInfo{}
+	for i := range te.Variants {
+		byName[te.Variants[i].Name] = &te.Variants[i]
+	}
+	seen := map[string]bool{}
+	enter := c.snapshotMoved()
+	out := c.snapshotMoved()
+
+	for _, cs := range s.Cases {
+		if cs.Labels == nil && cs.Pattern == nil {
+			// `default` branch
+			if len(seen) >= len(te.Variants) {
+				c.fail(cs.Pos, "unreachable 'default' branch in exhaustive switch on enum '%s'", bareName(head.Name))
+			}
+			c.runBranch(enter, cs.Body, out)
+			continue
+		}
+		if cs.Pattern != nil {
+			pat := cs.Pattern
+			if pat.EnumName != "" {
+				dn, _, found := c.typeNameFor(pat.EnumName, pat.Pos)
+				baseHead := head.Name
+				if idx := strings.IndexByte(baseHead, '<'); idx >= 0 {
+					baseHead = baseHead[:idx]
+				}
+				if !found || (dn != head.Name && dn != baseHead) {
+					c.fail(pat.Pos, "pattern qualifier '%s' does not match switch enum '%s'", pat.EnumName, head)
+				}
+			}
+			v, exists := byName[pat.Variant]
+			if !exists {
+				c.fail(pat.Pos, "enum '%s' has no variant '%s'", head, pat.Variant)
+				c.runBranch(enter, cs.Body, out)
+				continue
+			}
+			if len(v.Fields) == 0 {
+				c.fail(pat.Pos, "unit variant '%s.%s' has no payload fields to destructure", bareName(head.Name), v.Name)
+				c.runBranch(enter, cs.Body, out)
+				continue
+			}
+			if seen[v.Name] {
+				c.fail(pat.Pos, "duplicate switch case for variant '%s'", v.Name)
+			}
+			seen[v.Name] = true
+			if len(pat.Bindings) != len(v.Fields) {
+				c.fail(pat.Pos, "variant '%s.%s' has %d payload field(s), got %d binding(s)",
+					bareName(head.Name), v.Name, len(v.Fields), len(pat.Bindings))
+				c.runBranch(enter, cs.Body, out)
+				continue
+			}
+			hasTake := false
+			for _, b := range pat.Bindings {
+				if b.Take {
+					hasTake = true
+					break
+				}
+			}
+			if hasTake && c.isReadBorrow(s.Head) {
+				c.fail(pat.Pos, "cannot 'take' payload from a read-only borrow in switch")
+			}
+			c.runTaggedPatternBranch(enter, s.Head, head, cs, v, hasTake, out)
+			continue
+		}
+		// Unit variant label(s)
+		for _, l := range cs.Labels {
+			vName := ""
+			switch x := l.(type) {
+			case *ast.Name:
+				vName = x.Text
+			case *ast.Member:
+				if n, ok := x.What.(*ast.Name); ok {
+					dn, _, found := c.typeNameFor(n.Text, x.Where())
+					baseHead := head.Name
+					if idx := strings.IndexByte(baseHead, '<'); idx >= 0 {
+						baseHead = baseHead[:idx]
+					}
+					if !found || (dn != head.Name && dn != baseHead) {
+						c.fail(x.Where(), "case label qualifier '%s' does not match switch enum '%s'", n.Text, head)
+					}
+				}
+				vName = x.NameText
+			default:
+				c.fail(l.Where(), "switch case label on tagged enum '%s' must be a variant name", head)
+				continue
+			}
+			v, exists := byName[vName]
+			if !exists {
+				c.fail(l.Where(), "enum '%s' has no variant '%s'", head, vName)
+				continue
+			}
+			if len(v.Fields) > 0 {
+				c.fail(l.Where(), "payload variant '%s.%s' must bind its %d field(s) in switch",
+					bareName(head.Name), v.Name, len(v.Fields))
+				continue
+			}
+			if seen[v.Name] {
+				c.fail(l.Where(), "duplicate switch case for variant '%s'", v.Name)
+			}
+			seen[v.Name] = true
+			if c.facts != nil {
+				c.facts.Types[l] = head
+				c.facts.LabelTags[l] = v.Tag
+			}
+		}
+		c.runBranch(enter, cs.Body, out)
+	}
+	c.moved = out
+
+	if len(seen) < len(te.Variants) && !s.HasDefault {
+		var missing []string
+		for _, v := range te.Variants {
+			if !seen[v.Name] {
+				missing = append(missing, v.Name)
+			}
+		}
+		c.fail(s.Where(), "non-exhaustive switch on enum '%s'; missing variant(s): %s",
+			head, strings.Join(missing, ", "))
+	}
+	if len(seen) >= len(te.Variants) {
+		c.covered[s] = true
+	}
+}
+
+func (c *Checker) runTaggedPatternBranch(enter map[string]moveInfo, headExpr ast.Expr, head Type, cs *ast.Case, v *EnumVariantInfo, hasTake bool, out map[string]moveInfo) {
+	c.moved = c.snapshotOf(enter)
+	savedNarrow := c.pushNarrow()
+	c.openScope()
+
+	// If any binding uses `take` on a named scrutinee variable, mark the scrutinee moved
+	// on this arm so it cannot be read in a partially moved state inside or after the switch.
+	if hasTake {
+		if n, ok := headExpr.(*ast.Name); ok && !c.isReadBorrow(headExpr) {
+			c.markMovedTyped(n, head)
+		}
+	}
+
+	fact := CasePatternFact{
+		EnumName:    head.Name,
+		VariantName: v.Name,
+		VariantTag:  v.Tag,
+		Bindings:    make([]CaseBindingFact, 0, len(cs.Pattern.Bindings)),
+	}
+	borrowedNames := make([]string, 0, len(cs.Pattern.Bindings))
+	seenBind := map[string]bool{}
+	for i, b := range cs.Pattern.Bindings {
+		c.checkName(b.NameText, b.Pos)
+		if seenBind[b.NameText] {
+			c.fail(b.Pos, "duplicate pattern binding '%s'", b.NameText)
+		}
+		seenBind[b.NameText] = true
+		ft := v.Fields[i].Typ
+		decl := &ast.Decl{Pos: b.Pos, NameText: b.NameText}
+		c.declareNode(b.NameText, ft, b.Pos, decl)
+		c.moved[b.NameText] = moveInfo{}
+		if !b.Take && isExclusiveType(ft) {
+			c.borrowed[b.NameText] = borrowLoop
+			borrowedNames = append(borrowedNames, b.NameText)
+		}
+		fact.Bindings = append(fact.Bindings, CaseBindingFact{
+			Decl:     decl,
+			FieldOff: v.Fields[i].Off,
+			Typ:      ft,
+			Take:     b.Take,
+		})
+	}
+	if c.facts != nil {
+		c.facts.CasePatterns[cs] = fact
+	}
+
+	for _, st := range cs.Body {
+		c.stmt(st)
+	}
+	for _, nm := range borrowedNames {
+		delete(c.borrowed, nm)
+	}
+	c.closeScope()
+	c.popNarrow(savedNarrow)
+	for k, mv := range c.moved {
+		if !mv.moved || enter[k].moved {
+			continue
+		}
+		merged := out[k]
+		merged.moved = true
+		for _, r := range mv.origins {
+			merged.addOrigin(r)
+		}
+		out[k] = merged
 	}
 }
 
@@ -520,15 +763,18 @@ func (c *Checker) returnStmt(r *ast.Return) {
 		c.fail(r.Where(), "function '%s' must return a value of type %s", c.curFunc.fn.NameText, want)
 		return
 	}
-	c.exprExpected(r.Val, want)
-	c.takeFrom(r.Val, want)
+	c.checkValueTransfer(r.Val, want, true)
 	if c.facts == nil {
 		return
 	}
 	for _, p := range c.curFunc.fn.Params {
 		c.facts.Ownership.decl(p).ValueReturns++
 	}
-	if n, ok := r.Val.(*ast.Name); ok {
+	retExpr := r.Val
+	if tk, ok := retExpr.(*ast.Take); ok {
+		retExpr = tk.What
+	}
+	if n, ok := retExpr.(*ast.Name); ok {
 		if b, ok := c.facts.Binds[n]; ok && b.Param != nil {
 			c.facts.Ownership.decl(b.Param).HandBack++
 		}
@@ -537,7 +783,7 @@ func (c *Checker) returnStmt(r *ast.Return) {
 
 func switchable(t Type) string {
 	switch t.Kind {
-	case Enum, Int, Byte, Unicode, Bool, Str:
+	case Enum, TaggedEnum, Int, Byte, Unicode, Bool, Str:
 		return ""
 	case ErrT:
 		return ""

@@ -46,6 +46,7 @@ func CloneFunc(f *Func) *Func {
 		for _, p := range f.Params {
 			out.Params = append(out.Params, &Param{
 				Pos:      p.Pos,
+				Take:     p.Take,
 				NameText: p.NameText,
 				Typ:      CloneType(p.Typ),
 				Default:  cloneExpr(p.Default),
@@ -81,6 +82,38 @@ func CloneObject(o *Object) *Object {
 		out.Methods = make([]*Func, 0, len(o.Methods))
 		for _, m := range o.Methods {
 			out.Methods = append(out.Methods, CloneFunc(m))
+		}
+	}
+	return out
+}
+
+// CloneEnum returns a deep copy of an enum declaration with fresh type-parameter,
+// member-value, and variant-field AST nodes for generic enum instantiation.
+func CloneEnum(e *Enum) *Enum {
+	if e == nil {
+		return nil
+	}
+	out := &Enum{
+		Pos:        e.Pos,
+		Export:     e.Export,
+		NameText:   e.NameText,
+		TypeParams: cloneTypeParams(e.TypeParams),
+	}
+	if e.Members != nil {
+		out.Members = make([]EnumMember, 0, len(e.Members))
+		for _, m := range e.Members {
+			cm := EnumMember{
+				Pos:      m.Pos,
+				NameText: m.NameText,
+				Value:    cloneExpr(m.Value),
+			}
+			if m.Fields != nil {
+				cm.Fields = make([]*Field, 0, len(m.Fields))
+				for _, f := range m.Fields {
+					cm.Fields = append(cm.Fields, &Field{Pos: f.Pos, NameText: f.NameText, Typ: CloneType(f.Typ)})
+				}
+			}
+			out.Members = append(out.Members, cm)
 		}
 	}
 	return out
@@ -140,7 +173,15 @@ func CloneStmt(s Stmt) Stmt {
 		if x.Cases != nil {
 			out.Cases = make([]*Case, 0, len(x.Cases))
 			for _, c := range x.Cases {
-				out.Cases = append(out.Cases, &Case{Pos: c.Pos, Labels: cloneExprs(c.Labels), Body: CloneStmts(c.Body)})
+				cc := &Case{Pos: c.Pos, Labels: cloneExprs(c.Labels), Body: CloneStmts(c.Body)}
+				if c.Pattern != nil {
+					cp := &CasePattern{Pos: c.Pattern.Pos, EnumName: c.Pattern.EnumName, Variant: c.Pattern.Variant}
+					if c.Pattern.Bindings != nil {
+						cp.Bindings = append([]CaseBinding(nil), c.Pattern.Bindings...)
+					}
+					cc.Pattern = cp
+				}
+				out.Cases = append(out.Cases, cc)
 			}
 		}
 		return out
@@ -173,11 +214,13 @@ func cloneExpr(e Expr) Expr {
 	case *Lit:
 		return &Lit{Pos: x.Pos, Kind: x.Kind, Text: x.Text, Value: x.Value}
 	case *Name:
-		return &Name{Pos: x.Pos, Text: x.Text}
+		return &Name{Pos: x.Pos, Text: x.Text, TypeArgs: cloneTypes(x.TypeArgs)}
 	case *Binary:
 		return &Binary{Pos: x.Pos, Op: x.Op, Left: cloneExpr(x.Left), Right: cloneExpr(x.Right)}
 	case *Unary:
 		return &Unary{Pos: x.Pos, Op: x.Op, What: cloneExpr(x.What)}
+	case *Take:
+		return &Take{Pos: x.Pos, What: cloneExpr(x.What)}
 	case *Convert:
 		return &Convert{Pos: x.Pos, What: cloneExpr(x.What), Typ: CloneType(x.Typ)}
 	case *Test:
@@ -234,7 +277,7 @@ func CloneType(t Type) Type {
 		if x.Params != nil {
 			out.Params = make([]FuncParam, 0, len(x.Params))
 			for _, p := range x.Params {
-				out.Params = append(out.Params, FuncParam{Typ: CloneType(p.Typ)})
+				out.Params = append(out.Params, FuncParam{Take: p.Take, Typ: CloneType(p.Typ)})
 			}
 		}
 		return out

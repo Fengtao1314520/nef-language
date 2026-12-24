@@ -22,6 +22,6 @@ func TestJsonPlacesAccepted(t *testing.T) {
 // TestJsonAsKeyCompiles re-checks that a tree can be written as a key (comparison by identity;
 // the runtime-side coverage is in the e2e tests).
 func TestJsonAsKeyCompiles(t *testing.T) {
-	expectOK(t, "let d:dict<Json, int> = {}\nlet k:Json = json.parse(\"1\")\nd.set(k, 1)\n")
+	expectOK(t, "let d:dict<Json, int> = {}\nlet k:Json = json.parse(\"1\")\nd.set(take k, 1)\n")
 	expectOK(t, "let s:hashset<Json> = {}\ns.add(json.parse(\"[1]\"))\n")
 }

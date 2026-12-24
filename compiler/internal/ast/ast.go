@@ -71,6 +71,7 @@ type Func struct {
 
 type Param struct {
 	Pos      Pos
+	Take     bool // true when declared with contextual `take`
 	NameText string
 	Typ      Type
 	Default  Expr // nil when no default argument is declared
@@ -127,18 +128,21 @@ func (i *Interface) Where() Pos     { return i.Pos }
 func (i *Interface) Exported() bool { return i.Export }
 func (i *Interface) Name() string   { return i.NameText }
 
-// Enum represents `enum D { a = 0, b, c }`.
+// Enum represents either a plain integer enum `enum D { a = 0, b, c }` or a
+// tagged data enum `enum Option<T> { None; Some(value:T) }`.
 type Enum struct {
-	Pos      Pos
-	Export   bool
-	NameText string
-	Members  []EnumMember
+	Pos        Pos
+	Export     bool
+	NameText   string
+	TypeParams []*TypeParam // generic type parameters; nil for non-generic enums
+	Members    []EnumMember
 }
 
 type EnumMember struct {
 	Pos      Pos
 	NameText string
-	Value    Expr // nil when auto-incremented from the preceding member
+	Value    Expr     // nil when auto-incremented or when payload Fields are declared
+	Fields   []*Field // payload fields for tagged enum variants; nil for plain/unit members
 }
 
 func (e *Enum) defNode()       {}
@@ -203,7 +207,8 @@ type FuncType struct {
 
 // FuncParam represents a single parameter type within a FuncType.
 type FuncParam struct {
-	Typ Type
+	Take bool
+	Typ  Type
 }
 
 func (t *FuncType) typeNode()  {}
@@ -280,11 +285,30 @@ type For struct {
 func (s *For) stmtNode()  {}
 func (s *For) Where() Pos { return s.Pos }
 
-// Case represents a single branch in a `switch` statement; multiple labels may share one body.
+// CaseBinding represents one bound variable in a tagged-enum switch case pattern,
+// such as `code` (borrow) or `take d` (ownership transfer).
+type CaseBinding struct {
+	Pos      Pos
+	Take     bool
+	NameText string
+}
+
+// CasePattern represents a destructuring variant pattern in a switch statement,
+// such as `Failed(code, msg)` or `TaskState.Success(take out)`.
+type CasePattern struct {
+	Pos      Pos
+	EnumName string        // optional qualifier (e.g. "TaskState" in `TaskState.Failed(...)`)
+	Variant  string        // variant name (e.g. "Failed")
+	Bindings []CaseBinding // payload bindings in variant field order
+}
+
+// Case represents a single branch in a `switch` statement; multiple labels may share one body,
+// or Pattern may destructure a tagged-enum variant.
 type Case struct {
-	Pos    Pos
-	Labels []Expr // nil for the `default` branch
-	Body   []Stmt
+	Pos     Pos
+	Labels  []Expr       // nil for the `default` branch or when Pattern is set
+	Pattern *CasePattern // non-nil for destructuring `Variant(bindings...)` branches
+	Body    []Stmt
 }
 
 type Switch struct {
@@ -355,8 +379,9 @@ func (e *Lit) exprNode()  {}
 func (e *Lit) Where() Pos { return e.Pos }
 
 type Name struct {
-	Pos  Pos
-	Text string
+	Pos      Pos
+	Text     string
+	TypeArgs []Type // explicit type arguments on a qualified generic type (e.g. `Option<int>.None`)
 }
 
 func (e *Name) exprNode()  {}
@@ -380,6 +405,15 @@ type Unary struct {
 
 func (e *Unary) exprNode()  {}
 func (e *Unary) Where() Pos { return e.Pos }
+
+// Take represents an explicit ownership-transfer expression such as `take a` or `take o.child`.
+type Take struct {
+	Pos  Pos
+	What Expr
+}
+
+func (e *Take) exprNode()  {}
+func (e *Take) Where() Pos { return e.Pos }
 
 // Convert represents `x as T`; Test represents `x is T`.
 type Convert struct {

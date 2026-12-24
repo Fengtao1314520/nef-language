@@ -23,41 +23,35 @@ func TestParamKeepsTheCallerName(t *testing.T) {
 	expectOK(t, "method q(xs:list<int>) { console.print(length(xs)) }\nlet a:list<int> = [1, 2]\nq(a)\nq(a)\nconsole.print(length(a))\n")
 	expectOK(t, "class C { n:int }\nmethod q(c:C) { console.print(c.n) }\nlet o:C = new C(n: 1)\nq(o)\nq(o)\nconsole.print(o.n)\n")
 	expectOK(t, "method q(b:Bytes) { console.print(length(b)) }\nlet buf:Bytes = bytes.allocate(8)\nq(buf)\nq(buf)\nconsole.print(length(buf))\n")
-	// A system handle goes through the hand-out rule: the caller's name written a second time
-	// reports "already handed out"
-	expectErr(t, "method q(l:Listener) { }\nlet s:Listener = net.listen(9301, 5000)\nq(s)\nq(s)\n",
+	// A `take` system handle parameter transfers ownership: passing it twice reports "already handed out".
+	expectErr(t, "method q(take l:Listener) { }\nlet s:Listener = net.listen(9301)\nq(take s)\nq(take s)\n",
 		"s has already been handed out, this name cannot be written again")
+	// Without `take`, a system handle parameter is a read-only borrow just like any other type.
+	expectOK(t, "method q(l:Listener) { }\nlet s:Listener = net.listen(9301)\nq(s)\nq(s)\n")
 }
 
 func TestParamRefusesToTakeAway(t *testing.T) {
-	// The text spots are shared: `return`ing, writing into a field, putting into a container all
-	// just add one more reader of it; that block is not returned by anyone from this sentence on,
-	// so text can be handed out. The boxing spot does not count - the position in a box relies on
-	// a runtime type tag to recognize it back, and text cannot enter a box (that is the unboxing type-
-	// word rule, unrelated to ownership).
+	// Text is shared for return and field initialization; container `add` is a `take` parameter
+	// so passing a named variable requires `take` (rule 1A).
 	expectOK(t, "method q(s:string):string { return s }\n")
 	expectOK(t, "class W { t:string }\nmethod q(s:string) { let w:W = new W(t: s) }\n")
-	expectOK(t, "method q(xs:list<string>, one:string) { xs.add(one) }\n")
-	// Text cannot enter a box: that rule is unrelated to ownership (unboxing relies on a type
-	// word to recognize it back), and the boxing message is reported
+	expectOK(t, "method q(xs:list<string>, one:string) { xs.add(take one) }\n")
+	// Text cannot enter a box: that rule is unrelated to ownership.
 	expectErr(t, "method q(s:string) { let box:object = s }\n", "expected object, got string; types do not convert automatically")
-	// The mutable kind is still rejected, each with its own diagnostic text.
+	// Mutable reference parameters without `take` are read-only borrows.
 	expectErr(t, "class C { }\nmethod q(c:C) { let o:object = c as object }\n",
 		"cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at")
 	expectOK(t, "class C { n:int }\nmethod q(c:C):boolean { return (c as object) is C }\n")
-	// The borrowed object handle itself cannot be handed out: that copy is in the caller's hands
-	expectErr(t, "class Bag {\n    n:int\n}\nmethod q(c:Bag) { let out:Bag = c }\n", "parameter c is a read-only borrow and cannot be handed out")
-	// The fields inside the borrowed object are also not under its control
-	expectErr(t, "class Box {\n    item:list<int>\n}\nmethod q(b:Box) { let out:list<int> = b.item }\n",
+	// The borrowed object handle itself cannot be handed out even with `take`.
+	expectErr(t, "class Bag {\n    n:int\n}\nmethod q(c:Bag) { let out:Bag = take c }\n", "parameter c is a read-only borrow and cannot be handed out")
+	// The fields inside the borrowed object cannot be taken out either.
+	expectErr(t, "class Box {\n    item:list<int>\n}\nmethod q(b:Box) { let out:list<int> = take b.item }\n",
 		"parameter b is a read-only borrow; its contents cannot be handed out")
-	// Reading a position in a borrowed container: when the element is text, that position is not
-	// modified and no returnable owner is added, so it can be caught; when the element is the
-	// mutable kind, it is still rejected (the borrowed container itself is still readable).
+	// Reading a position in a borrowed container: text stays readable, mutable elements remain borrows.
 	expectOK(t, "method q(xs:list<string>) { let out:string = xs[0]\n    console.print(out, xs[0]) }\n")
 	expectErr(t, "class Bag {\n    n:int\n}\nmethod q(xs:list<Bag>) { let out:Bag = xs[0] }\n", "cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at")
-	// The borrowed copy cannot be handed into a container position: that position must hold its
-	// own copy
-	expectErr(t, "method q(xs:list<int>) { let bag:list<list<int>> = [xs] }\n",
+	// The borrowed copy cannot be handed into a container position.
+	expectErr(t, "method q(xs:list<int>) { let bag:list<list<int>> = [take xs] }\n",
 		"parameter xs is a read-only borrow and cannot be handed out")
 }
 
@@ -102,7 +96,7 @@ method pure_sum(xs:list<int>):int {
     return total
 }
 method mut_push(xs:list<int>, v:int) {
-    xs.add(v)
+    xs.add(take v)
 }
 method helper(xs:list<int>):int {
     return pure_sum(xs)

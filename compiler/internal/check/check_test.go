@@ -91,8 +91,8 @@ func TestFieldTakeFromBorrowed(t *testing.T) {
 	const pre = "class Inner {\n    v:int\n}\nclass Outer {\n    inner:Inner\n}\n" +
 		"let os:list<Outer> = [new Outer(inner: new Inner(v: 1))]\n"
 	const refuse = "o handed out by iteration is a read-only borrow; its contents cannot be handed out"
-	expectErr(t, pre+"for (o:Outer in os) {\n    let a:Inner = o.inner\n    console.print(a.v)\n}\n", refuse)
-	expectErr(t, pre+"for (o:Outer in os) {\n    let a:object = o.inner as object\n    console.print(a)\n}\n", refuse)
+	expectErr(t, pre+"for (o:Outer in os) {\n    let a:Inner = take o.inner\n    console.print(a.v)\n}\n", refuse)
+	expectErr(t, pre+"for (o:Outer in os) {\n    let a:object = take o.inner as object\n    console.print(a)\n}\n", refuse)
 	expectOK(t, pre+"for (o:Outer in os) {\n    console.print(o.inner.v, o.inner.v + 1)\n}\n")
 	// Value-type fields are not in this rule: that is a full copy, and a borrow gives it just the
 	// same
@@ -136,15 +136,15 @@ func TestTransferOnCallAndReuse(t *testing.T) {
 	// text and the mutable kind behave the same way here.
 	expectOK(t, "method eat(s:string) {\n}\nlet txt:string = \"喂\"\neat(txt)\neat(txt)\nconsole.print(txt)\n")
 	expectOK(t, "method eat(xs:list<int>) {\n}\nlet txt:list<int> = [7]\neat(txt)\neat(txt)\nconsole.print(length(txt))\n")
-	// The remaining handover sites still invalidate: after binding to a name, the original name can no longer be written.
-	expectErr(t, "method eat(xs:list<int>) {\n}\nlet txt:list<int> = [7]\nlet keep:list<int> = txt\neat(txt)\n", "txt has already been handed out, this name cannot be written again")
+	// The remaining handover sites still invalidate: after binding with `take`, the original name can no longer be written.
+	expectErr(t, "method eat(xs:list<int>) {\n}\nlet txt:list<int> = [7]\nlet keep:list<int> = take txt\neat(txt)\n", "txt has already been handed out, this name cannot be written again")
 }
 
 func TestLoopBorrowCannotEscape(t *testing.T) {
 	// Borrowed text from a walk can be bound: receiving it into a name only adds another place to read it.
 	expectOK(t, "let items:list<string> = [\"a\"]\nfor (s:string in items) {\n    let keep:string = s\n    console.print(keep, s)\n}\n")
-	// The mutable kind is still rejected: somebody else still holds the block, and two owners would mean two returns.
-	expectErr(t, "class Bag {\n    n:int\n}\nlet items:list<Bag> = [new Bag(n: 1)]\nfor (s:Bag in items) {\n    let keep:Bag = s\n}\n", "s handed out by iteration is a read-only borrow and cannot be handed out")
+	// The mutable kind is still rejected even with `take`.
+	expectErr(t, "class Bag {\n    n:int\n}\nlet items:list<Bag> = [new Bag(n: 1)]\nfor (s:Bag in items) {\n    let keep:Bag = take s\n}\n", "s handed out by iteration is a read-only borrow and cannot be handed out")
 }
 
 // consumedOf examines a record: this name handed its value over, and every position it was passed into did not take it away.
@@ -176,64 +176,56 @@ func consumedOf(t *testing.T, src, name string) bool {
 // caller's name is never registered as the holder - keeping one extra block would leak, and
 // closing or dismantling the wrong one would break something somebody still uses.
 func TestConsumedLedger(t *testing.T) {
+	// Under #7 (rule B3), every `take` parameter transfers release responsibility to the callee frame,
+	// so the caller's declaration is marked Moved with Consumed == false across all `take` transfers.
 	cases := []struct {
 		who       string
 		want      bool
 		name, src string
 	}{
-		{"acc", false, "句柄交进被调方，被调方把它 return 出去", "method passOn(l:Listener):Listener {\n    return l\n}\nlet acc:Listener = net.listen(9301)\nlet got:Listener = passOn(acc)\nconsole.print(1)\n"},
-		{"acc", false, "句柄交进被调方，被调方写进字段", "class Box {\n    held:Listener\n}\nmethod stash(b:Box, l:Listener) {\n    b.held = l\n}\nlet box:Box = new Box()\nlet acc:Listener = net.listen(9301)\nstash(box, acc)\n"},
-		{"acc", true, "句柄只读一下名字里有没有它，被调方没留住 ⇒ 调用方仍然持有", "method use(l:Listener):int {\n    return 1\n}\nlet acc:Listener = net.listen(9301)\nconsole.print(use(acc))\n"},
-		{"r", false, "class 句柄交进另一条线程", "class Row {\n    kids:list<int>\n}\nmethod work(row:Row):int {\n    return length(row.kids)\n}\nlet r:Row = new Row(kids: [1, 2])\nlet t:Thread<int> = thread.start(work, r)\nconsole.print(t.wait())\n"},
+		{"acc", false, "handle passed to take param and returned", "method passOn(take l:Listener):Listener {\n    return l\n}\nlet acc:Listener = net.listen(9301)\nlet got:Listener = passOn(take acc)\nconsole.print(1)\n"},
+		{"acc", false, "handle passed to take param and stored in field", "class Box {\n    held:Listener\n}\nmethod stash(b:Box, take l:Listener) {\n    b.held = take l\n}\nlet box:Box = new Box()\nlet acc:Listener = net.listen(9301)\nstash(box, take acc)\n"},
+		{"acc", false, "handle passed to take param and dropped by callee frame", "method use(take l:Listener):int {\n    return 1\n}\nlet acc:Listener = net.listen(9301)\nconsole.print(use(take acc))\n"},
+		{"r", false, "class handle transferred across thread boundary", "class Row {\n    kids:list<int>\n}\nmethod work(take row:Row):int {\n    return length(row.kids)\n}\nlet r:Row = new Row(kids: [1, 2])\nlet t:Thread<int> = thread.start(work, take r)\nconsole.print(t.wait())\n"},
 	}
 	for _, one := range cases {
 		if got := consumedOf(t, one.src, one.who); got != one.want {
-			t.Errorf("%s：登记成持有者这件事判成 %v，要 %v", one.name, got, one.want)
+			t.Errorf("%s: got Consumed=%v, want %v", one.name, got, one.want)
 		}
 	}
 }
 
-// TestReceiverIsReadOnlyBorrow covers the receiver being a read-only borrow. It may read,
-// modify the object in place, call on, be read through a box and unbox, and be passed to another
-// read-only borrow; handing it over - return this, boxing it into a name, passing it to a position
-// that takes - is refused at compile time.
 func TestReceiverIsReadOnlyBorrow(t *testing.T) {
 	expectOK(t, "class Bag {\n    n:int\n\n    method bump():int {\n        n = n + 1\n        return n\n    }\n}\nlet b:Bag = new Bag(n: 1)\nconsole.print(b.bump(), b.n)\n")
 	expectOK(t, "class Bag {\n    n:int\n\n    method peek():boolean {\n        return (this as object) is Bag\n    }\n}\nlet b:Bag = new Bag(n: 1)\nconsole.print(b.peek())\n")
 	expectErr(t, "class Bag {\n    n:int\n\n    method out():Bag {\n        return this\n    }\n}\n", "'this' is a read-only borrow of the method receiver and cannot be handed out")
-	// Passing into another read-only borrowed position: neither side takes over the block, and adding a place to read it is not a handover.
+	// Passing into another read-only borrowed position is allowed.
 	expectOK(t, "class Bag {\n    n:int\n\n    method handOff() {\n        eat(this)\n    }\n}\nmethod eat(b:Bag) {\n    console.print(b.n)\n}\n")
-	// Passing into a position that takes it away (container `add`) is still rejected.
-	expectErr(t, "class Bag {\n    n:int\n\n    method boxed() {\n        let bag:list<Bag> = [this]\n    }\n}\n", "'this' is a read-only borrow of the method receiver and cannot be handed out")
+	// Passing into a position that takes ownership is rejected.
+	expectErr(t, "class Bag {\n    n:int\n\n    method boxed() {\n        let bag:list<Bag> = [take this]\n    }\n}\n", "'this' is a read-only borrow of the method receiver and cannot be handed out")
 	// Reading through does not change the box; only taking it over is rejected.
 	expectErr(t, "class Bag {\n    n:int\n\n    method boxed():object {\n        return this as object\n    }\n}\n", "cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at")
 }
 
-// TestContainerLiteralTransfers covers: a reference-typed element in a container literal
-// follows the same record as `add` - that position is its new home, the original name is invalidated on the spot, so `[a, a]` does not compile.
 func TestContainerLiteralTransfers(t *testing.T) {
-	src := "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet hs:list<Bag> = [a]\nconsole.print(a)\n"
+	src := "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet hs:list<Bag> = [take a]\nconsole.print(a)\n"
 	expectErr(t, src, "a has already been handed out, this name cannot be written again")
-	expectErr(t, "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet hs:list<Bag> = [a, a]\n", "a has already been handed out, this name cannot be written again")
-	expectErr(t, "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet s:hashset<Bag> = {a}\nconsole.print(a)\n", "a has already been handed out, this name cannot be written again")
-	expectErr(t, "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet d:dict<string, Bag> = {\"一个\": a}\nconsole.print(a)\n", "a has already been handed out, this name cannot be written again")
-	expectOK(t, "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet hs:list<Bag> = [a]\nconsole.print(hs)\n")
+	expectErr(t, "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet hs:list<Bag> = [take a, take a]\n", "a has already been handed out, this name cannot be written again")
+	expectErr(t, "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet s:hashset<Bag> = {take a}\nconsole.print(a)\n", "a has already been handed out, this name cannot be written again")
+	expectErr(t, "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet d:dict<string, Bag> = {\"一个\": take a}\nconsole.print(a)\n", "a has already been handed out, this name cannot be written again")
+	expectOK(t, "class Bag {\n    n:int\n}\nlet a:Bag = new Bag(n: 1)\nlet hs:list<Bag> = [take a]\nconsole.print(hs)\n")
 	// A value-typed position is copied whole, so the original name stays usable.
 	expectOK(t, "struct Point {\n    x:int\n}\nlet p:Point = Point { x: 1 }\nlet ps:list<Point> = [p, p]\nconsole.print(p.x, length(ps))\n")
-	// A borrow handed over by a walk is already borrowed, so putting it into a literal reports the borrow diagnostic.
-	expectErr(t, "class Bag {\n    n:int\n}\nlet cs:list<Bag> = [new Bag(n: 1)]\nfor (c:Bag in cs) {\n    let keep:list<Bag> = [c]\n}\n", "c handed out by iteration is a read-only borrow and cannot be handed out")
+	// A borrow handed over by a walk cannot be taken into a literal.
+	expectErr(t, "class Bag {\n    n:int\n}\nlet cs:list<Bag> = [new Bag(n: 1)]\nfor (c:Bag in cs) {\n    let keep:list<Bag> = [take c]\n}\n", "c handed out by iteration is a read-only borrow and cannot be handed out")
 }
 
-// TestDictIndexStoreTransfers covers `d[key] = value`: a text key shares its block with that
-// bucket position, so the name stays alive (a loop-borrowed text writes in as well). A mutable
-// value is still handed over, the same ledger as `d.set(key, value)`. A value-typed key such as
-// `int` is copied, so its name stays usable.
 func TestDictIndexStoreTransfers(t *testing.T) {
 	expectOK(t, "let d:dict<string, int> = {}\nlet k:string = \"甲\" + \"乙\"\nd[k] = 1\nconsole.print(k)\n")
 	expectOK(t, "let src:dict<string, int> = {\"甲\": 1}\nlet dst:dict<string, int> = {}\nfor (k:string in src) {\n    dst[k] = 1\n}\nconsole.print(length(dst))\n")
 	expectOK(t, "let d:dict<string, int> = {}\nlet k:string = \"甲\" + \"乙\"\nd[k] = 1\nconsole.print(length(d))\n")
 	expectOK(t, "let d:dict<int, string> = {}\nlet i:int = 1\nlet v:string = \"甲\" + \"乙\"\nd[i] = v\nconsole.print(i, length(d))\n")
-	expectErr(t, "class Bag {\n    n:int\n}\nlet xs:list<Bag> = [new Bag(n: 1)]\nlet b:Bag = new Bag(n: 2)\nxs[0] = b\nconsole.print(b)\n", "b has already been handed out, this name cannot be written again")
+	expectErr(t, "class Bag {\n    n:int\n}\nlet xs:list<Bag> = [new Bag(n: 1)]\nlet b:Bag = new Bag(n: 2)\nxs[0] = take b\nconsole.print(b)\n", "b has already been handed out, this name cannot be written again")
 }
 
 // TestFnValueRules pins the four refusals around functions used as values: a method is not
@@ -275,139 +267,122 @@ func TestFnValueRules(t *testing.T) {
 // the mutable kind invalidates the original name, a value type is copied whole and the name stays usable, text shares the same block and is not invalidated.
 func TestNewFieldTransfers(t *testing.T) {
 	bag := "class Bag {\n    n:int\n}\n"
-	// Reference type: after passing into a field the original name can no longer be written.
-	expectErr(t, bag+"class Box {\n    inner:Bag\n}\nlet b:Bag = new Bag(n: 1)\nlet x:Box = new Box(inner: b)\nconsole.print(b)\n", "b has already been handed out, this name cannot be written again")
-	// The same name into two fields: the second is rejected on the spot (one object cannot have two owners to return).
-	expectErr(t, bag+"class Pair {\n    l:Bag\n    r:Bag\n}\nlet a:Bag = new Bag(n: 1)\nlet b:Bag = new Bag(n: 2)\nlet p:Pair = new Pair(l: a, r: a)\n", "a has already been handed out, this name cannot be written again")
-	// Two names handed into two fields: allowed.
-	expectOK(t, bag+"class Pair {\n    l:Bag\n    r:Bag\n}\nlet a:Bag = new Bag(n: 1)\nlet b:Bag = new Bag(n: 2)\nlet p:Pair = new Pair(l: a, r: b)\nconsole.print(p)\n")
-	// Text into a field position shares the block: the original name stays valid and both reads yield the same text.
+	// Exclusive reference type: after passing into a field with `take`, the original name can no longer be written.
+	expectErr(t, bag+"class Box {\n    inner:Bag\n}\nlet b:Bag = new Bag(n: 1)\nlet x:Box = new Box(inner: take b)\nconsole.print(b)\n", "b has already been handed out, this name cannot be written again")
+	// The same name into two fields is rejected on the spot.
+	expectErr(t, bag+"class Pair {\n    l:Bag\n    r:Bag\n}\nlet a:Bag = new Bag(n: 1)\nlet b:Bag = new Bag(n: 2)\nlet p:Pair = new Pair(l: take a, r: take a)\n", "a has already been handed out, this name cannot be written again")
+	// Two names handed into two fields with `take`: allowed.
+	expectOK(t, bag+"class Pair {\n    l:Bag\n    r:Bag\n}\nlet a:Bag = new Bag(n: 1)\nlet b:Bag = new Bag(n: 2)\nlet p:Pair = new Pair(l: take a, r: take b)\nconsole.print(p)\n")
+	// Text into a field position shares the block: no `take` needed.
 	expectOK(t, "class Tag {\n    label:string\n}\nlet s:string = \"甲\"\nlet t:Tag = new Tag(label: s)\nconsole.print(s, t.label)\n")
 	// A value-typed position is copied whole, so the original name stays usable.
 	expectOK(t, "struct Point {\n    x:int\n}\nclass Held {\n    at:Point\n}\nlet p:Point = Point { x: 1 }\nlet h:Held = new Held(at: p)\nconsole.print(h.at.x, p.x)\n")
-	// A borrow handed over by a walk cannot go into a field: the borrow diagnostic is reported, not the handover one.
-	expectErr(t, bag+"class Box {\n    inner:Bag\n}\nlet cs:list<Bag> = [new Bag(n: 1)]\nfor (c:Bag in cs) {\n    let x:Box = new Box(inner: c)\n}\n", "c handed out by iteration is a read-only borrow and cannot be handed out")
-	// Passing it on again after handing it over is also rejected (linearity leaves no exception).
-	expectErr(t, bag+"class Box {\n    inner:Bag\n}\nlet b:Bag = new Bag(n: 1)\nlet x:Box = new Box(inner: b)\nlet xs:list<Bag> = [b]\n", "b has already been handed out, this name cannot be written again")
+	// A borrow handed over by a walk cannot go into a field even with `take`.
+	expectErr(t, bag+"class Box {\n    inner:Bag\n}\nlet cs:list<Bag> = [new Bag(n: 1)]\nfor (c:Bag in cs) {\n    let x:Box = new Box(inner: take c)\n}\n", "c handed out by iteration is a read-only borrow and cannot be handed out")
+	// Passing it on again after handing it over is also rejected.
+	expectErr(t, bag+"class Box {\n    inner:Bag\n}\nlet b:Bag = new Bag(n: 1)\nlet x:Box = new Box(inner: take b)\nlet xs:list<Bag> = [take b]\n", "b has already been handed out, this name cannot be written again")
 }
 
-// TestFieldReadHandsOverThePosition covers the half of the field-handover rule that survives, narrowed by
-// narrowed to the mutable tier, which moved only the text tier to sharing: reading a `class` mutable
-// reference-typed field into a position that takes the value IS the handover and that position
-// reads back empty; a look-through does not count (no new holder); a text field leaves the
-// position alone on both roads. A parameter of a user-written function or method is a read-only
-// borrow (the read-only-argument rule), so passing a field into one neither empties the position nor reports a
-// borrow - that call adds no second holder.
 func TestFieldReadHandsOverThePosition(t *testing.T) {
 	const bag = "class Bag {\n    n:int\n}\nclass Hold {\n    item:Bag\n    label:string\n    count:int\n}\n"
 	const made = "let h:Hold = new Hold(item: new Bag(n: 1), label: \"甲\", count: 2)\n"
 	const sink = "method sink(b:Bag) {\n    console.print(b.n)\n}\n"
 
-	// 1. Field bound to a name: that read is the handover, allowed; a later read of the emptied position is a runtime matter.
-	expectOK(t, bag+made+"let picked:Bag = h.item\nconsole.print(picked.n)\n")
-	// 2. Field passed to a read-only borrowed parameter: the position is untouched and no borrow diagnostic is reported.
+	// 1. Field bound to a name requires explicit `take`.
+	expectOK(t, bag+made+"let picked:Bag = take h.item\nconsole.print(picked.n)\n")
+	// 2. Field passed to a read-only borrowed parameter: untouched, no `take`.
 	expectOK(t, bag+sink+made+"sink(h.item)\nconsole.print(h.item.n)\n")
-	// 3. Text field passed to a user-written function: the block is shared and both places can read it.
+	// 3. Text field passed to a user-written function: shared, both places can read it.
 	expectOK(t, "class Chain {\n    name:string\n    size:int\n}\nmethod sink(s:string) {\n    console.print(s)\n}\nclass Carrier {\n    head:Chain\n    tag:string\n    n:int\n\n    method pass() {\n        sink(this.tag)\n        console.print(this.tag)\n    }\n}\n")
-	// 4. A value-typed field is still allowed: the read is a copy, so there is no question of who owns the position.
+	// 4. Value-typed field is copied without `take`.
 	expectOK(t, bag+"method count(n:int) {\n    console.print(n + 1)\n}\n"+made+"count(h.count)\n")
-	// 5. Passing a field to a standard-library "read once" parameter is not rejected (the `arg` rule only covers user-written functions and methods).
+	// 5. Passing a text field to a standard-library borrow parameter.
 	expectOK(t, bag+made+"console.print(h.label)\n")
-	// 6. Returning a field to the caller: the position is handed over and allowed (the position is empty after the read, and the handed-over value has one owner).
-	expectOK(t, bag+"method give():Bag {\n    return h.item\n}\n"+made+"give()\n")
-	// 7. Putting it into a container position: that position takes over what was in the field.
-	expectOK(t, bag+made+"let xs:list<Bag> = [h.item]\nconsole.print(length(xs))\n")
-	// 8. Reading through a field does not change the position: two consecutive reads both work.
+	// 6. Returning a class field requires explicit `take`.
+	expectOK(t, bag+"method give():Bag {\n    return take h.item\n}\n"+made+"give()\n")
+	// 7. Putting a class field into a container literal requires `take`.
+	expectOK(t, bag+made+"let xs:list<Bag> = [take h.item]\nconsole.print(length(xs))\n")
+	// 8. Reading through a field does not change the position.
 	expectOK(t, bag+made+"console.print(h.item.n, h.item.n, length(h.label))\n")
-	// 9. A bare field name in a method body means `this` plus that field; same rule.
-	expectOK(t, bag+"class Hold3 {\n    item:Bag\n\n    method take_out():Bag {\n        return item\n    }\n}\n")
-	// 10. Fields of a borrowed object (one given by a walk) are not at its disposal: still rejected.
-	expectErr(t, bag+"class Box {\n    inner:Bag\n}\nmethod sink(xs:list<Bag>) {\n}\nlet cs:list<Bag> = [new Bag(n: 1)]\nfor (one:Bag in cs) {\n    sink([one])\n}\n",
+	// 9. A bare exclusive field name in a method body requires explicit `take`.
+	expectOK(t, bag+"class Hold3 {\n    item:Bag\n\n    method take_out():Bag {\n        return take item\n    }\n}\n")
+	// 10. Loop borrow cannot be taken into a container literal.
+	expectErr(t, bag+"class Box {\n    inner:Bag\n}\nmethod sink(xs:list<Bag>) {\n}\nlet cs:list<Bag> = [new Bag(n: 1)]\nfor (one:Bag in cs) {\n    sink([take one])\n}\n",
 		"one handed out by iteration is a read-only borrow and cannot be handed out")
-	// 11. Fields of an object held by a read-only borrowed parameter are also not at its disposal.
-	expectErr(t, bag+"class Wrap {\n    held:Bag\n}\nmethod sink(w:Wrap) {\n    let out:Bag = w.held\n    console.print(out.n)\n}\nconsole.print(1)\n",
+	// 11. Fields of a read-only borrowed parameter cannot be taken out.
+	expectErr(t, bag+"class Wrap {\n    held:Bag\n}\nmethod sink(w:Wrap) {\n    let out:Bag = take w.held\n    console.print(out.n)\n}\nconsole.print(1)\n",
 		"parameter w is a read-only borrow; its contents cannot be handed out")
 }
 
 func TestBoxingTransfers(t *testing.T) {
-	src := "let c:C = new C()\nlet o:object = c as object\nconsole.print(c)\n"
+	src := "class C { }\nlet c:C = new C()\nlet o:object = take c as object\nconsole.print(c)\n"
 	expectErr(t, src, "c has already been handed out, this name cannot be written again")
 }
 
-// TestTransferIsBranchLocal covers handover records accumulating per branch: one branch hands a value over,
-// and another branch can still use the name (chained `else if` checks over boxes rely on this);
-// but if both paths may hand it over, writing it again is an error. Text uses sharing, so handing it over does not invalidate it; these three cases
-// all use a mutable container, with handover via the "put into a container position" path (arguments are read-only borrows, so that rule does not invalidate).
 func TestTransferIsBranchLocal(t *testing.T) {
 	ok := `let txt:list<int> = [7]
 if (length(txt) > 0) {
-    let keep:list<int> = txt
+    let keep:list<int> = take txt
     console.print(length(keep))
 } else if (length(txt) < 0) {
-    let keep:list<int> = txt
+    let keep:list<int> = take txt
     console.print(length(keep))
 } else {
-    let keep:list<int> = txt
+    let keep:list<int> = take txt
     console.print(length(keep))
 }
 `
 	expectOK(t, ok)
 	later := `let txt:list<int> = [7]
 if (length(txt) > 0) {
-    let keep:list<int> = txt
+    let keep:list<int> = take txt
     console.print(length(keep))
 } else {
-    let keep:list<int> = txt
+    let keep:list<int> = take txt
     console.print(length(keep))
 }
-let bag:list<list<int>> = [txt]
+let bag:list<list<int>> = [take txt]
 `
 	expectErr(t, later, "txt has already been handed out, this name cannot be written again")
 	onlyOne := `let txt:list<int> = [7]
 if (length(txt) > 0) {
-    let keep:list<int> = txt
+    let keep:list<int> = take txt
     console.print(length(keep))
 }
-let bag:list<list<int>> = [txt]
+let bag:list<list<int>> = [take txt]
 `
 	// If either path hands it over, past the `if` it is "possibly gone".
 	expectErr(t, onlyOne, "txt has already been handed out, this name cannot be written again")
 }
 
-// TestTransferResetsPerBinding pins that every new binding starts from "not handed over".
-// The moved table is keyed by name and is not reclaimed when a scope closes, so this check stays:
-// the cross-file spelling hits it first (a name in an imported routine and a local name the same).
 func TestTransferResetsPerBinding(t *testing.T) {
-	// Two functions each hand over their own local value: the handover table is keyed by name and is not reclaimed with the scope,
-	// so the later function must not inherit the earlier one's record. Cross-file spellings hit this first.
 	share := `class Bag {
     n:int
 }
 
 method first() {
     let b:Bag = new Bag(n: 1)
-    let keep:list<Bag> = [b]
+    let keep:list<Bag> = [take b]
     console.print(length(keep))
 }
 
 method second() {
     let b:Bag = new Bag(n: 2)
-    let keep:list<Bag> = [b]
+    let keep:list<Bag> = [take b]
     console.print(length(keep))
 }
 
 console.print(1)
 `
 	expectOK(t, share)
-	// A genuine error must still be reported: handing over the same name a second time inside one function body.
 	reuse := `class Bag {
     n:int
 }
 
 method use() {
     let b:Bag = new Bag(n: 1)
-    let keep:list<Bag> = [b]
-    let more:list<Bag> = [b]
+    let keep:list<Bag> = [take b]
+    let more:list<Bag> = [take b]
     console.print(length(keep), length(more))
 }
 
@@ -658,15 +633,13 @@ func TestImportedFileTopLevelRuns(t *testing.T) {
 }
 
 func TestLoopBodyCheckedTwice(t *testing.T) {
-	// The first iteration hands b over, and the second uses it at the start: this requires checking the loop body twice.
-	// Handover goes through the "put into a container position" path (arguments are read-only borrows, so that rule does not invalidate).
 	const bag = "class Bag {\n    n:int\n}\n"
-	expectErr(t, bag+"let items:list<Bag> = [new Bag(n: 1)]\nfor (b:Bag in items) {\n    let keep:list<Bag> = [b]\n    let more:list<Bag> = [b]\n    console.print(length(keep), length(more))\n}\n",
+	expectErr(t, bag+"let items:list<Bag> = [new Bag(n: 1)]\nfor (b:Bag in items) {\n    let keep:list<Bag> = [take b]\n    let more:list<Bag> = [take b]\n    console.print(length(keep), length(more))\n}\n",
 		"b handed out by iteration is a read-only borrow and cannot be handed out")
-	expectErr(t, bag+"let b:Bag = new Bag(n: 1)\nfor (i:int from 0 until 2) {\n    let keep:list<Bag> = [b]\n    let more:list<Bag> = [b]\n    console.print(length(keep), length(more))\n}\n", "b has already been handed out, this name cannot be written again")
-	// Text uses sharing: passing it into a parameter does not invalidate the name, so two uses in one iteration and a read in the next are fine.
+	expectErr(t, bag+"let b:Bag = new Bag(n: 1)\nfor (i:int from 0 until 2) {\n    let keep:list<Bag> = [take b]\n    let more:list<Bag> = [take b]\n    console.print(length(keep), length(more))\n}\n", "b has already been handed out, this name cannot be written again")
+	// Text uses sharing: passing it into a borrowed parameter does not invalidate the name.
 	expectOK(t, "method eat(s:string) {\n}\nlet items:list<string> = [\"a\"]\nfor (i:int from 0 until 2) {\n    let s:string = items[0]\n    eat(s)\n    console.print(s)\n}\n")
-	// A read-only borrowed parameter passed into another read-only borrowed parameter: neither side takes over, so it is allowed.
+	// A read-only borrowed parameter passed into another read-only borrowed parameter is allowed.
 	expectOK(t, bag+"method eat(b:Bag) {\n    console.print(b.n)\n}\nmethod hold(b:Bag) {\n    eat(b)\n}\nlet items:list<Bag> = [new Bag(n: 1)]\nfor (b:Bag in items) {\n    eat(b)\n    eat(b)\n}\n")
 }
 
@@ -738,17 +711,17 @@ func TestTopLevelMoveFlowsInWrittenOrder(t *testing.T) {
     n:int
 }
 let p:Box = new Box(n: 1)
-let q:Box = p
+let q:Box = take p
 console.print(q.n)
 console.print(p.n)
 `, "p has already been handed out, this name cannot be written again")
-	// Used before, declared later: at the line being checked nothing has been handed over yet, so no error (checking follows source order).
+	// Used before, declared later: at the line being checked nothing has been handed over yet.
 	expectOK(t, `class Box {
     n:int
 }
 let p:Box = new Box(n: 1)
 console.print(p.n)
-let q:Box = p
+let q:Box = take p
 `)
 }
 
@@ -900,7 +873,7 @@ func TestBoxTwiceRefused(t *testing.T) {
 	const pre = "class Bag {\n    n:int\n}\nlet o:object = new Bag(n: 1) as object\n"
 	expectErr(t, pre+"let p:object = o as object\nconsole.print(p)\n", "object is already boxed and does not need boxing again")
 	expectOK(t, pre+"console.print(o)\n")
-	expectOK(t, "class Bag {\n    n:int\n}\nlet o:object = new Bag(n: 1) as object\nlet b:Bag = o as Bag\nconsole.print(b.n)\n")
+	expectOK(t, "class Bag {\n    n:int\n}\nlet o:object = new Bag(n: 1) as object\nlet b:Bag = take o as Bag\nconsole.print(b.n)\n")
 }
 
 // TestToStringRefusesText covers the checker side: `number.to_string` does not accept text,

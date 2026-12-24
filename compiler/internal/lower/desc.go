@@ -122,6 +122,34 @@ func (l *L) descOf(t check.Type) (ir.D, error) {
 			}
 			d().Fields = append(d().Fields, ir.Field{Name: l.msg(fi.Name), Off: fi.Off, Type: fd})
 		}
+	case check.TaggedEnum:
+		tag, ok := l.tagOf(t)
+		if !ok {
+			return 0, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+		}
+		te, ok := l.f.TaggedEnums[t.Name]
+		if !ok {
+			return 0, fmt.Errorf("internal compiler error: missing tagged enum layout for %s", t)
+		}
+		d().Kind, d().Tag, d().Name = ir.KindTaggedEnum, tag, l.msg(t.String())
+		// Emit one child descriptor per variant holding its name and payload field table,
+		// indexed by 0-based discriminant tag in d().Tags.
+		for _, v := range te.Variants {
+			vkey := key + "#" + v.Name
+			vdID := l.p.NewDesc(vkey)
+			vd := func() *ir.Desc { return &l.p.Descs[vdID] }
+			vd().Kind = ir.KindStruct
+			vd().Tag = v.Tag
+			vd().Name = l.msg(v.Name)
+			for _, fi := range v.Fields {
+				fd, err := l.descOf(fi.Typ)
+				if err != nil {
+					return 0, err
+				}
+				vd().Fields = append(vd().Fields, ir.Field{Name: l.msg(fi.Name), Off: fi.Off, Type: fd})
+			}
+			d().Tags = append(d().Tags, ir.TagRef{Tag: v.Tag, Desc: vdID})
+		}
 	case check.Json:
 		// JSON nodes dispatch to nef.json.render and nef.json.free based on runtime
 		// node kind tags, requiring only a single descriptor without static child fields.

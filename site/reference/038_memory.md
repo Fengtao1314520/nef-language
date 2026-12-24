@@ -16,18 +16,20 @@
 
 ## 什么操作算交出
 
-引用类型在这五个位置会改变持有者：
+NEF 阶段 2 统一采用单一 `take` 上下文关键字划分所有权（不写 `take` = 借用，写了 `take` = 移交）：
 
 | 位置 | 写法 | 结果 |
 | --- | --- | --- |
-| 赋给一个名字 | `let b:Json = a` | 可变的那一种 `a` 失效；`string` 是共用同一块，`a` 照旧能用 |
-| 写进 `class` 的字段 | `box.item = a` | `a` 失效，字段那一个位置成为唯一的持有者 |
-| 返回 | `return a` | 函数内的名称随函数结束失效，值交给接收它的名称 |
-| 传参 | `f(a)` | **不算交出**：参数是只读借用，`a` 照旧能用；只有五种系统句柄的参数与 `thread.start` 的第二个入参接手 |
-| 容器进出 | `box.add(c)`、`let cs:list<C> = [c]` | 可变的那一种写进那个位置就归容器，`c` 不再是持有者，`[c, c]` 是编译错误；文本写进那个位置是共用同一块，来源的名字不作废，`[s, s]` 照常书写。读一个位置（`box[0]`）不取走值，读到的那个值归容器持有 |
-| 装箱 | `box.add(c as object)` | `c` 不再是持有者 |
+| 赋给一个名字 | `let b:Json = take a` | 独占类型必写 `take`（`a` 失效）；值类型与 `string` 保持拷贝/共享（`let y:int = x`、`let n:int = o.count` 免写 `take`） |
+| 写进 `class` 字段与构造 | `box.item = take a`、`new Holder(job: take j)` | `a`/`j` 失效，字段成为唯一持有者；从独占字段移出写 `let c:Job = take o.child`（源字段运行期置 `null`） |
+| 返回 | `return x` / `return take o.child` | 局部变量 `return x` 免写 `take`；独占类字段返回必写 `take` |
+| 传参 | `f(a)` vs `f(take a)` / `f(job: take j)` | 参数未标 `take` 为借用；声明了 `take` 的参数（含 `list.add`、`dict.set`、`thread.start` 与 `fn(take T):R`）对具名变量统一要求 `take x` 并在移交后失效，字面量与临时表达式免写 `take` |
+| 容器进出 | `box.add(take c)`、`let cs:list<C> = [take c]` | 独占对象存入容器必写 `take`；读位置（`box[0]`）为只读借用，不取走值 |
+| 装箱与拆箱 | `let o:object = take c as object`、`let c2:C = take o as C` | 独占对象装箱/拆箱必写 `take`；`is` 类型测试不移交所有权 |
 
-值类型走的是另一条规则：赋值是整份拷贝，函数体内怎么修改都不影响调用方，也无法把修改写回调用方的变量。
+同一次调用中不得对同一对象路径及其祖先/子路径同时借用与 `take`（如 `f(x, take x)`、`q.push(take q)`）；已移交变量可通过重新赋值（`a = new Job()` 或 `a = take b`）恢复有效。
+
+值类型走的是另一条规则：普通赋值是整份拷贝；若传给 `take` 参数，具名变量仍统一写 `take x` 且移交后失效。
 
 ```nf
 method shout(t:string) {
@@ -63,53 +65,51 @@ console.print(make_line("喂"))
 
   遍历结束后容器仍然是完整的；需要把对象真正取出时，用 `cs.remove_at(0)` 把那一个取出。
 - **标准库十五个内建组接收被操作的对象。** `items.add(9)`、`length(items)`、`console.print(txt)`、`s.split(",")` 执行结束后，`items`、`txt`、`s` 的持有者没有变化。
-- **自己写的函数与方法的参数。** `method total(xs:list<string>):int` 里那个 `xs` 只是借来使用，参数前面不写任何记号：调用方的名称在这次调用之后照旧能用，函数里可以读取、调用方法、就地修改、顺着装箱拆箱读。
+- **自己写的函数与方法的参数（未标 `take` 时）。** `method total(xs:list<string>):int` 里未标 `take` 的参数只是借来使用：调用方的名称在这次调用之后照旧能用，函数里可以读取、调用方法、就地修改、顺着装箱拆箱读。
 
-  不能 `return`、写进字段、装进容器，也不能交给一个会接手的位置；把 `xs as object` 装出来的值收进一个名字同样不行。
+  不能 `return`、写进字段、装进容器，也不能交给 `take` 参数或把 `xs as object` 装出来的值收进一个名字。
 
-  两种例外按接手算：`Socket`、`Listener`、`Process`、`Thread`、`HttpStream`、`FileReader` 这六类句柄的参数，以及 `thread.start` 的第二个入参。值类型的参数传进去本来就是整份拷贝，没有借与不借这一说。
+  需要接管所有权时，在参数声明与调用处统一显式写 `take`（如 `method enqueue(take job:Job)` / `enqueue(take j)`、`method worker(take x:T):R` / `thread.start(worker, take x)`），所有类型（含六类系统句柄）一律遵循同一条规则，不再存在隐式特例。
 - **方法接收者，也就是方法体中的 `this`。** 可以读取字段，可以就地修改这个对象，可以连续调用方法（`c.bump()` 执行结束后，`c` 的持有者没有变化）。
 
-  但不能把它交出：`return this`、`give(this)`、`box.add(this as object)` 都是编译错误。
+  但不能把它交出：`return this`、`give(take this)`、`box.add(take this as object)` 都是编译错误。
 
-标准库对被操作对象单独规定为借用的理由是：如果每操作一次就接管所有权，往 `list` 中添加一个元素就得把整个容器交出去，那样容器就无法使用了。自己写的函数与方法的参数按同一条处理，理由也是一样的：读一遍数据不该报废调用方那个名字。
-
-会接手的位置只剩五处：赋给一个名字、写进 `class` 的字段、写进容器的一个位置、装箱、`return` 给接收它的那个位置；再加上两处调用——六种句柄的参数与 `thread.start` 的第二个入参。方法左侧的接收者与其余参数同一条，按只读借用算。
+标准库对被操作对象单独规定为借用的理由是：如果每操作一次就接管所有权，往 `list` 中添加一个元素就得把整个容器交出去，那样容器就无法使用了。自己写的函数与方法的参数按同一条处理，理由也是一样的：读一遍数据不该报废调用方那个名字；凡是要接管所有权的地方，都用上下文关键字 `take` 明确标出。
 
 一个对象只能有一个持有者，`this` 如果能交出去就会出现两个持有者。需要返回一个对象时，用 `new` 创建一个。
 
 ## 借出去的内存要被收回时
 
-编译器不判断借出的值还能用多久，检查放在运行期的归还那一步。每一条线程自己有一张借用表：帧开场把借出去的句柄登记进去，帧尾按登记的个数减回去，抛出跨帧时那一段清理也减回去。
+编译器不判断借出的值还能用多久，检查放在运行期的归还那一步。每一条线程自己有一张借用表：帧开场把借出去的句柄登记进去，帧尾按登记的个数减回去，抛出跨帧时那一段清理也减回去（声明了 `take` 的参数归被调方所有，不登记进借用表）。
 
 覆盖一个位置、`clear`、`remove`、容器与 `class` 析构、名字重新赋值这些要归还内存的动作，先查这张表。正被借走就抛 10097（`the block to reclaim is currently borrowed`），能被 `catch` 捕获。
 
 借用表按需扩容，原先的 10098（`too many outstanding borrows`）只作为旧消息的兼容号保留，当前不会触发。
-最直接的那一种写法——`f(a, a[0])` 把从 `a` 里借出来的一份与 `a` 本身一起交进一个会改写它的函数——在检查阶段就报错，不必等到运行期。
+最直接的那一种写法——`f(a, a[0])` 把从 `a` 里借出来的一份与 `a` 本身一起交进一个会改写它的函数，或 `f(x, take x)` / `f(x.a, take x)` / `q.push(take q)` 在同一次调用中对同一对象路径同时借用与 `take`——在检查阶段就报错，不必等到运行期。
 把容器放进字段这类绕开名字的写法，仍由这张运行期的表来拦。
 
 文本共用那一档不需要这道检查：文本不可变，被调方读的时候调用方把容器清空，也只是少一个持有者，引用数没到零就不会归还。可变的数据才要这一道拦阻。
 
 ## 从字段里读出来的值
 
-`class` 的字段装着可变的那一种（`class`、容器、`Json`、`bytes`、五种句柄）时，**读出来交给一个名字就是交出**，那个字段随之置空。
+`class` 的字段装着独占对象（`class`、容器、`Json`、`Bytes`、`object`、带数据 `enum`、系统句柄）时，**移交出该字段必须显式写 `take`**（如 `let a:Inner = take o.i`、`let c:Leaf = take o.a.b`），那个字段随之在运行期置为 `null`。
 
-`let a:Inner = o.i` 之后，`o.i` 返回 `null`：持有者换成了 `a`，对象中不再保存它。
+`let a:Inner = take o.i` 之后，`o.i` 返回 `null`：持有者换成了 `a`，对象中不再保存它。若漏写 `take` 直接写 `let a:Inner = o.i`，编译器直接报错。
 
-再次写 `let b:Inner = o.i` 时，`b` 得到的是 `null`，用它继续访问成员就是 10092 号错误（`accessing a member or calling a method on an empty handle`）。
+再次读取已被置空的字段并访问其成员会抛出 10092 号错误（`accessing a member or calling a method on an empty handle`）。
 
-字段里装的是文本时走共用那一路：`let s:string = o.name` 之后 `o.name` 照旧读得出来，那一读不置空字段。
+字段里装的是值类型或 `string` 时保持拷贝/共享语义：`let n:int = o.count`、`let s:string = o.name` 无需写 `take`，也不会把字段置空（值类型字段无 `null` 状态）。
 
-不是每次读取都算交出，分界线是“有没有多出一个新持有者”：
+不是每次读取都算移交，分界线是“有没有转移所有权”：
 
-| 读取写法 | 算不算交出 |
+| 读取写法 | 算不算移交 |
 | --- | --- |
-| `let a:Inner = o.i` | 算：值由一个新名称持有 |
-| `bag.add(o.i)`、`return o.i`、`o.i as object`、`let one:Bag = o.i` | 算：写入容器、返回给调用方、装箱、赋给一个名字，四处都把字段那一个位置写空 |
-| `feed(o.i)` | 不算：`feed` 的参数是只读借用，那一次读不产生新持有者，字段那一个位置不动 |
-| `console.print(o.i.v)`、`length(o.name)`、`o.list.add(x)`、`o.i.v = 5` | 不算：继续读取成员或者就地修改，没有新持有者 |
+| `let a:Inner = take o.i` | 算：显式写 `take`，值由新名称持有，`o.i` 置 `null` |
+| `bag.add(take o.i)`、`return take o.i`、`take o.i as object` | 算：写入容器、返回给调用方、装箱，三处都必写 `take` 并把字段置 `null` |
+| `feed(o.i)` | 不算：`feed` 的参数未标 `take`（只读借用），不产生新持有者，字段不动 |
+| `console.print(o.i.v)`、`length(o.name)`、`o.list.add(1)`、`o.i.v = 5` | 不算：继续读取成员或者就地修改，没有新持有者 |
 
-需要把值放回字段时直接写回即可：`o.i = a`，`a` 立即失效，`o.i` 重新成为持有者。
+需要把值放回字段时显式写 `take` 写回即可：`o.i = take a`，`a` 立即失效，`o.i` 重新成为持有者。
 
 值类型字段（`int`、`float`、`boolean`、`byte`、`unicode`、`struct`、`enum`）是整份拷贝，字段值读取多少次都仍然存在。`struct` 自己的字段也不适用这条规则：`struct` 是值类型，读取它的字段得到的是整份拷贝。
 

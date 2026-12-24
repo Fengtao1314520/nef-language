@@ -160,3 +160,41 @@ connect("example.com", timeout: 10000, secure: true)
 		t.Errorf("expected ActiveParameter=3 for secure:, got %d", help2.ActiveParameter)
 	}
 }
+
+func TestSignatureHelpAndLSPForTake(t *testing.T) {
+	const text = `class Job { n:int }
+method enqueue(take job:Job, priority:int = 1) {
+    console.print(job.n, priority)
+}
+let j:Job = new Job(n: 1)
+enqueue(job: take j)
+`
+	// Signature help shows `take job: Job` and resolves named `job: take j` to slot 0.
+	help := SignatureHelpInfo("/p/t.nf", text, Position{Line: 5, Character: 18})
+	if help == nil || len(help.Signatures) != 1 {
+		t.Fatalf("expected signature help for enqueue(job: take j), got %+v", help)
+	}
+	if got := help.Signatures[0].Label; got != "enqueue(take job: Job, priority: int = 1)" {
+		t.Fatalf("unexpected signature label: %q", got)
+	}
+	if help.ActiveParameter != 0 {
+		t.Fatalf("expected ActiveParameter=0 for job: take j, got %d", help.ActiveParameter)
+	}
+
+	// Formatting preserves clean spacing around `take` in declarations, bindings, and named args.
+	unformatted := "class Job {\nn:int\n}\nmethod enqueue(take   job:Job) {\nlet b:Job = take   job\nconsole.print(b.n)\n}\n"
+	edits := Formatting("/p/t.nf", unformatted, FormattingOptions{TabSize: 4, InsertSpaces: true})
+	if len(edits) != 1 {
+		t.Fatalf("expected 1 formatting edit, got %d", len(edits))
+	}
+	if !strings.Contains(edits[0].NewText, "method enqueue(take job:Job)") ||
+		!strings.Contains(edits[0].NewText, "let b:Job = take job") {
+		t.Fatalf("unexpected formatted output:\n%s", edits[0].NewText)
+	}
+
+	// Find references includes `j` inside `enqueue(job: take j)`.
+	refs := References("/p/t.nf", text, Position{Line: 4, Character: 4}, true)
+	if len(refs) != 2 {
+		t.Fatalf("expected 2 references for j (declaration + take j), got %d: %+v", len(refs), refs)
+	}
+}

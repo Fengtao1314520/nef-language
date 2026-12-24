@@ -583,16 +583,16 @@ var stdDocs = map[string]StdDoc{
 
 	// ---- thread: threads
 	"thread.start": {
-		En: "Starts a thread running that function and hands back a handle (Thread<int>, Thread<string> - the argument in brackets is the started function's return type). The first parameter is either a written top-level function name or an fn name; that function takes exactly one parameter and must return a value, and the second parameter is what it receives. The value handed in counts as given away: the old name is void from that moment. Only types whose release does not recurse may cross - the value types, text and class handles; containers, bytes, Json, boxes, system handles and function values (the first parameter aside) are refused at compile time because their release point has not been settled per thread. A hundred and twenty-eight live threads give 10095; when the system cannot start the thread the code is 10096 with the system's number attached.",
-		Eg: "method worker(n:int):int {\n    return n * 2\n}\nlet t: Thread<int> = thread.start(worker, 21)\nconsole.print(t.wait())",
+		En: "Starts a thread running that function and hands back a handle (Thread<int>, Thread<string> - the argument in brackets is the started function's return type). The first parameter is either a written top-level function name or an fn name; that function takes exactly one 'take' parameter and must return a value, and the second parameter is what it receives. The value handed in transfers ownership via 'take': the old name is void from that moment. Only types whose release does not recurse may cross - the value types, text and class handles; containers, bytes, Json, boxes, system handles and function values (the first parameter aside) are refused at compile time because their release point has not been settled per thread. A hundred and twenty-eight live threads give 10095; when the system cannot start the thread the code is 10096 with the system's number attached.",
+		Eg: "method worker(take n:int):int {\n    return n * 2\n}\nlet t: Thread<int> = thread.start(worker, 21)\nconsole.print(t.wait())",
 	},
 	"thread.wait": {
 		En: "Waits for the thread to finish and returns the value its function produced. When the thread ended on an uncaught throw, this raises code 10094 - that thread's own error line and call chain were printed first. After one wait the name is an empty handle, and waiting again gives 10092. Nothing needs writing when the name reaches the end of its scope: the language waits once and releases that thread's runtime state, and that automatic wait does not raise 10094.",
-		Eg: "method worker(n:int):int {\n    return n * 2\n}\nlet t: Thread<int> = thread.start(worker, 21)\nlet half: int = t.wait()",
+		Eg: "method worker(take n:int):int {\n    return n * 2\n}\nlet t: Thread<int> = thread.start(worker, 21)\nlet half: int = t.wait()",
 	},
 	"thread.number": {
 		En: "Returns this thread's position in the thread table. It is a number for people to read (debugging, printing), not something to wait with - waiting goes through wait().",
-		Eg: "method worker(n:int):int {\n    return n\n}\nlet t: Thread<int> = thread.start(worker, 1)\nconsole.print(t.number())",
+		Eg: "method worker(take n:int):int {\n    return n\n}\nlet t: Thread<int> = thread.start(worker, 1)\nconsole.print(t.number())",
 	},
 
 	// ---- list: lists

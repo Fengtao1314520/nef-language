@@ -76,7 +76,7 @@ let b:Bytes = "甲a".to_bytes()
 console.print(b.to_base64(), bytes.from_base64("/w=="))
 let first:Bytes = b.slice(0, 3)
 let rest:Bytes = b.slice(3, 4)
-console.print(bytes.join([first, rest]))
+console.print(bytes.join([take first, take rest]))
 console.print(bytes.join([]))
 ```
 

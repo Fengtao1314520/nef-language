@@ -48,17 +48,28 @@
 
 ## enum
 
+`enum` 同时支持既有**纯整数枚举**与阶段 2 新增的**带数据枚举（支持泛型）**：
+
 ```nf
 enum D { a = 0, b, c }
 
-console.print(D.c == D.b)   // false
+enum TaskState {
+    Pending
+    Running(progress:int)
+    Failed(code:int, message:string)
+}
+
+enum Option<T> {
+    None
+    Some(value:T)
+}
 ```
 
-- 成员值只允许整数。不写值时取上一个成员的值加一，默认从 `0` 开始。
-- 存储宽度与 `int` 相同，8 字节，但不参与算术。枚举能做的只有这几件事：取成员、判等、作为 `switch` 的标签、作为 `dict` 的键、作为 `hashset` 的成员、配合 `const` 使用，以及用 `as int` 取出对应的整数。反方向 `int as D` 不支持。
-- 成员要通过类型名访问（`D.b`），成员名不会进入外层作用域，因此不同枚举可以有同名成员。
-- 同一个枚举里两个成员不允许取同一个整数，否则 `switch` 的标签与判等都会产生两种解释。
-- 作为 `switch` 的判定对象时成员必须列全。
+- **纯整数枚举**：所有分支均无载荷时，保持原有整数语义（可写 `= 整数`、8 字节定宽、`as int`、可作 `dict` 键与 `hashset` 成员）。
+- **带数据枚举**：至少一个分支带载荷字段或声明泛型类型参数；不允许写 `= 整数`，禁止使用保留字段名 `tag`，首版禁止直接按值自递归。
+- 构造表达式：无载荷分支写 `TaskState.Pending` / `Option<int>.None`，带载荷分支写 `TaskState.Failed(code: 500, message: "timeout")`（支持按名/位置参数，独占类型遵循 `take` 规则）。
+- 扩展 `switch`：`case Failed(code, msg):` 默认借用分支载荷；`case Some(take v):` 显式移出分支载荷资源。编译期强制检查穷尽性（列出缺失分支名）、重复分支、全覆盖后的冗余 `default` 及 `default` 后的死分支。
+- 扁平 JSON 序列化：`json.from_value` 输出 `{"tag":"Pending"}` 或 `{"tag":"Failed","code":500,"message":"timeout"}`；`json.to_value<T>` 对未知 `tag`、缺必填字段、字段类型错、非对象根值与多余未声明字段一律抛 10115 拒绝。
 
 ## 类型别名
 

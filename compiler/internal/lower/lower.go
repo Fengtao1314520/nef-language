@@ -353,8 +353,15 @@ func (l *L) buildTags() {
 					l.objKind[n] = check.Class
 				}
 			case *ast.Enum:
+				if len(x.TypeParams) > 0 {
+					continue
+				}
 				n = l.symKey(file, x.NameText)
-				l.objKind[n] = check.Enum
+				if _, isTagged := l.f.TaggedEnums[n]; isTagged {
+					l.objKind[n] = check.TaggedEnum
+				} else {
+					l.objKind[n] = check.Enum
+				}
 			}
 			if n != "" && !seen[n] {
 				seen[n] = true
@@ -369,6 +376,14 @@ func (l *L) buildTags() {
 			names = append(names, n)
 		}
 		l.objKind[n] = inst.Kind
+	}
+	// Include all tagged data enums (including monomorphized generic enums such as Option<int>).
+	for n := range l.f.TaggedEnums {
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+		l.objKind[n] = check.TaggedEnum
 	}
 	// Register built-in struct types (`Calendar`, `Response`, `ProcessResult`) for boxing, printing, and destruction.
 	if !seen["Calendar"] {
@@ -972,7 +987,8 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 	}
 	switch ref.Std {
 	case "list.add":
-		// Keep `v` (transferred into the list slot) while releasing intermediate temporaries.
+		// B4: source slot is already zeroed by `*ast.Take`; guard exclusive handle in c.held
+		// across @list_add so OOM releases it once, then zero guard once stored in list.
 		addOuter, addFrom := c.openWindow()
 		v, vt, err := c.expr(x.Args[0])
 		if err != nil {
@@ -983,9 +999,13 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 			return nil, t, err
 		}
 		c.shareText(v, x.Args[0], vt)
-		c.closeWindow(addOuter, addFrom, v)
-		c.f.Emit(&ir.Call{Fn: "@list_add", Args: []ir.Val{recv, c.bitsOf(v, vt)},
+		guard, guarded := c.pushTakeGuard(v, vt)
+		c.closeWindow(addOuter, addFrom, v, guard)
+		c.f.Emit(&ir.Call{Fn: "@list_add", Args: []ir.Val{recv, c.bitsOf(guard, vt)},
 			FT: []ir.T{ir.TInt, ir.TInt}})
+		if guarded {
+			c.f.Emit(&ir.Mov{D: guard, S: ir.K(0), T: ir.TInt})
+		}
 		return nil, t, nil
 	case "list.sort":
 		// Sort comparison mode: 0 = signed 64-bit int, 1 = string content, 2 = float64.
@@ -1416,9 +1436,13 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 			return nil, t, err
 		}
 		c.shareText(v, args[1], vt)
-		c.closeWindow(insOuter, insFrom, v)
+		guard, guarded := c.pushTakeGuard(v, vt)
+		c.closeWindow(insOuter, insFrom, v, guard)
 		c.f.Emit(&ir.Call{Fn: "@list_insert",
-			Args: []ir.Val{recv, at, c.bitsOf(v, vt)}, FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}})
+			Args: []ir.Val{recv, at, c.bitsOf(guard, vt)}, FT: []ir.T{ir.TInt, ir.TInt, ir.TInt}})
+		if guarded {
+			c.f.Emit(&ir.Mov{D: guard, S: ir.K(0), T: ir.TInt})
+		}
 		return nil, t, nil
 	case "list.remove_at":
 		// Read out the element at `at` and shift subsequent elements left via `@list_shift_out`.
@@ -1553,6 +1577,7 @@ func (c *fc) mapAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 	key := c.bitsOf(k, kt)
 	switch ref.Std {
 	case "dict.set":
+		kGuard, kGuarded := c.pushTakeGuard(k, kt)
 		v, vt, err := c.expr(args[1])
 		if err != nil {
 			return nil, t, err
@@ -1563,16 +1588,35 @@ func (c *fc) mapAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 		}
 		c.shareText(k, args[0], kt)
 		c.shareText(v, args[1], vt)
-		c.closeWindow(mapOuter, mapFrom, k, v)
-		if err := c.mapStore(recv, key, c.bitsOf(v, vt), true, vt, args[0], kt); err != nil {
+		vGuard, vGuarded := c.pushTakeGuard(v, vt)
+		c.closeWindow(mapOuter, mapFrom, k, v, kGuard, vGuard)
+		keyVal := key
+		if kGuarded {
+			keyVal = c.bitsOf(kGuard, kt)
+		}
+		if err := c.mapStore(recv, keyVal, c.bitsOf(vGuard, vt), true, vt, args[0], kt); err != nil {
 			return nil, t, err
+		}
+		if vGuarded {
+			c.f.Emit(&ir.Mov{D: vGuard, S: ir.K(0), T: ir.TInt})
+		}
+		if kGuarded {
+			c.f.Emit(&ir.Mov{D: kGuard, S: ir.K(0), T: ir.TInt})
 		}
 		return nil, t, nil
 	case "hashset.add":
+		kGuard, kGuarded := c.pushTakeGuard(k, kt)
 		c.shareText(k, args[0], kt)
-		c.closeWindow(mapOuter, mapFrom, k)
-		if err := c.mapStore(recv, key, ir.K(0), false, check.Type{}, args[0], kt); err != nil {
+		c.closeWindow(mapOuter, mapFrom, k, kGuard)
+		keyVal := key
+		if kGuarded {
+			keyVal = c.bitsOf(kGuard, kt)
+		}
+		if err := c.mapStore(recv, keyVal, ir.K(0), false, check.Type{}, args[0], kt); err != nil {
 			return nil, t, err
+		}
+		if kGuarded {
+			c.f.Emit(&ir.Mov{D: kGuard, S: ir.K(0), T: ir.TInt})
 		}
 		return nil, t, nil
 	case "dict.remove", "hashset.remove":
@@ -1880,27 +1924,54 @@ func (l *L) function(file *ast.File, owner string, fn *ast.Func, globals map[str
 		f.Params++
 		f.PT = append(f.PT, ir.TInt)
 	}
+	// Pass 1: allocate contiguous ABI parameter slots `%0..%(f.Params-1)`.
+	inSlots := make([]ir.Val, len(fn.Params))
+	paramTypes := make([]check.Type, len(fn.Params))
+	paramRT := make([]ir.T, len(fn.Params))
+	paramShapes := make([]dbgShape, len(fn.Params))
+	sig, hasSig := l.f.Sigs[name]
 	for i, p := range fn.Params {
 		v := f.Temp()
 		// Monomorphized generic functions/methods still hold type-parameter names in their AST
 		// annotations, so parameter register types and debug shapes come from `Facts.Sigs[name]`.
 		pt := c.rtOf(p.Typ)
 		shape := dbgOfAst(p.Typ)
+		if hasSig && i < len(sig.Params) {
+			paramTypes[i] = sig.Params[i].Typ
+		}
 		if strings.Contains(name, "<") {
-			sig, ok := l.f.Sigs[name]
-			if !ok || i >= len(sig.Params) {
+			if !hasSig || i >= len(sig.Params) {
 				panic("internal compiler error: missing signature for instantiated method " + name)
 			}
 			pt = c.rt(sig.Params[i].Typ)
 			shape = dbgOf(sig.Params[i].Typ)
 		}
-		c.bind(p.NameText, v, shape)
+		inSlots[i] = v
+		paramRT[i] = pt
+		paramShapes[i] = shape
+		f.Params++
+		f.PT = append(f.PT, pt)
+	}
+	// Pass 2: bind parameters. Exclusive `take` parameters copy into frame-owned slots (B3)
+	// so normal exit and exception unwind release them exactly once unless moved out.
+	for i, p := range fn.Params {
+		v := inSlots[i]
+		if l.f.IsTakeParam(p) && isExclusiveReclaimable(paramTypes[i]) {
+			ownSlot := f.Temp()
+			c.f.Emit(&ir.Mov{D: ownSlot, S: v, T: paramRT[i]})
+			c.bind(p.NameText, ownSlot, paramShapes[i])
+			if d, err := c.l.descOf(paramTypes[i]); err == nil {
+				o := own{slot: ownSlot, desc: d, name: p.NameText, closer: closerOf(paramTypes[i])}
+				c.owns = append(c.owns, o)
+				c.held = append(c.held, o)
+			}
+			continue
+		}
+		c.bind(p.NameText, v, paramShapes[i])
 		// Register borrowed reference parameters in the runtime borrow table for the duration of the frame.
 		if l.f.IsParamBorrow(p) {
 			c.borrowIn(v)
 		}
-		f.Params++
-		f.PT = append(f.PT, pt)
 	}
 	for _, s := range fn.Body {
 		if err := c.stmt(s); err != nil {
@@ -2383,10 +2454,39 @@ func (c *fc) ownsName(slot ir.Val, name string) bool {
 	return false
 }
 
+// isExclusiveReclaimable reports whether t is a single-owner heap reference or handle type
+// whose ownership transfers zero-copy and requires single-release tracking (excludes value types
+// including structs, and excludes immutable ref-counted strings).
+func isExclusiveReclaimable(t check.Type) bool {
+	return reclaimable(t) && !t.ByValue() && t.Kind != check.Str
+}
+
+// pushTakeGuard stores an exclusive handle transferred by a `take` expression or argument
+// into a frame-managed slot registered in `c.held`. If a subsequent argument or container
+// expansion throws before ownership is handed off (B2/B4), PushAbandon releases it once.
+// Once handoff occurs, the caller zeroes the guard slot so the callee or container owns it.
+func (c *fc) pushTakeGuard(v ir.Val, t check.Type) (ir.Val, bool) {
+	if !isExclusiveReclaimable(t) {
+		return v, false
+	}
+	d, err := c.l.descOf(t)
+	if err != nil {
+		return v, false
+	}
+	slot := c.f.Temp()
+	c.f.Emit(&ir.Mov{D: slot, S: v, T: c.rt(t)})
+	o := own{slot: slot, desc: d, closer: closerOf(t)}
+	c.held = append(c.held, o)
+	return slot, true
+}
+
 // argOwnedByCaller reports whether expression `src` produces an unaliased heap allocation
 // owned by the caller (moved variables not consumed by a callee, fresh allocations, or
 // container element detachments, excluding borrowed field reads).
 func (c *fc) argOwnedByCaller(src ast.Expr, t check.Type) bool {
+	if tk, ok := src.(*ast.Take); ok {
+		src = tk.What
+	}
 	if !reclaimable(t) {
 		return false
 	}
@@ -2529,6 +2629,9 @@ func (l *L) handsBackOne(e ast.Expr, t check.Type) bool {
 		if !ok {
 			return false
 		}
+		if ref.Kind == check.CallEnumCtor {
+			return true
+		}
 		if ref.Kind == check.CallStd {
 			if l.f.BorrowRead[root] {
 				return false // Borrow-read stdlib calls (`json.at`, `first`, etc.) return container-owned values.
@@ -2536,13 +2639,21 @@ func (l *L) handsBackOne(e ast.Expr, t check.Type) bool {
 			return freshValue(root, true, t)
 		}
 		return ref.Kind == check.CallUser && reclaimable(t) && l.handsBackFresh(ref.Func)
+	case *ast.Member:
+		return t.Kind == check.TaggedEnum && l.f.Members[x].Kind == check.MemberEnumValue
 	}
 	return false
 }
 
 // fresh reports whether `e` produces a newly allocated heap block with no external owner
-// (literals, `new`, string `"+"`, non-borrow-read stdlib calls, or user calls proven by `handsBackFresh`).
+// (literals, `new`, string `"+"`, tagged enum constructors, non-borrow-read stdlib calls, or user calls proven by `handsBackFresh`).
 func (c *fc) fresh(e ast.Expr, t check.Type) bool {
+	if tk, ok := e.(*ast.Take); ok {
+		e = tk.What
+	}
+	if m, ok := e.(*ast.Member); ok && t.Kind == check.TaggedEnum && c.l.f.Members[m].Kind == check.MemberEnumValue {
+		return true
+	}
 	cal, ok := e.(*ast.Call)
 	if !ok {
 		return freshValue(e, false, t)
@@ -2550,6 +2661,9 @@ func (c *fc) fresh(e ast.Expr, t check.Type) bool {
 	ref, ok := c.l.f.Calls[cal]
 	if !ok {
 		return false
+	}
+	if ref.Kind == check.CallEnumCtor {
+		return true
 	}
 	if ref.Kind == check.CallStd {
 		if c.l.f.BorrowRead[cal] {
@@ -2597,11 +2711,21 @@ func (c *fc) handedBack(e ast.Expr) bool {
 }
 
 // claim determines whether variable declaration `x` owns `slot` for scope-exit teardown.
-// `export shared` variables, non-reclaimable types, variables whose ownership transferred
-// permanently (`Moved && !Consumed`), and aliased initializers are excluded so no heap
-// block can be freed by two owners.
+// Every non-shared exclusive local/global variable is registered so branch-local moves,
+// exceptions prior to `take`, and post-move reassignments all maintain single-owner cleanup
+// (taking from the variable zeroes its slot so cleanup becomes a no-op).
 func (c *fc) claim(slot ir.Val, x *ast.Decl, t check.Type, copied bool) (own, bool) {
-	if x.Shared || !reclaimable(t) || (c.l.f.IsMoved(x) && !c.l.f.IsConsumed(x)) {
+	if x.Shared || !reclaimable(t) {
+		return own{}, false
+	}
+	if isExclusiveReclaimable(t) {
+		d, err := c.l.descOf(t)
+		if err != nil {
+			return own{}, false
+		}
+		return own{slot: slot, desc: d, name: x.NameText, direct: false, closer: closerOf(t)}, true
+	}
+	if c.l.f.IsMoved(x) && !c.l.f.IsConsumed(x) {
 		return own{}, false
 	}
 	if !copied && !c.fresh(x.Value, t) && !c.takenFromCell(x.Value, t) && !c.takenFromField(x.Value) &&
@@ -2667,7 +2791,7 @@ func (c *fc) takeTop(slot ir.Val, x *ast.Decl, t check.Type, copied bool) {
 // their block with value-type variables).
 func reclaimable(t check.Type) bool {
 	switch t.Kind {
-	case check.Class, check.Struct, check.List, check.Dict, check.Set, check.Str, check.Json, check.Bytes, check.Socket, check.Listener, check.Process, check.Thread:
+	case check.Class, check.Struct, check.TaggedEnum, check.List, check.Dict, check.Set, check.Str, check.Json, check.Bytes, check.Socket, check.Listener, check.Process, check.Thread:
 		return true
 	}
 	return false
@@ -2803,6 +2927,8 @@ func (c *fc) exprAt(e ast.Expr) (ir.Val, check.Type, error) {
 		return c.binary(x, t)
 	case *ast.Unary:
 		return c.unary(x, t)
+	case *ast.Take:
+		return c.takeExpr(x, t)
 	case *ast.Convert:
 		return c.convert(x, t)
 	case *ast.Test:
@@ -2838,6 +2964,9 @@ func (c *fc) exprAt(e ast.Expr) (ir.Val, check.Type, error) {
 			b, ok := c.l.f.EnumVals[t.Name+"."+x.NameText]
 			if !ok {
 				return nil, t, fmt.Errorf("internal compiler error: missing value for enum member %s.%s", describe(x.What), x.NameText)
+			}
+			if t.Kind == check.TaggedEnum {
+				return c.newTaggedEnumUnit(t, b)
 			}
 			return ir.K(b), t, nil
 		}
@@ -3075,16 +3204,44 @@ func (c *fc) returnKeep(v ast.Expr, t check.Type) map[string]bool {
 	return keep
 }
 
-// unwrappedConvert strips nested `as` conversions to reach the underlying source expression.
+// unwrappedConvert strips nested `as` conversions and `take` wrappers to reach the underlying expression.
 func unwrappedConvert(v ast.Expr) ast.Expr {
 	out := v
 	for {
-		cv, ok := out.(*ast.Convert)
-		if !ok {
+		switch x := out.(type) {
+		case *ast.Convert:
+			out = x.What
+		case *ast.Take:
+			out = x.What
+		default:
 			return out
 		}
-		out = cv.What
 	}
+}
+
+// takeExpr lowers `take <place>`. For an exclusive class field (`Facts.Ownership.Taken`),
+// `fieldRead`/`selfField` loads the handle and immediately stores 0 back to the field slot.
+// For an exclusive variable or `take` parameter, the handle is copied into a fresh temporary
+// and the source slot is immediately zeroed so no double-free can occur on exception unwind.
+func (c *fc) takeExpr(x *ast.Take, t check.Type) (ir.Val, check.Type, error) {
+	if c.l.f.IsFieldTaken(x.What) {
+		return c.expr(x.What)
+	}
+	if n, ok := x.What.(*ast.Name); ok && isExclusiveReclaimable(t) {
+		src, vt, err := c.expr(n)
+		if err != nil {
+			return nil, t, err
+		}
+		d := c.f.Temp()
+		c.f.Emit(&ir.Mov{D: d, S: src, T: c.rt(vt)})
+		// Zero the source local or global slot immediately so scope exit / PushAbandon sees null.
+		switch src.(type) {
+		case ir.L, ir.G:
+			c.f.Emit(&ir.Mov{D: src, S: ir.K(0), T: ir.TInt})
+		}
+		return d, vt, nil
+	}
+	return c.expr(x.What)
 }
 
 // flowsHandle reports whether returning a handle of type `t` requires keeping its root
@@ -3092,18 +3249,20 @@ func unwrappedConvert(v ast.Expr) ast.Expr {
 // never frees field strings).
 func flowsHandle(t check.Type) bool {
 	switch t.Kind {
-	case check.Class, check.List, check.Dict, check.Set, check.Obj, check.Bytes, check.Socket, check.Listener, check.Process:
+	case check.Class, check.TaggedEnum, check.List, check.Dict, check.Set, check.Obj, check.Bytes, check.Socket, check.Listener, check.Process:
 		return true
 	}
 	return false
 }
 
-// chainRoot walks nested member accesses, subscripts, and conversions back to their base identifier.
+// chainRoot walks nested member accesses, subscripts, conversions, and `take` back to their base identifier.
 func chainRoot(e ast.Expr) string {
 	for {
 		switch x := e.(type) {
 		case *ast.Name:
 			return x.Text
+		case *ast.Take:
+			e = x.What
 		case *ast.Member:
 			e = x.What
 		case *ast.Index:
@@ -3547,6 +3706,9 @@ func (c *fc) call(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 	if ref.Kind == check.CallValue {
 		return c.callValue(x, ref, t)
 	}
+	if ref.Kind == check.CallEnumCtor {
+		return c.callEnumCtor(x, ref, t)
+	}
 	// Read-only borrow functions in the standard library do not own their arguments, so temporary values
 	// read from a container into an unnamed slot are released here.
 	// Container mutators (add, remove, contains) are excluded: add leaves the value in the container with its own owner.
@@ -3661,6 +3823,100 @@ func (c *fc) call(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 	return nil, t, nil
 }
 
+// newTaggedEnumUnit allocates a tagged data enum block for a unit variant (`TaskState.Pending`)
+// and initializes its 8-byte discriminant tag at byte offset 0.
+func (c *fc) newTaggedEnumUnit(t check.Type, variantTag int64) (ir.Val, check.Type, error) {
+	te, ok := c.l.f.TaggedEnums[t.Name]
+	if !ok {
+		return nil, t, fmt.Errorf("internal compiler error: missing tagged enum layout for %s", t)
+	}
+	typeTag, ok := c.l.tagOf(t)
+	if !ok {
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+	}
+	d := c.f.Temp()
+	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@alloc",
+		Args: []ir.Val{ir.K(te.MaxSize), ir.K(typeTag)},
+		FT:   []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+	c.f.Emit(&ir.Store{Base: d, Off: 0, S: ir.K(variantTag), T: ir.TInt})
+	return d, t, nil
+}
+
+// callEnumCtor lowers a tagged-enum payload constructor call such as
+// `TaskState.Failed(code: 500, message: "timeout")` or `Option<Job>.Some(take j)`.
+func (c *fc) callEnumCtor(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
+	te, ok := c.l.f.TaggedEnums[t.Name]
+	if !ok {
+		return nil, t, fmt.Errorf("internal compiler error: missing tagged enum layout for %s", t)
+	}
+	typeTag, ok := c.l.tagOf(t)
+	if !ok {
+		return nil, t, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+	}
+	vName := check.SealedName(ref.Func)
+	var variant *check.EnumVariantInfo
+	for i := range te.Variants {
+		if te.Variants[i].Name == vName {
+			variant = &te.Variants[i]
+			break
+		}
+	}
+	if variant == nil {
+		return nil, t, fmt.Errorf("internal compiler error: missing variant %s on tagged enum %s", vName, t)
+	}
+
+	// Evaluate payload arguments in strict source order and guard exclusive handles across
+	// later arguments / allocation so mid-expression throws never leak.
+	outer, from := c.openWindow()
+	rawVals := make([]ir.Val, len(x.Args))
+	rawTypes := make([]check.Type, len(x.Args))
+	rawGuards := make([]ir.Val, len(x.Args))
+	keep := make([]ir.Val, 0, len(x.Args)*2)
+	for i, a := range x.Args {
+		v, vt, err := c.expr(a)
+		if err != nil {
+			return nil, t, err
+		}
+		v, err = c.cellValue(v, vt, a)
+		if err != nil {
+			return nil, t, err
+		}
+		c.shareText(v, a, vt)
+		if g, guarded := c.pushTakeGuard(v, vt); guarded {
+			rawGuards[i] = g
+			keep = append(keep, v, g)
+			v = g
+		} else {
+			keep = append(keep, v)
+		}
+		rawVals[i] = v
+		rawTypes[i] = vt
+	}
+
+	d := c.f.Temp()
+	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@alloc",
+		Args: []ir.Val{ir.K(te.MaxSize), ir.K(typeTag)},
+		FT:   []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+	c.f.Emit(&ir.Store{Base: d, Off: 0, S: ir.K(variant.Tag), T: ir.TInt})
+	for j, fld := range variant.Fields {
+		srcIdx := j
+		if ref.ArgOrder != nil && j < len(ref.ArgOrder) {
+			srcIdx = ref.ArgOrder[j]
+		}
+		if srcIdx < 0 || srcIdx >= len(rawVals) {
+			continue
+		}
+		v := rawVals[srcIdx]
+		vt := rawTypes[srcIdx]
+		c.f.Emit(&ir.Store{Base: d, Off: int(fld.Off), S: v, T: c.rt(vt), Size: c.l.narrow(vt)})
+		if g := rawGuards[srcIdx]; g != nil {
+			c.f.Emit(&ir.Mov{D: g, S: ir.K(0), T: ir.TInt})
+		}
+	}
+	c.closeWindow(outer, from, keep...)
+	return d, t, nil
+}
+
 // recv is the receiver of a method call: it sits in the first argument slot and travels in
 // rcx. An ordinary function returns an empty list, and the receiver position is
 // recognised by the callee's slot 0.
@@ -3735,17 +3991,48 @@ func (c *fc) callValue(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 		return nil, t, err
 	}
 	// An uninitialized function slot is 0 (the default from `new C()`), so calling it would jump to address zero.
-	// This check reports code 10092, the same as calling a method on a null handle.
 	c.markPos(x.Where())
 	c.guardNotNull(target)
-	vals, kinds, err := c.args(x.Args)
-	if err != nil {
-		return nil, t, err
-	}
-	// Every argument in a by-value call is a read-only borrow (a function value can only name a user function
-	// whose parameters are all borrows), so these values stay on this statement account:
-	// freshly built ones are released at the end of the statement and the callee slot only borrows them.
+	vals := make([]ir.Val, 0, len(x.Args))
+	kinds := make([]ir.T, 0, len(x.Args))
+	guards := make([]ir.Val, len(x.Args))
 	keep := []ir.Val{target}
+	for i, a := range x.Args {
+		v, at, err := c.expr(a)
+		if err != nil {
+			return nil, t, err
+		}
+		if v == nil {
+			return nil, t, fmt.Errorf("expected a value, but %s returns void", describe(a))
+		}
+		v, err = c.copyVal(v, at)
+		if err != nil {
+			return nil, t, err
+		}
+		if at.Kind == check.Str {
+			c.shareText(v, a, at)
+		}
+		if ref.Sig.IsParamTake(i) && isExclusiveReclaimable(at) {
+			g, ok := c.pushTakeGuard(v, at)
+			if ok {
+				guards[i] = g
+				keep = append(keep, v, g)
+				v = g
+			}
+		}
+		vals = append(vals, v)
+		kinds = append(kinds, c.rt(at))
+	}
+	// All arguments succeeded: transfer ownership from caller guards to the callee right before the call (B2/B3).
+	for i, g := range guards {
+		if g == nil {
+			continue
+		}
+		hand := c.f.Temp()
+		c.f.Emit(&ir.Mov{D: hand, S: g, T: ir.TInt})
+		c.f.Emit(&ir.Mov{D: g, S: ir.K(0), T: ir.TInt})
+		vals[i] = hand
+	}
 	d := c.f.Temp()
 	var dv ir.Val = d
 	has := t.Kind != check.NoRet
@@ -3761,41 +4048,90 @@ func (c *fc) callValue(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, ch
 }
 
 func (c *fc) argsOf(list []ast.Expr, fnName string, argOrder []int) ([]ir.Val, []ir.T, error) {
-	// Open a window and remove every handed-over slot at the end. Ownership is decided by takeArg and the move
-	// account: if the callee takes the value, freeing it here would destroy a still-live owner. What remains, such as
-	// the `src[0]` read in `wear(src[0])`, is released in reverse order. The whole call was outside that account before.
+	// Open a window and evaluate arguments in strict source order. Any exclusive argument bound
+	// to a `take` parameter is placed in a caller-managed guard slot (c.held) immediately after
+	// evaluation so a throw in a later argument frees it exactly once (B2). Once all arguments
+	// succeed, each guard is copied into a handoff register and zeroed right before `ir.Call`
+	// so ownership belongs solely to the callee frame (B3).
 	outer, from := c.openWindow()
-	rawVals, rawKinds, err := c.args(list)
-	if err != nil {
-		return nil, nil, err
+	fn, hasFn := c.l.f.Funcs[fnName]
+	slotOfSrc := make([]int, len(list))
+	for i := range slotOfSrc {
+		slotOfSrc[i] = i
 	}
-	fn, ok := c.l.f.Funcs[fnName]
-	if !ok {
-		c.closeWindow(outer, from, rawVals...)
+	if argOrder != nil {
+		for i := range slotOfSrc {
+			slotOfSrc[i] = -1
+		}
+		for formal, srcIdx := range argOrder {
+			if srcIdx >= 0 && srcIdx < len(slotOfSrc) {
+				slotOfSrc[srcIdx] = formal
+			}
+		}
+	}
+	rawVals := make([]ir.Val, 0, len(list))
+	rawKinds := make([]ir.T, 0, len(list))
+	rawTypes := make([]check.Type, 0, len(list))
+	rawGuards := make([]ir.Val, len(list))
+	keep := make([]ir.Val, 0, len(list)*2)
+	for i, a := range list {
+		v, at, err := c.expr(a)
+		if err != nil {
+			return nil, nil, err
+		}
+		if v == nil {
+			return nil, nil, fmt.Errorf("expected a value, but %s returns void", describe(a))
+		}
+		v, err = c.copyVal(v, at)
+		if err != nil {
+			return nil, nil, err
+		}
+		if at.Kind == check.Str {
+			c.shareText(v, a, at)
+		}
+		formal := slotOfSrc[i]
+		if hasFn && formal >= 0 && formal < len(fn.Params) && c.l.f.IsTakeParam(fn.Params[formal]) && isExclusiveReclaimable(at) {
+			if g, ok := c.pushTakeGuard(v, at); ok {
+				rawGuards[i] = g
+				keep = append(keep, v, g)
+				v = g
+			}
+		}
+		rawVals = append(rawVals, v)
+		rawKinds = append(rawKinds, c.rt(at))
+		rawTypes = append(rawTypes, at)
+		keep = append(keep, v)
+	}
+	if !hasFn {
+		c.closeWindow(outer, from, keep...)
 		return rawVals, rawKinds, nil
 	}
-	evalDefault := func(p *ast.Param) (ir.Val, ir.T, error) {
+	evalDefault := func(p *ast.Param) (ir.Val, ir.T, check.Type, error) {
 		backScopes, backGlob, backPath := c.scopes, c.glob, c.filePath
 		c.scopes = []map[string]ir.Val{{}}
 		c.glob, c.filePath = c.l.funcGlobals[fnName], c.l.funcFile[fnName]
 		v, vt, err := c.expr(p.Default)
 		c.scopes, c.glob, c.filePath = backScopes, backGlob, backPath
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, vt, err
 		}
 		v, err = c.copyVal(v, vt)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, vt, err
 		}
-		return v, c.rt(vt), nil
+		return v, c.rt(vt), vt, nil
 	}
 	var vals []ir.Val
 	var kinds []ir.T
 	var srcs []ast.Expr
+	var argTypes []check.Type
+	var formalGuards []ir.Val
 	if argOrder != nil {
 		vals = make([]ir.Val, len(fn.Params))
 		kinds = make([]ir.T, len(fn.Params))
 		srcs = make([]ast.Expr, len(fn.Params))
+		argTypes = make([]check.Type, len(fn.Params))
+		formalGuards = make([]ir.Val, len(fn.Params))
 		for j, p := range fn.Params {
 			srcIdx := -1
 			if j < len(argOrder) {
@@ -3805,33 +4141,42 @@ func (c *fc) argsOf(list []ast.Expr, fnName string, argOrder []int) ([]ir.Val, [
 				vals[j] = rawVals[srcIdx]
 				kinds[j] = rawKinds[srcIdx]
 				srcs[j] = list[srcIdx]
+				argTypes[j] = rawTypes[srcIdx]
+				formalGuards[j] = rawGuards[srcIdx]
 				continue
 			}
 			if p.Default == nil {
 				return nil, nil, fmt.Errorf("in call to %s: argument %d (%s) has no default value", fnName, j+1, p.NameText)
 			}
-			dv, dk, err := evalDefault(p)
+			dv, dk, dt, err := evalDefault(p)
 			if err != nil {
 				return nil, nil, err
 			}
 			vals[j] = dv
 			kinds[j] = dk
 			srcs[j] = p.Default
+			argTypes[j] = dt
+			keep = append(keep, dv)
 		}
 	} else {
 		vals = rawVals
 		kinds = rawKinds
+		argTypes = rawTypes
+		formalGuards = append([]ir.Val(nil), rawGuards...)
 		for i := len(vals); i < len(fn.Params); i++ {
 			p := fn.Params[i]
 			if p.Default == nil {
 				return nil, nil, fmt.Errorf("in call to %s: argument %d (%s) has no default value", fnName, i+1, p.NameText)
 			}
-			dv, dk, err := evalDefault(p)
+			dv, dk, dt, err := evalDefault(p)
 			if err != nil {
 				return nil, nil, err
 			}
 			vals = append(vals, dv)
 			kinds = append(kinds, dk)
+			argTypes = append(argTypes, dt)
+			formalGuards = append(formalGuards, nil)
+			keep = append(keep, dv)
 		}
 		srcs = make([]ast.Expr, len(vals))
 		for i := range vals {
@@ -3842,20 +4187,31 @@ func (c *fc) argsOf(list []ast.Expr, fnName string, argOrder []int) ([]ir.Val, [
 			}
 		}
 	}
-	// Handed-over slots are released here unless the callee takes them. Named ones were already registered
-	// at their declarations (`claim` checks Facts.Consumed); this pass handles unnamed values only:
-	// `use([1, 2])`, `use("a,b".split(","))`, and `keep(box, new Bag(n: 1))` build blocks at this point,
-	// with no owner other than this slot; after the callee returns nobody else can refer to them.
+	// Register unnamed borrowed temporaries for caller-frame cleanup; skip exclusive `take`
+	// parameters because callee frame owns them from entry (B3).
 	for i := range vals {
 		if i >= len(fn.Params) {
 			break
 		}
+		if c.l.f.IsTakeParam(fn.Params[i]) && isExclusiveReclaimable(argTypes[i]) {
+			continue
+		}
 		if c.l.f.IsMoved(fn.Params[i]) {
-			continue // Handed over: returned, stored in a field, placed in a container, or passed on; another owner exists
+			continue
 		}
 		c.takeArg(vals[i], srcs[i])
 	}
-	c.closeWindow(outer, from, vals...) // Handed-over slots move to the outer account; temporary reads are released here
+	c.closeWindow(outer, from, keep...)
+	// Handoff point (B2 -> B3): copy guarded handles out and zero caller guard slots right before `ir.Call`.
+	for j, g := range formalGuards {
+		if g == nil {
+			continue
+		}
+		hand := c.f.Temp()
+		c.f.Emit(&ir.Mov{D: hand, S: g, T: ir.TInt})
+		c.f.Emit(&ir.Mov{D: g, S: ir.K(0), T: ir.TInt})
+		vals[j] = hand
+	}
 	return vals, kinds, nil
 }
 
@@ -4027,7 +4383,7 @@ func (c *fc) numToString(x *ast.Call, t check.Type) (ir.Val, check.Type, error) 
 // grow two shapes.
 func printable(t check.Type) bool {
 	switch t.Kind {
-	case check.List, check.Dict, check.Set, check.Obj, check.Struct, check.Class, check.Json, check.Bytes, check.Socket, check.Listener, check.Process:
+	case check.List, check.Dict, check.Set, check.Obj, check.Struct, check.Class, check.TaggedEnum, check.Json, check.Bytes, check.Socket, check.Listener, check.Process:
 		return true
 	}
 	return false
@@ -4587,10 +4943,14 @@ func (c *fc) threadAction(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 	if !at.ByValue() {
 		c.guardNotNull(arg)
 	}
+	guard, guarded := c.pushTakeGuard(arg, at)
 	d := c.f.Temp()
-	c.shareText(arg, argsExpr[1], at) // The thread uses the caller block; mark it shared so neither side frees it
-	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@thread_start", Args: []ir.Val{target, arg},
+	c.shareText(arg, argsExpr[1], at)
+	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@thread_start", Args: []ir.Val{target, guard},
 		FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+	if guarded {
+		c.f.Emit(&ir.Mov{D: guard, S: ir.K(0), T: ir.TInt})
+	}
 	return d, t, nil
 }
 
@@ -5418,6 +5778,9 @@ func (c *fc) switchStmt(x *ast.Switch) error {
 	if err != nil {
 		return err
 	}
+	if ht.Kind == check.TaggedEnum {
+		return c.switchTaggedEnumStmt(x, head, swOuter, swFrom)
+	}
 	isStr := ht.Kind == check.Str
 	end := c.f.Fresh()
 	def := c.f.Fresh()
@@ -5475,6 +5838,107 @@ func (c *fc) switchStmt(x *ast.Switch) error {
 	}
 	c.f.Emit(&ir.Lbl{At: end})
 	// At this point the condition and labels have all been compared: release them in reverse comparison order
+	c.freeTempsTo(swFrom, swPending)
+	return nil
+}
+
+// switchTaggedEnumStmt lowers `switch` over a tagged data enum by loading the 8-byte
+// discriminant tag at `[head + 0]`, dispatching to the matching variant arm, binding
+// destructured payload fields, and zeroing source payload slots for `take` bindings.
+func (c *fc) switchTaggedEnumStmt(x *ast.Switch, head ir.Val, swOuter, swFrom int) error {
+	c.markPos(x.Head.Where())
+	c.guardNotNull(head)
+	tagVal := c.f.Temp()
+	c.f.Emit(&ir.Load{D: tagVal, Base: head, Off: 0, T: ir.TInt})
+
+	end := c.f.Fresh()
+	def := c.f.Fresh()
+	bodies := make([]ir.Label, len(x.Cases))
+	for i, cs := range x.Cases {
+		if cs.Pattern == nil && len(cs.Labels) == 0 {
+			continue
+		}
+		body := c.f.Fresh()
+		bodies[i] = body
+		if cs.Pattern != nil {
+			pf, ok := c.l.f.CasePatterns[cs]
+			if !ok {
+				return fmt.Errorf("internal compiler error: missing resolved CasePatternFact in switch")
+			}
+			c.f.Emit(&ir.Br{Op: "==", A: tagVal, B: ir.K(pf.VariantTag), To: body, T: ir.TInt})
+			continue
+		}
+		for _, lab := range cs.Labels {
+			vTag, ok := c.l.f.LabelTags[lab]
+			if !ok {
+				return fmt.Errorf("internal compiler error: missing variant tag for switch label")
+			}
+			c.f.Emit(&ir.Br{Op: "==", A: tagVal, B: ir.K(vTag), To: body, T: ir.TInt})
+		}
+	}
+	swPending := len(c.temps)
+	c.borrow = swOuter
+	if !x.HasDefault {
+		def = end
+	}
+	c.f.Emit(&ir.Jump{To: def})
+
+	for i, cs := range x.Cases {
+		body := def
+		if cs.Pattern != nil || len(cs.Labels) > 0 {
+			body = bodies[i]
+		}
+		c.f.Emit(&ir.Lbl{At: body})
+		c.open()
+		if cs.Pattern != nil {
+			pf := c.l.f.CasePatterns[cs]
+			for _, bf := range pf.Bindings {
+				var slot ir.Val = c.f.Temp()
+				c.f.Emit(&ir.Load{D: slot, Base: head, Off: int(bf.FieldOff), T: c.rt(bf.Typ), Size: c.l.narrow(bf.Typ)})
+				if bf.Take {
+					switch {
+					case isExclusiveReclaimable(bf.Typ):
+						// Zero the payload field slot inside the enum block so enum teardown does not double-free it.
+						c.f.Emit(&ir.Store{Base: head, Off: int(bf.FieldOff), S: ir.K(0), T: ir.TInt})
+						if d, err := c.l.descOf(bf.Typ); err == nil {
+							o := own{slot: slot, desc: d, name: bf.Decl.NameText, closer: closerOf(bf.Typ)}
+							c.owns = append(c.owns, o)
+							c.held = append(c.held, o)
+						}
+					case bf.Typ.Kind == check.Struct:
+						cp, err := c.copyVal(slot, bf.Typ)
+						if err != nil {
+							return err
+						}
+						slot = cp
+						if d, err := c.l.descOf(bf.Typ); err == nil {
+							o := own{slot: slot, desc: d, name: bf.Decl.NameText}
+							c.owns = append(c.owns, o)
+							c.held = append(c.held, o)
+						}
+					case bf.Typ.Kind == check.Str:
+						c.shareText(slot, nil, bf.Typ)
+						if d, err := c.l.descOf(bf.Typ); err == nil {
+							o := own{slot: slot, desc: d, name: bf.Decl.NameText, direct: true}
+							c.owns = append(c.owns, o)
+							c.held = append(c.held, o)
+						}
+					}
+				}
+				c.bind(bf.Decl.NameText, slot, dbgOf(bf.Typ))
+			}
+		}
+		hands := c.saveHands()
+		for _, s := range cs.Body {
+			if err := c.stmt(s); err != nil {
+				return err
+			}
+		}
+		c.restoreHands(hands)
+		c.close()
+		c.f.Emit(&ir.Jump{To: end})
+	}
+	c.f.Emit(&ir.Lbl{At: end})
 	c.freeTempsTo(swFrom, swPending)
 	return nil
 }
@@ -5867,6 +6331,8 @@ func describe(e ast.Expr) string {
 		return "call"
 	case *ast.Convert:
 		return describe(x.What) + " as …"
+	case *ast.Take:
+		return "take " + describe(x.What)
 	case *ast.Test:
 		return describe(x.What) + " is …"
 	case *ast.Index:

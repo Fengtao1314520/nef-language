@@ -104,7 +104,7 @@ class Box {
 }
 
 let p:Box = new Box(n: 1)
-let q:Box = p
+let q:Box = take p
 console.print(p.n)    // 报：p has already been handed out, this name cannot be written again
 ```
 
@@ -136,14 +136,14 @@ let s:Size = Size { w: 3, h: 4 }
 let n:Note = new Note(body: "便条")
 
 box.add(s as object)
-box.add(n as object)
+box.add(take n as object)
 
 console.print(length(box))    // 2
 ```
 
 `x as object` 是**装箱**。值类型装箱需要一次堆分配，所以这一步必须由代码自己给出，没有自动装箱。
 
-装箱同时是一次所有权转移，按引用类型的规则处理：`box.add(n as object)` 之后 `n` 不再是持有者，再访问 `n.body` 是编译错误。
+装箱同时是一次所有权转移，独占对象必写 `take`：`box.add(take n as object)` 之后 `n` 不再是持有者，再访问 `n.body` 是编译错误。
 
 值类型装入的本来就是一份拷贝，因此 `s` 仍然可用，访问 `s.w` 不受影响。
 
@@ -160,7 +160,7 @@ struct Size {
 let s:Size = Size { w: 3, h: 4 }
 let o:object = s as object
 
-let back:Size = o as Size
+let back:Size = take o as Size
 console.print(back.w * back.h)   // 12
 ```
 

@@ -558,6 +558,7 @@ const (
 	KindThread     // Thread<T> handle joined and released via @thread_join at scope exit
 	KindHttpStream // single-owner WinHTTP session/connection/request triple, closed via @http_stream_close
 	KindFileReader // single-owner streaming line reader handle, closed via @file_reader_close_quiet
+	KindTaggedEnum // heap-allocated tagged data enum with 8-byte discriminant tag at offset 0 and variant descriptors in Tags
 )
 
 // Field describes one struct or class field within a runtime type descriptor.

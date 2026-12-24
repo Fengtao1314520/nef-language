@@ -428,6 +428,320 @@ func TestParseNamedArgs(t *testing.T) {
 	}
 }
 
+func TestParseTakeSyntax(t *testing.T) {
+	src := `
+interface Sink {
+    method put(take x:Job)
+}
+
+class Holder {
+    job:Job
+    method push<T>(take item:T, take:int) {
+        let b:Job = take a
+        let c:Job = take o.child
+        let d:Job = take o.a.b
+        let o2:object = take a as object
+        enqueue(take job)
+        enqueue(job: take j)
+        let h:Holder = new Holder(job: take j)
+        let s:Box = Box { job: take j }
+        return take o.child
+    }
+}
+
+method fnTypes(f:fn(take Job, int):int, g:fn(take):int, h:fn(take take):int, take take:Job):Job {
+    return take take
+}
+`
+	f := parseString(t, src)
+	if len(f.Defs) != 3 {
+		t.Fatalf("expected 3 definitions, got %d", len(f.Defs))
+	}
+
+	iface := f.Defs[0].(*ast.Interface)
+	if !iface.Methods[0].Params[0].Take || iface.Methods[0].Params[0].NameText != "x" {
+		t.Fatalf("interface param take flag wrong: %+v", iface.Methods[0].Params[0])
+	}
+
+	cls := f.Defs[1].(*ast.Object)
+	push := cls.Methods[0]
+	if !push.Params[0].Take || push.Params[0].NameText != "item" {
+		t.Fatalf("generic method param 0 wrong: %+v", push.Params[0])
+	}
+	if push.Params[1].Take || push.Params[1].NameText != "take" {
+		t.Fatalf("parameter literally named 'take' should not set Take=true: %+v", push.Params[1])
+	}
+
+	// let b:Job = take a
+	declB := push.Body[0].(*ast.Decl)
+	tkB, ok := declB.Value.(*ast.Take)
+	if !ok {
+		t.Fatalf("expected *ast.Take for 'take a', got %T", declB.Value)
+	}
+	if nm, ok := tkB.What.(*ast.Name); !ok || nm.Text != "a" {
+		t.Fatalf("expected Take(Name(a)), got %+v", tkB.What)
+	}
+
+	// let c:Job = take o.child
+	declC := push.Body[1].(*ast.Decl)
+	tkC, ok := declC.Value.(*ast.Take)
+	if !ok {
+		t.Fatalf("expected *ast.Take for 'take o.child', got %T", declC.Value)
+	}
+	if m, ok := tkC.What.(*ast.Member); !ok || m.NameText != "child" {
+		t.Fatalf("expected Take(Member(o, child)), got %+v", tkC.What)
+	}
+
+	// let d:Job = take o.a.b
+	declD := push.Body[2].(*ast.Decl)
+	tkD, ok := declD.Value.(*ast.Take)
+	if !ok {
+		t.Fatalf("expected *ast.Take for 'take o.a.b', got %T", declD.Value)
+	}
+	if m, ok := tkD.What.(*ast.Member); !ok || m.NameText != "b" {
+		t.Fatalf("expected Take(Member(..., b)), got %+v", tkD.What)
+	}
+
+	// let o2:object = take a as object -> Convert(Take(a), object)
+	declO2 := push.Body[3].(*ast.Decl)
+	conv, ok := declO2.Value.(*ast.Convert)
+	if !ok {
+		t.Fatalf("expected *ast.Convert wrapping *ast.Take for 'take a as object', got %T", declO2.Value)
+	}
+	if _, ok := conv.What.(*ast.Take); !ok {
+		t.Fatalf("expected inner *ast.Take inside Convert, got %T", conv.What)
+	}
+
+	// enqueue(take job)
+	call1 := push.Body[4].(*ast.ExprStmt).E.(*ast.Call)
+	if _, ok := call1.Args[0].(*ast.Take); !ok {
+		t.Fatalf("expected *ast.Take positional arg, got %T", call1.Args[0])
+	}
+
+	// enqueue(job: take j)
+	call2 := push.Body[5].(*ast.ExprStmt).E.(*ast.Call)
+	if len(call2.ArgNames) != 1 || call2.ArgNames[0] != "job" {
+		t.Fatalf("expected named arg 'job', got %+v", call2.ArgNames)
+	}
+	if _, ok := call2.Args[0].(*ast.Take); !ok {
+		t.Fatalf("expected *ast.Take named arg value, got %T", call2.Args[0])
+	}
+
+	// new Holder(job: take j)
+	declH := push.Body[6].(*ast.Decl)
+	nw := declH.Value.(*ast.New)
+	if nw.Fields[0].NameText != "job" {
+		t.Fatalf("expected field name 'job', got %q", nw.Fields[0].NameText)
+	}
+	if _, ok := nw.Fields[0].Value.(*ast.Take); !ok {
+		t.Fatalf("expected *ast.Take in new field, got %T", nw.Fields[0].Value)
+	}
+
+	// Box { job: take j }
+	declS := push.Body[7].(*ast.Decl)
+	sl := declS.Value.(*ast.StructLit)
+	if _, ok := sl.Fields[0].Value.(*ast.Take); !ok {
+		t.Fatalf("expected *ast.Take in struct literal field, got %T", sl.Fields[0].Value)
+	}
+
+	// return take o.child
+	ret := push.Body[8].(*ast.Return)
+	if _, ok := ret.Val.(*ast.Take); !ok {
+		t.Fatalf("expected *ast.Take in return, got %T", ret.Val)
+	}
+
+	// Function types and `take take:Job`
+	fn := f.Defs[2].(*ast.Func)
+	ftF := fn.Params[0].Typ.(*ast.FuncType)
+	if !ftF.Params[0].Take || ftF.Params[1].Take {
+		t.Fatalf("fn(take Job, int):int params wrong: %+v", ftF.Params)
+	}
+	ftG := fn.Params[1].Typ.(*ast.FuncType)
+	if ftG.Params[0].Take || ftG.Params[0].Typ.(*ast.NamedType).Name != "take" {
+		t.Fatalf("fn(take):int should treat 'take' as type name: %+v", ftG.Params[0])
+	}
+	ftH := fn.Params[2].Typ.(*ast.FuncType)
+	if !ftH.Params[0].Take || ftH.Params[0].Typ.(*ast.NamedType).Name != "take" {
+		t.Fatalf("fn(take take):int should set Take=true and type name 'take': %+v", ftH.Params[0])
+	}
+	if !fn.Params[3].Take || fn.Params[3].NameText != "take" {
+		t.Fatalf("param 'take take:Job' wrong: %+v", fn.Params[3])
+	}
+	retTake := fn.Body[0].(*ast.Return).Val.(*ast.Take)
+	if nm, ok := retTake.What.(*ast.Name); !ok || nm.Text != "take" {
+		t.Fatalf("return take take wrong: %+v", retTake.What)
+	}
+}
+
+func TestParseTakeAsIdentifier(t *testing.T) {
+	src := `
+let take:int = 1
+take = take + 1
+take++
+let a:int = take
+let b:int = take as int
+let c:boolean = take is int
+for (i:int from take until 10) {
+    f(take)
+    f(take: 1)
+    f(take: take)
+    f(take: take a)
+    f(job: take take)
+    take(1)
+    obj.take(1)
+    let x:int = obj.take + take.x + take[0]
+}
+method getTake():int {
+    let take:int = 2
+    return take
+}
+`
+	f := parseString(t, src)
+	if len(f.Stmts) < 7 {
+		t.Fatalf("expected statements using 'take' as identifier, got %d", len(f.Stmts))
+	}
+	if d := f.Stmts[0].(*ast.Decl); d.NameText != "take" {
+		t.Fatalf("expected decl named 'take', got %q", d.NameText)
+	}
+	if _, ok := f.Stmts[4].(*ast.Decl).Value.(*ast.Convert); !ok {
+		t.Fatalf("expected 'take as int' to parse as *ast.Convert, got %T", f.Stmts[4].(*ast.Decl).Value)
+	}
+	if _, ok := f.Stmts[5].(*ast.Decl).Value.(*ast.Test); !ok {
+		t.Fatalf("expected 'take is int' to parse as *ast.Test, got %T", f.Stmts[5].(*ast.Decl).Value)
+	}
+	loop := f.Stmts[6].(*ast.For)
+	if nm, ok := loop.From.(*ast.Name); !ok || nm.Text != "take" {
+		t.Fatalf("expected 'from take until 10' From to be Name(take), got %+v", loop.From)
+	}
+	// f(take)
+	c0 := loop.Body[0].(*ast.ExprStmt).E.(*ast.Call)
+	if nm, ok := c0.Args[0].(*ast.Name); !ok || nm.Text != "take" {
+		t.Fatalf("f(take) should pass Name(take), got %+v", c0.Args[0])
+	}
+	// f(take: take)
+	c2 := loop.Body[2].(*ast.ExprStmt).E.(*ast.Call)
+	if c2.ArgNames[0] != "take" {
+		t.Fatalf("f(take: take) arg name wrong: %+v", c2.ArgNames)
+	}
+	if nm, ok := c2.Args[0].(*ast.Name); !ok || nm.Text != "take" {
+		t.Fatalf("f(take: take) value wrong: %+v", c2.Args[0])
+	}
+	// f(take: take a)
+	c3 := loop.Body[3].(*ast.ExprStmt).E.(*ast.Call)
+	if tk, ok := c3.Args[0].(*ast.Take); !ok || tk.What.(*ast.Name).Text != "a" {
+		t.Fatalf("f(take: take a) value wrong: %+v", c3.Args[0])
+	}
+	// f(job: take take)
+	c4 := loop.Body[4].(*ast.ExprStmt).E.(*ast.Call)
+	if tk, ok := c4.Args[0].(*ast.Take); !ok || tk.What.(*ast.Name).Text != "take" {
+		t.Fatalf("f(job: take take) value wrong: %+v", c4.Args[0])
+	}
+}
+
+func TestParseTakeReversedNamedRejected(t *testing.T) {
+	if _, err := parse(t, "enqueue(take job: j)\n"); err == nil || !strings.Contains(err.Error(), "name: take expr") {
+		t.Fatalf("expected reversed named arg error, got %v", err)
+	}
+	if _, err := parse(t, "let h:Holder = new Holder(take job: j)\n"); err == nil || !strings.Contains(err.Error(), "name: take expr") {
+		t.Fatalf("expected reversed named field error, got %v", err)
+	}
+}
+
+func TestParseTaggedEnumAndSwitchPatterns(t *testing.T) {
+	src := `
+enum TaskState {
+    Pending
+    Running(progress:int)
+    Success(output:string)
+    Failed(code:int, message:string)
+}
+
+enum Option<T> {
+    None
+    Some(value:T)
+}
+
+method inspect(s:TaskState, o:Option<int>) {
+    let a:TaskState = TaskState.Pending
+    let b:TaskState = TaskState.Failed(code: 500, message: "timeout")
+    let c:Option<int> = Option<int>.None
+    let d:Option<int> = Option<int>.Some(value: 42)
+    let case:int = 1
+    switch (s) {
+        case Pending:
+            console.print(case)
+        case Running(progress):
+            console.print(progress)
+        case Success(take out): {
+            console.print(out)
+        }
+        TaskState.Failed(code, msg) {
+            console.print(code, msg)
+        }
+        default:
+            console.print(0)
+    }
+}
+`
+	f := parseString(t, src)
+	if len(f.Defs) != 3 {
+		t.Fatalf("expected 3 defs, got %d", len(f.Defs))
+	}
+	ts := f.Defs[0].(*ast.Enum)
+	if len(ts.Members) != 4 || len(ts.Members[0].Fields) != 0 || len(ts.Members[3].Fields) != 2 {
+		t.Fatalf("TaskState members parsed wrong: %+v", ts.Members)
+	}
+	opt := f.Defs[1].(*ast.Enum)
+	if len(opt.TypeParams) != 1 || opt.TypeParams[0].Name != "T" || len(opt.Members) != 2 {
+		t.Fatalf("Option<T> parsed wrong: %+v", opt)
+	}
+
+	fn := f.Defs[2].(*ast.Func)
+	// Option<int>.None
+	declC := fn.Body[2].(*ast.Decl)
+	memC := declC.Value.(*ast.Member)
+	nmC := memC.What.(*ast.Name)
+	if nmC.Text != "Option" || len(nmC.TypeArgs) != 1 || memC.NameText != "None" {
+		t.Fatalf("Option<int>.None parsed wrong: %+v", declC.Value)
+	}
+	// Option<int>.Some(value: 42)
+	declD := fn.Body[3].(*ast.Decl)
+	calD := declD.Value.(*ast.Call)
+	memD := calD.Callee.(*ast.Member)
+	if memD.NameText != "Some" || len(calD.ArgNames) != 1 || calD.ArgNames[0] != "value" {
+		t.Fatalf("Option<int>.Some(value: 42) parsed wrong: %+v", declD.Value)
+	}
+
+	sw := fn.Body[5].(*ast.Switch)
+	if len(sw.Cases) != 5 || !sw.HasDefault {
+		t.Fatalf("expected 5 switch cases with default, got %d (HasDefault=%v)", len(sw.Cases), sw.HasDefault)
+	}
+	if sw.Cases[0].Pattern != nil || len(sw.Cases[0].Labels) != 1 {
+		t.Fatalf("case Pending should parse as label, got %+v", sw.Cases[0])
+	}
+	if p := sw.Cases[1].Pattern; p == nil || p.Variant != "Running" || len(p.Bindings) != 1 || p.Bindings[0].Take {
+		t.Fatalf("case Running(progress) wrong: %+v", p)
+	}
+	if p := sw.Cases[2].Pattern; p == nil || p.Variant != "Success" || len(p.Bindings) != 1 || !p.Bindings[0].Take || p.Bindings[0].NameText != "out" {
+		t.Fatalf("case Success(take out) wrong: %+v", p)
+	}
+	if p := sw.Cases[3].Pattern; p == nil || p.EnumName != "TaskState" || p.Variant != "Failed" || len(p.Bindings) != 2 {
+		t.Fatalf("TaskState.Failed(code, msg) wrong: %+v", p)
+	}
+	if sw.Cases[4].Labels != nil || sw.Cases[4].Pattern != nil {
+		t.Fatalf("default arm should have nil Labels and nil Pattern, got %+v", sw.Cases[4])
+	}
+}
+
+func TestParseTaggedEnumInvalidForms(t *testing.T) {
+	if _, err := parse(t, "enum E {\n    Empty()\n}\n"); err == nil || !strings.Contains(err.Error(), "at least one field") {
+		t.Fatalf("expected empty variant payload error, got %v", err)
+	}
+	if _, err := parse(t, "enum E {\n    A(x:int) = 1\n}\n"); err == nil || !strings.Contains(err.Error(), "explicit integer value") {
+		t.Fatalf("expected explicit integer value on tagged variant error, got %v", err)
+	}
+}
+
 func TestSamplesParse(t *testing.T) {
 	dir := filepath.Join("..", "..", "..", "samples")
 	entries, err := os.ReadDir(dir)

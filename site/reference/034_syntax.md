@@ -23,13 +23,15 @@ title: 语法速查
 | `class Circle { r:float  method area():float { return 3.14159 * r * r } }` | 字段与方法组合，用 `new` 创建 |
 | `class Basket<Item> { v:Item }` | 带类型参数的定义；`struct`、函数与方法同样可以带，见[定义](/reference/040_definitions) |
 | `interface Shape { method perim():float }` | 方法声明；接口体内的声明同样写 `method` |
-| `enum Day { mon, tue, wed }` | 只保存整数，默认从 0 开始递增 |
+| `enum Day { mon, tue, wed }` | 纯整数枚举，默认从 0 开始递增 |
+| `enum Option<T> { None; Some(value:T) }` | 带数据枚举（支持泛型），禁止声明 `tag` 字段名与 `= 整数` |
 | `type Names = list<string>` | 给一个已有的类型另起一个名字，不是一种新类型 |
 | `import { helper } from "./util.nf"` | 引用其他文件导出的名称 |
 | `import greet from "libs/greet"` | 引入一个包：整个包绑定一个名称，访问其中的成员写 `greet.make()` |
 | `export method helper(n:int):int { }` | 把紧随其后的名称对外导出 |
 | `export shared log:list<string> = []` | 跨文件共用一份可变的容器（已废弃，后续版本将移除） |
-| `method total(xs:list<string>):int { }` | 参数前面不写任何记号：那一个位置只是借来使用，不接管持有关系，调用方的名称不失效。六种系统句柄的参数除外，那一个位置接手 |
+| `method total(xs:list<string>):int { }` | 不写 `take` = 借用：调用方的名称不失效 |
+| `method enqueue(take job:Job) { }` | 写 `take` = 移交：声明处与调用处（`enqueue(take j)` / `enqueue(job: take j)`）均显式标 `take`；`take` 仅作上下文关键字，不占用标识符 |
 
 容易忽略的两处：`interface` 里的方法声明与 `class` 一致，需要写 `method`；`export shared` 必须成对（且已标记废弃，编译器会输出废弃警告）。
 
@@ -62,7 +64,7 @@ title: 语法速查
 | `while (n > 0) { }` | 条件循环 |
 | `for (i:int from 0 until 10) { }` | 计数：从 0 到 9，一共十次，右端不包含 |
 | `for (name:string in items) { }` | 遍历：`list` 交出元素、`dict` 交出键、`string` 交出码点 |
-| `switch (d) { Day.mon { } Day.tue, Day.wed { } default { } }` | 按值分派，一个分支可以并列书写几个标签 |
+| `switch (d) { Day.mon { } Day.tue, Day.wed { } default { } }` | 按值分派；对带数据枚举支持 `case Variant(x, y):` 借用解构与 `case Ok(take d):` 移出解构 |
 | `break`、`continue` | 只能出现在循环里 |
 | `try { } catch (code, msg, at) { } finally { }` | 接收抛出的错误；`catch` 的第四个名字 `trace`（整条调用链的一份文本）可以省；`catch` 与 `finally` 各可以省掉，两句都不写不算这一句 |
 | `throw (100, "路径不能是空的")` | 抛出错误，永远是一个错误码加一条消息 |

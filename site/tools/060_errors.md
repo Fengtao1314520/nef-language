@@ -326,9 +326,9 @@ let one:Note = items[0]    // 报：cannot transfer ownership of read-only borro
 
 元素是文本时这一句写得出来：`let one:string = items[0]` 共用的是同一块，容器那个位置不动。元素是可变的那一种就必须取出：`let one:Note = items.remove_at(0)`。
 
-字段跟着可变这一侧走：`let a:Inner = o.i` 那一次读就是交出，`o.i` 从此返回 `null`。
+字段跟着独占对象走：`let a:Inner = take o.i` 显式移出字段，`o.i` 从此在运行期置为 `null`。
 
-`return o.item`、`[o.item]`、`new Box(inner: o.item)` 这些写法不受这条规则限制：交出之后源位置变空，正是这些写法想要的结果。
+`return take o.item`、`[take o.item]`、`new Box(inner: take o.item)` 这些写法显式标出 `take`：移交之后源字段变空，正是这些写法想要的结果。
 
 ```nf-bad
 class Bag {
@@ -338,17 +338,15 @@ class Hold {
     item:Bag
 }
 method hand(h:Hold):Bag {
-    return h.item    // 报：parameter h is a read-only borrow; its contents cannot be handed out
+    return take h.item    // 报：parameter h is a read-only borrow; its contents cannot be handed out
 }
-let h:Hold = new Hold(item: new Bag(n: 1))
-console.print(h.item.n)      // 顺着字段读一次，那个位置不动
+let box:Hold = new Hold(item: new Bag(n: 1))
+console.print(box.item.n)    // 顺着字段读一次，那个位置不动
 ```
 
-把 `h.item` 交给自己写的函数这一句现在写得出来，也不再清空那个字段：参数是只读借用，那一次读不产生新持有者。
+把 `box.item` 交给未标 `take` 的普通借用参数不会清空那个字段；凡是显式写 `take` 移出字段的地方都会把字段置为 `null`。字段里装的是值类型或 `string` 时保持拷贝/共享语义，不需要写 `take`。
 
-会清空字段的是那五处写进位置的动作：赋给一个名字、写进字段或容器的一个位置、装箱、`return` 给接收它的那个位置。字段里装的是文本时不走这一条，那一读是共用同一块。
-
-要把别人对象里的字段带走，由那个类型自己写一个方法交出这个字段，或者在调用处把整个对象交出去。
+要把别人对象里的字段带走，由接收 `take` 参数的函数/方法移出，或者在调用处通过 `take` 移交整个对象。
 
 遍历交出的值是只读借用，不能交出去：
 
@@ -359,16 +357,16 @@ class Bag {
 
 method shout_all(items:list<Bag>, cs:list<Bag>) {
     for (one:Bag in items) {
-        cs.add(one)    // 报：one is a read-only borrow from iteration and cannot be passed as an argument
+        cs.add(take one)    // 报：one handed out by iteration is a read-only borrow and cannot be handed out
     }
 }
 ```
 
-参数同样拿不到所有权，交给一个会接手的位置就是编译错误：
+未标 `take` 的参数同样拿不到所有权，交给 `take` 位置就是编译错误：
 
 ```nf-bad
 method relay(xs:list<list<int>>, one:list<int>) {
-    xs.add(one)    // 报：parameter one is a read-only borrow and cannot be passed to a parameter that takes ownership
+    xs.add(take one)    // 报：parameter one is a read-only borrow and cannot be handed out
 }
 
 relay([], [1])
@@ -401,7 +399,7 @@ class Outer {
 }
 let items:list<Outer> = [new Outer(inner: new Inner(v: 1))]
 for (o:Outer in items) {
-    let a:Inner = o.inner    // 报：o handed out by iteration is a read-only borrow; its contents cannot be handed out
+    let a:Inner = take o.inner    // 报：o handed out by iteration is a read-only borrow; its contents cannot be handed out
     console.print(a.v)
 }
 ```

@@ -165,8 +165,8 @@ func TestPackageConstInEditor(t *testing.T) {
 func TestCompletionCarriesSignatures(t *testing.T) {
 	text := sampleSrc + "xs.\n"
 	items := Completion("/p/sample.nf", text, cursorAfter(text, "xs."))
-	if d := detailOf(items, "add"); d != "add(value: int)" {
-		t.Errorf("list<int>.add 那一行写成 %q，要 add(value: int)", d)
+	if d := detailOf(items, "add"); d != "add(take value: int)" {
+		t.Errorf("list<int>.add detail was %q, want add(take value: int)", d)
 	}
 	if d := detailOf(items, "first"); d != "first(): int" {
 		t.Errorf("list<int>.first 那一行写成 %q", d)
@@ -235,7 +235,7 @@ func TestHoverOnNamesAndMembers(t *testing.T) {
 		{sampleSrc + "p.close()\n", "close", "Page.close(): int", false},
 		{sampleSrc + "p.width\n", "width", "p.width: int\n\nof `Page`", false},
 		{sampleSrc + "console.print(p.url)\n", "print", "console.print(...values)", true},
-		{sampleSrc + "xs.add(3)\n", "add", "list.add(value: int)", true},
+		{sampleSrc + "xs.add(3)\n", "add", "list.add(take value: int)", true},
 		{sampleSrc + "\nmethod twice(n: int): int {\n    return n * 2\n}\n\nlet m: int = twice(3)\n", "twice", "twice(n: int): int", false},
 	} {
 		h := Hover("/p/sample.nf", c.text, cursorOn(c.text, c.token))

@@ -64,6 +64,8 @@ func (l *L) toValueFn(t check.Type) (string, error) {
 	var err error
 	if t.Kind == check.Struct || t.Kind == check.Class {
 		v, err = g.buildObject(node, path, t)
+	} else if t.Kind == check.TaggedEnum {
+		v, err = g.buildTaggedEnum(node, path, t)
 	} else {
 		v, err = g.build(node, path, t)
 	}
@@ -229,9 +231,9 @@ func (g *tvGen) build(node, path ir.Val, t check.Type) (ir.Val, error) {
 		return g.buildList(node, path, t)
 	case check.Dict:
 		return g.buildDict(node, path, t)
-	case check.Struct, check.Class:
+	case check.Struct, check.Class, check.TaggedEnum:
 		// Nested named values go through their own helper; this is what makes cyclic
-		// class layouts terminate at generation time.
+		// shapes terminate at generation time.
 		return g.callTarget(node, path, t)
 	}
 	return nil, fmt.Errorf("internal compiler error: unsupported json.to_value target %s", t)
@@ -428,6 +430,98 @@ func (g *tvGen) buildObject(node, path ir.Val, t check.Type) (ir.Val, error) {
 		g.disown(v, true)
 		g.freeStr(fp)
 	}
+	return d, nil
+}
+
+// buildTaggedEnum strictly validates and decodes a flat JSON object
+// (`{"tag": "<Variant>", ...fields}`) into a heap-allocated tagged data enum block.
+// Rejects non-object root, missing/non-string/unknown `tag`, missing required fields,
+// mismatched field types, and any undeclared extra keys.
+func (g *tvGen) buildTaggedEnum(node, path ir.Val, t check.Type) (ir.Val, error) {
+	g.kindIs(node, path, jsonObjectKind, "expected a JSON object")
+	te, ok := g.c.l.f.TaggedEnums[t.Name]
+	if !ok {
+		return nil, fmt.Errorf("internal compiler error: missing tagged enum layout for %s", t)
+	}
+	typeTag, hasTag := g.c.l.tagOf(t)
+	if !hasTag {
+		return nil, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+	}
+
+	tagPath := g.fieldPath(path, "tag")
+	tagNode := g.call(fnJSONAt, node, g.str("tag"))
+	missingTag := g.c.f.Fresh()
+	hasTagLbl := g.c.f.Fresh()
+	g.c.f.Emit(&ir.Jz{V: tagNode, To: missingTag})
+	g.c.f.Emit(&ir.Jump{To: hasTagLbl})
+	g.c.f.Emit(&ir.Lbl{At: missingTag})
+	g.throwShape("missing required 'tag' field", tagPath)
+	g.c.f.Emit(&ir.Lbl{At: hasTagLbl})
+
+	g.kindIs(tagNode, tagPath, jsonTextKind, "expected string for 'tag'")
+	tagStr := g.call(fnJSONToText, tagNode)
+	strT := check.Type{Kind: check.Str, Name: "string"}
+	if err := g.own(tagStr, strT); err != nil {
+		return nil, err
+	}
+
+	vals := g.ld(node, jsonVals)
+	memberCount := g.ld(vals, runtime.CellLen)
+
+	d := g.c.f.Temp()
+	g.c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@alloc", Args: []ir.Val{ir.K(te.MaxSize), ir.K(typeTag)},
+		FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+	if err := g.own(d, t); err != nil {
+		return nil, err
+	}
+
+	varLabels := make([]ir.Label, len(te.Variants))
+	for i, v := range te.Variants {
+		varLabels[i] = g.c.f.Fresh()
+		eq := g.call("@str_eq", tagStr, g.str(v.Name))
+		g.c.f.Emit(&ir.Jnz{V: eq, To: varLabels[i]})
+	}
+	g.throwShape("unknown enum variant tag", tagPath)
+
+	done := g.c.f.Fresh()
+	for i, v := range te.Variants {
+		g.c.f.Emit(&ir.Lbl{At: varLabels[i]})
+		// Exact member count check (1 for "tag" + len(v.Fields)): rejects undeclared extra fields.
+		wantCount := int64(1 + len(v.Fields))
+		badCount := g.c.f.Fresh()
+		okCount := g.c.f.Fresh()
+		g.c.f.Emit(&ir.Br{Op: "!=", A: memberCount, B: ir.K(wantCount), To: badCount, T: ir.TInt})
+		g.c.f.Emit(&ir.Jump{To: okCount})
+		g.c.f.Emit(&ir.Lbl{At: badCount})
+		g.throwShape("object has an unexpected number of members", path)
+		g.c.f.Emit(&ir.Lbl{At: okCount})
+
+		// Write discriminant tag before decoding payload fields so any partial failure destroys
+		// already-decoded fields under the active variant tag.
+		g.c.f.Emit(&ir.Store{Base: d, Off: 0, S: ir.K(v.Tag), T: ir.TInt})
+		for _, f := range v.Fields {
+			fp := g.fieldPath(path, f.Name)
+			child := g.call(fnJSONAt, node, g.str(f.Name))
+			miss := g.c.f.Fresh()
+			found := g.c.f.Fresh()
+			g.c.f.Emit(&ir.Jz{V: child, To: miss})
+			g.c.f.Emit(&ir.Jump{To: found})
+			g.c.f.Emit(&ir.Lbl{At: miss})
+			g.throwShape("missing field", fp)
+			g.c.f.Emit(&ir.Lbl{At: found})
+
+			fv, err := g.build(child, fp, f.Typ)
+			if err != nil {
+				return nil, err
+			}
+			g.c.f.Emit(&ir.Store{Base: d, Off: int(f.Off), S: fv, T: g.rt(f.Typ), Size: g.c.l.narrow(f.Typ)})
+			g.disown(fv, true)
+			g.freeStr(fp)
+		}
+		g.c.f.Emit(&ir.Jump{To: done})
+	}
+	g.c.f.Emit(&ir.Lbl{At: done})
+	g.freeStr(tagPath)
 	return d, nil
 }
 

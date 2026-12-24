@@ -936,6 +936,9 @@ func (w *refWalk) walkFile(f *ast.File) {
 			}
 			for _, m := range n.Members {
 				w.walkExpr(m.Value)
+				for _, fl := range m.Fields {
+					w.walkType(fl.Typ)
+				}
 			}
 		case *ast.TypeAlias:
 			key := qualKeyLocal(root, n.NameText)
@@ -1063,6 +1066,13 @@ func (w *refWalk) walkStmts(ss []ast.Stmt) {
 		case *ast.Switch:
 			w.walkExpr(n.Head)
 			for _, c := range n.Cases {
+				if c.Pattern != nil && w.withDecl && w.sym.kind == symLocal && w.sym.file == w.file {
+					for _, b := range c.Pattern.Bindings {
+						if b.Pos == w.sym.at && b.NameText == w.sym.name {
+							w.addAt(b.Pos, b.NameText)
+						}
+					}
+				}
 				for _, l := range c.Labels {
 					w.walkExpr(l)
 				}
@@ -1181,6 +1191,8 @@ func (w *refWalk) walkExpr(e ast.Expr) {
 		w.walkExpr(n.Left)
 		w.walkExpr(n.Right)
 	case *ast.Unary:
+		w.walkExpr(n.What)
+	case *ast.Take:
 		w.walkExpr(n.What)
 	case *ast.Convert:
 		w.walkExpr(n.What)

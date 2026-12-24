@@ -27,10 +27,10 @@
 | `j.to_float(fallback)` | `float` | 10092 | 两种形态的数都能取到值，`3` 也算作 `3.0`，其他情况返回默认值 |
 | `j.to_boolean(fallback)` | `boolean` | 10092 | 只有 `true` 与 `false` 能取到值，其他情况返回默认值 |
 | `j.to_json()` | `string` | 10092 | 把这棵树连同下面的整一支渲染成一段 JSON 文本，与 `console.print` 打印一个 `Json` 给出的那一字不差。被读走的位置写成 `null` |
-| `json.to_value<T>(doc)` | `T` | 10115 | 按尖括号里写出的类型 `T` 把 `doc` 这棵树读成程序里的值。`T` 可以是 int、byte、float、boolean、string、enum、list、以 string 为键的 dict、struct 或 class；类型逐个核对，不做隐式转换。两处放宽：JSON 的整数形态也读成 float（`3` 读成 `3.0`）；枚举只核对是整数，不核对是不是已声明的成员，成员以外的值会原样读进来，`switch` 落到末尾。读 object 按字段名取，读 list 按下标顺序取；源树只读，所有权不变。缺字段或形状对不上时抛 10115，消息里带完整路径（如 `$.items[2].name`），已经建好的那一部分立即释放 |
+| `json.to_value<T>(doc)` | `T` | 10115 | 按尖括号里写出的类型 `T` 把 `doc` 这棵树读成程序里的值。`T` 可以是 int、byte、float、boolean、string、纯整数 enum、带数据 enum、list、以 string 为键的 dict、struct 或 class；类型逐个核对，不做隐式转换。纯整数枚举仍保持原有整数读取行为；带数据枚举按扁平 JSON（`{"tag":"Variant", ...}`）严格校验，遇到未知 `tag`、缺必填字段、类型不匹配、非对象根值或多余未声明字段一律抛 10115，且已构造部分立即按 `tag` 释放 |
 | `json.empty_object()` | `Json` | 不抛 | 造一棵空的树，形状是对象：还没有成员，`set(key, value)` 与 `tree[key] = value` 往里放 |
 | `json.empty_array()` | `Json` | 不抛 | 造一棵空的树，形状是数组：`add(value)` 往尾巴上放，`insert_at(index, value)` 往中间放 |
-| `json.from_value(value)` | `Json` | 不抛 | 把程序里的一个值变成一棵树：int、float、boolean、string、byte、unicode、enum 各成一个节点，list 成数组，dict 与 struct、class 成对象，一层套一层照形状表走。这一条只读那个值，不动它的所有权，返回的是一棵新树。字节块、句柄与 hashset 写不成 JSON，在检查阶段就说出是哪一层写不成 |
+| `json.from_value(value)` | `Json` | 不抛 | 把程序里的一个值变成一棵树：int、float、boolean、string、byte、unicode、纯整数 enum 各成一个节点，带数据 enum 输出扁平对象 `{"tag":"Variant", ...}`，list 成数组，dict 与 struct、class 成对象，一层套一层照形状表走。这一条只读那个值，不动它的所有权，返回的是一棵新树。字节块、句柄与 hashset 写不成 JSON，在检查阶段就说出是哪一层写不成 |
 | `j.set(key, value)` | 不返回值 | 10092、10114 | 往对象里收下这一对：已有这把键就覆盖那一个位置、把换下来的那棵子树拆掉，没有就添一条。键与值各拷一份或交一份进来，所以调用方手里的那两个名字不受影响；交进来的是另一棵树时，那个名字立即作废 |
 | `j.add(value)` | 不返回值 | 10092、10114 | 往数组的尾巴上放一个值。打成对象的那一棵立即抛 10114 号 |
 | `j.insert_at(index, value)` | 不返回值 | 10092、10114 | 在数组的那个位置前面放进去一个值，位置等于长度就是往尾巴上放。位置越界立即抛 10031 号，与 `xs.insert_at` 同一条边界 |
@@ -189,7 +189,7 @@ console.print(body.to_json())
 let body:Json = json.empty_object()
 body.set("name", "nef")
 let tags:Json = json.from_value(["语言", "编译器"])
-body.set("tags", tags)
+body.set("tags", take tags)
 console.print(body.to_json())
 ```
 

@@ -388,6 +388,7 @@ func jsonBuildOf(l *L) {
 		{ir.KindDict, func() ir.Val { return j.dictNode(v, child(pdKey), child(pdElem)) }},
 		{ir.KindStruct, func() ir.Val { return j.shapeNode(v, desc) }},
 		{ir.KindClass, func() ir.Val { return j.shapeNode(v, desc) }},
+		{ir.KindTaggedEnum, func() ir.Val { return j.taggedEnumNode(v, desc) }},
 		{ir.KindBox, func() ir.Val { return j.boxNode(v, child(pdElem)) }},
 		{ir.KindNull, func() ir.Val { return j.call(fnJSONNew, j.num(jsonNull)) }},
 	}
@@ -493,6 +494,60 @@ func (j *jb) shapeNode(v, desc ir.Val) ir.Val {
 			j.addOne(i)
 			j.jmp(top)
 			j.at(end)
+			return out
+		})
+	})
+}
+
+// taggedEnumNode converts a tagged data enum instance into a flat JSON object:
+// `{"tag": "<VariantName>", ...activeVariantFields}`.
+func (j *jb) taggedEnumNode(v, desc ir.Val) ir.Val {
+	return j.notNull(v, func() ir.Val {
+		return guardNode(j, v, func() ir.Val {
+			out := j.call(fnJSONNewObject)
+			tag := j.ld(v, 0)
+			// Scan desc.Tags for the active variant descriptor.
+			nTags := j.ld(desc, pdNTag)
+			tagArr := j.bin("+", desc, j.ld(desc, pdTags))
+			ti := j.t()
+			j.mov(ti, j.zero())
+			vd := j.t()
+			j.mov(vd, j.zero())
+			findTop, findNext, findEnd := j.fresh(), j.fresh(), j.fresh()
+			j.at(findTop)
+			j.br(">=", ti, nTags, findEnd)
+			te := j.idx(tagArr, ti, pTagSz)
+			j.br("!=", j.ld(te, ptTag), tag, findNext)
+			j.mov(vd, j.bin("+", desc, j.ld(te, ptDesc)))
+			j.jmp(findEnd)
+			j.at(findNext)
+			j.addOne(ti)
+			j.jmp(findTop)
+			j.at(findEnd)
+
+			done := j.fresh()
+			j.br("==", vd, j.zero(), done)
+			// Emit `"tag": "<VariantName>"`.
+			vname := j.bin("+", vd, j.ld(vd, pdName))
+			tagNode := j.call(fnJSONOfText, vname)
+			j.void(fnJSONPair, out, j.msg("tag"), tagNode)
+			// Emit each active variant payload field as a sibling key on the same flat object.
+			n := j.ld(vd, pdNField)
+			arr := j.bin("+", vd, j.ld(vd, pdFields))
+			i := j.t()
+			j.mov(i, j.zero())
+			top, end := j.fresh(), j.fresh()
+			j.at(top)
+			j.br(">=", i, n, end)
+			e := j.idx(arr, i, pFieldSz)
+			fdesc := j.bin("+", vd, j.ld(e, pfType))
+			one := j.call(fnJSONOf, j.fieldVal(v, j.ld(e, pfOff), fdesc), fdesc)
+			name := j.bin("+", vd, j.ld(e, pfName))
+			j.void(fnJSONPair, out, name, one)
+			j.addOne(i)
+			j.jmp(top)
+			j.at(end)
+			j.at(done)
 			return out
 		})
 	})

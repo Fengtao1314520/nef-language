@@ -115,10 +115,10 @@ func TestSignatureShape(t *testing.T) {
 		{"file.read_bytes_from", "file.read_bytes_from(path: string, at: int, count: int): string"},
 		{"http.post", "http.post(url: string, body: Bytes, headers: list<string> = [], timeout_ms: int = 30000): Response"},
 		{"math.smaller", "math.smaller(a, b)"},
-		{"list.add", "list.add(value: T)"},
+		{"list.add", "list.add(take value: T)"},
 		{"list.slice", "list.slice(start: int, end: int): list<T>"},
 		{"dict.get", "dict.get(key: K, fallback: V): V"},
-		{"dict.set", "dict.set(key: K, value: V)"},
+		{"dict.set", "dict.set(take key: K, take value: V)"},
 		{"string.replace", "string.replace(from: string, to: string): string"},
 		{"socket.send", "socket.send(data: Bytes): int"},
 		{"process.wait", "process.wait(): int"},
@@ -130,7 +130,7 @@ func TestSignatureShape(t *testing.T) {
 
 	// A concrete type must appear as a real type in completion, not as T.
 	list := Type{Kind: List, Name: "list", Args: []Type{{Kind: Int, Name: "int"}}}
-	if got := detailOfMap(MembersOn("xs", list, nil), "add"); got != "add(value: int)" {
+	if got := detailOfMap(MembersOn("xs", list, nil), "add"); got != "add(take value: int)" {
 		t.Errorf("list<int>.add was %q", got)
 	}
 

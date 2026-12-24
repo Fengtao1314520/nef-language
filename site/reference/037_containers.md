@@ -98,7 +98,7 @@ let box:list<object> = []
 box.add(Size { w: 2, h: 3 } as object)
 
 let own:object = box.remove_at(0)  // 先把那个位置取出，容器少一个元素
-let one:Size = own as Size         // 再拆箱：own 交给 one
+let one:Size = take own as Size    // 再显式 take 拆箱：own 交给 one
 console.print(one.w * one.h)       // 6
 ```
 

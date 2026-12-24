@@ -21,7 +21,7 @@ Nef 不是这样。一个 `.nf` 文件不是一个命名空间，它是一段程
 export shared log:list<string> = []
 
 export method note(entry:string) {
-    log.add(entry)
+    log.add(take entry)
 }
 
 export method size():int {

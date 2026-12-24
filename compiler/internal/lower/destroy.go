@@ -84,6 +84,18 @@ func buildDestroy(l *L) {
 		// Structs and classes share the same field-table layout; DestroyingTag guards against reference cycles.
 		{ir.KindStruct, func() { b.block(v, func() { b.walkFields(v, desc) }) }},
 		{ir.KindClass, func() { b.block(v, func() { b.walkFields(v, desc) }) }},
+		// Tagged data enums read the active 0-based discriminant tag at byte offset 0,
+		// resolve the matching variant descriptor in desc.Tags, and destroy only that variant's fields.
+		{ir.KindTaggedEnum, func() {
+			b.block(v, func() {
+				tag := b.ld(v, 0)
+				vd := b.variantDesc(tag, desc)
+				noVar := b.fresh()
+				b.jz(vd, noVar)
+				b.walkFields(v, vd)
+				b.at(noVar)
+			})
+		}},
 		// Byte buffers contain no nested pointers; b.block stamps DestroyingTag and frees the block.
 		{ir.KindBytes, func() { b.block(v, func() {}) }},
 		// OS network handles are not heap blocks and have no 8-byte allocator header;
@@ -237,6 +249,12 @@ func (b *pb) walkFields(v, desc ir.Val) {
 // table `tab`, returning the matching descriptor address or 0 if not found.
 func (b *pb) boxDesc(v, tab ir.Val) ir.Val {
 	tag := b.ldSz(v, -8, 4)
+	return b.variantDesc(tag, tab)
+}
+
+// variantDesc scans the Tags table of `tab` for an entry whose Tag equals `tag`,
+// returning the matching descriptor address or 0 if not found.
+func (b *pb) variantDesc(tag, tab ir.Val) ir.Val {
 	n := b.ld(tab, pdNTag)
 	arr := b.bin("+", tab, b.ld(tab, pdTags))
 	i := b.t()

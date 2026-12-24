@@ -206,6 +206,7 @@ func paramNameOfLabel(label string) string {
 	if strings.HasPrefix(label, "...") {
 		return ""
 	}
+	label = strings.TrimPrefix(strings.TrimSpace(label), "take ")
 	if i := strings.IndexByte(label, ':'); i > 0 {
 		return strings.TrimSpace(label[:i])
 	}

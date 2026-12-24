@@ -111,8 +111,8 @@ func TestContainerAndTextMembers(t *testing.T) {
 	// The signature carries the written-out type: this line is what the completion right side and
 	// hover see; a name alone is not enough.
 	got := MembersOn("xs", list, nil)
-	if s := detailOf(got, "add"); s != "add(value: int)" {
-		t.Errorf("the signature of list<int>.add is written as %q, want add(value: int)", s)
+	if s := detailOf(got, "add"); s != "add(take value: int)" {
+		t.Errorf("the signature of list<int>.add is written as %q, want add(take value: int)", s)
 	}
 	if s := detailOf(got, "first"); s != "first(): int" {
 		t.Errorf("the signature of list<int>.first is written as %q, want first(): int", s)

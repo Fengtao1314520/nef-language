@@ -95,7 +95,7 @@ export let count:int = 0     // 报：cannot export top-level 'let'; use 'export
 export shared bag:list<string> = []
 
 export method note(entry:string) {
-    bag.add(entry)
+    bag.add(take entry)
 }
 ```
 

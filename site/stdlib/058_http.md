@@ -157,7 +157,7 @@ method collect(r:Response) {
 要一边等应答、一边按固定间隔发心跳，就起一条线程专门发心跳（[线程](/stdlib/067_thread)）。这一组的临时数据按线程各一份，两条线程各发各的请求，互不干扰。
 
 ```nf
-method beat(url:string):int {
+method beat(take url:string):int {
     let n:int = 0
     while (n < 20) {
         let r:Response = http.request("POST", url, null, [], 3000)

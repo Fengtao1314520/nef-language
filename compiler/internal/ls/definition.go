@@ -54,6 +54,36 @@ func Definition(path, text string, at Position) []Location {
 			node = n
 		}
 	}
+	if node == nil && e.dot >= 0 && (recvT.Kind == check.Enum || recvT.Kind == check.TaggedEnum) {
+		wantEnum := check.SealedName(recvT.Name)
+		if i := len(wantEnum); i > 0 {
+			for k := 0; k < len(wantEnum); k++ {
+				if wantEnum[k] == '<' {
+					wantEnum = wantEnum[:k]
+					break
+				}
+			}
+		}
+		for _, f := range prog.Files {
+			for _, d := range f.Defs {
+				en, ok := d.(*ast.Enum)
+				if !ok || en.NameText != wantEnum {
+					continue
+				}
+				for _, m := range en.Members {
+					if m.NameText == name {
+						return []Location{{
+							URI: uriFromPath(f.Path),
+							Range: Range{
+								Start: Position{Line: m.Pos.Line - 1, Character: 0},
+								End:   Position{Line: m.Pos.Line - 1, Character: 0},
+							},
+						}}
+					}
+				}
+			}
+		}
+	}
 	if node == nil {
 		if b, isOk := bindAt(facts, ln, bc); isOk {
 			node = b.Decl

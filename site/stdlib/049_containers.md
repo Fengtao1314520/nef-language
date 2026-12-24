@@ -161,7 +161,7 @@ for (w:string in words) {
     if (n.contains(key)) {
         n[key] = n[key] + 1
     } else {
-        n.set(key, 1)
+        n.set(take key, 1)
     }
 }
 
@@ -177,7 +177,7 @@ console.print(length(n), n["秋"], n["风"], n["水"])
 | 位置 | 语义 |
 | --- | --- |
 | 被操作的那个容器（`items.add(...)` 和 `length(items)` 里的 `items`） | 只读借用，调用之后持有者不变 |
-| 传进去的值（`box.add(c)` 里的 `c`） | 值类型拷贝，可变的那一种交出，文本共用同一块 |
+| 存入容器的参数（`list.add(take v)`、`list.insert_at(i, take v)`、`dict.set(take k, take v)`、`hashset.add(take v)`） | `take` 参数：传入具名变量须显式写 `take` 且移交后失效；字面量与临时表达式免写 `take` |
 | 读一个位置（`box[0]`、`xs.first()`、`d.get(键, 默认)`） | 不取走：读到的那个值归容器持有，同一位置可以读第二遍 |
 | 把值从容器里取走（`box.remove_at(0)`、`doc.take(键)`） | 交出，那个位置之后是 `null`；`remove_at` 还会让后面的位置依次前移 |
 

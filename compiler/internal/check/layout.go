@@ -16,7 +16,9 @@
 
 package check
 
-// Memory layout and alignment calculations for scalar values, structs, and heap objects.
+import "neflang.org/nf/internal/ast"
+
+// Memory layout and alignment calculations for scalar values, structs, tagged enums, and heap objects.
 //
 // Widths and field offsets are attached to *Facts rather than package-level globals so
 // layout state stays scoped to a single type-checking pass.
@@ -29,8 +31,41 @@ type FieldInfo struct {
 	Off  int64
 }
 
+// EnumVariantInfo describes one variant of a tagged data enum in declaration order.
+// Payload fields are laid out starting at byte offset 8, immediately after the 8-byte tag.
+type EnumVariantInfo struct {
+	Name   string
+	Tag    int64
+	Fields []FieldInfo
+	Size   int64 // Total heap payload size for this variant (>= 8).
+}
+
+// TaggedEnumInfo holds the resolved variant table and allocation size of a tagged data enum.
+type TaggedEnumInfo struct {
+	Name     string
+	Variants []EnumVariantInfo
+	MaxSize  int64 // Maximum variant size (>= 8).
+}
+
+// CaseBindingFact records the resolved synthetic declaration and field metadata for one
+// destructured payload binding in a tagged-enum switch case.
+type CaseBindingFact struct {
+	Decl     *ast.Decl
+	FieldOff int64
+	Typ      Type
+	Take     bool
+}
+
+// CasePatternFact records the resolved variant tag and bindings of a destructuring switch case.
+type CasePatternFact struct {
+	EnumName    string
+	VariantName string
+	VariantTag  int64
+	Bindings    []CaseBindingFact
+}
+
 // Sizeof returns the slot width in bytes of a value or handle of type t.
-// Reference handles (containers, strings, boxed objects, classes, Bytes) and
+// Reference handles (containers, strings, boxed objects, classes, tagged enums, Bytes) and
 // heap-backed struct handles are 8 bytes wide; struct value semantics are enforced
 // by deep-copying the backing block on assignment (`@copy_block`).
 func (f *Facts) Sizeof(t Type) int {
@@ -41,10 +76,43 @@ func (f *Facts) Sizeof(t Type) int {
 		return 4
 	case Int, Float, Enum:
 		return 8
-	case Str, Obj, Class, Iface, List, Dict, Set, Struct, Bytes:
+	case Str, Obj, Class, Iface, TaggedEnum, List, Dict, Set, Struct, Bytes:
 		return 8
 	}
 	return 8
+}
+
+// computeTaggedEnumLayout computes naturally aligned payload field offsets starting at byte 8
+// (after the 8-byte discriminant tag) for every variant of a tagged data enum.
+func computeTaggedEnumLayout(name string, raw []EnumVariantInfo) TaggedEnumInfo {
+	var f Facts
+	info := TaggedEnumInfo{Name: name, MaxSize: 8}
+	info.Variants = make([]EnumVariantInfo, 0, len(raw))
+	for i, v := range raw {
+		cur := int64(8)
+		fields := make([]FieldInfo, 0, len(v.Fields))
+		for _, fi := range v.Fields {
+			al := int64(f.Alignof(fi.Typ))
+			if al > 1 && cur%al != 0 {
+				cur += al - cur%al
+			}
+			fields = append(fields, FieldInfo{Name: fi.Name, Typ: fi.Typ, Off: cur})
+			cur += int64(f.Sizeof(fi.Typ))
+		}
+		if cur < 8 {
+			cur = 8
+		}
+		if cur > info.MaxSize {
+			info.MaxSize = cur
+		}
+		info.Variants = append(info.Variants, EnumVariantInfo{
+			Name:   v.Name,
+			Tag:    int64(i),
+			Fields: fields,
+			Size:   cur,
+		})
+	}
+	return info
 }
 
 // BlockSize returns the total byte size of a struct's heap block, including internal

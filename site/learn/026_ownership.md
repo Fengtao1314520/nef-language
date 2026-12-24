@@ -34,12 +34,12 @@ class Bag {
 }
 
 let a:Bag = new Bag(n: 1)
-let b:Bag = a
+let b:Bag = take a
 
 console.print(b.n)             // 1
 ```
 
-执行到第二行，`a` 已不再是持有者。
+执行到第二行，`a` 已通过 `take a` 移交，不再是持有者。
 
 此时再写 `console.print(a.n)`，编译器的原文是 `a has already been handed out, this name cannot be written again`。
 
@@ -49,7 +49,7 @@ class Bag {
 }
 
 let a:Bag = new Bag(n: 1)
-let b:Bag = a
+let b:Bag = take a
 
 console.print(a.n)             // 报：a has already been handed out, this name cannot be written again
 ```
@@ -85,27 +85,9 @@ console.print(length(word))    // 1
 
 标准库的十五个内建组（语言自带的成组函数）同一条：`console.print(word)`、`length(word)`、`word.split(" ")` 执行完毕后 `word` 仍然可用。
 
-界线只有一条：**参数与被操作的对象都是只读借用；接手的是那五处写进位置的动作**（赋给一个名字、写进字段、写进容器的一个位置、装箱、`return`）。
+界线只有一条：**不写 `take` = 借用，写了 `take` = 移交**。函数/方法参数不标 `take` 即只读借用；需要接管所有权（包括自定义 `method enqueue(take job:Job)`、容器写入 `list.add`/`dict.set`、`thread.start` 工作函数、以及系统句柄移交）时，声明处与调用处均显式写 `take`。
 
-另外两处调用也接手：`Socket`、`Listener`、`Process`、`Thread`、`HttpStream`、`FileReader` 这六类句柄的参数，以及 `thread.start` 的第二个入参。
-
-如果每次调用都接管参数，容器将无法使用：向 `list` 添加一个元素就要把整份容器交出去。
-
-句柄那两处按接手算，理由和别的值不一样：句柄身上带着“关掉之后那个号码就归别人”这件事。
-
-在借来的句柄上关一次，调用方的名称就成了空句柄，下一次用它就是运行期的 10092。
-
-所以交进去的是一个句柄，调用方那个名字立即失效，关闭由接收它的那一侧做。
-
-只读借用不是“禁止写入”：那一个位置拿不到所有权，但读它、调用它的方法、就地修改它都可以（`words.add("雨伞")` 改的就是调用方持有的那个值）。
-
-不许的是把可变的值带走：`return` 它、把它写进字段、装进容器的一个位置、交进一个会接手的位置、把读出来的值收进一个名字，这五处都是编译错误，报错原文里带着出问题的那个参数的名字。
-
-参数是文本时走共用那一路：赋给一个名字、写进字段或容器的位置都不作废调用方的名字。
-
-值类型的参数没有借与不借这一说：`int`、`float`、`byte`、`unicode`、`struct`、`enum` 传进去本来就是整份拷贝。
-
-## 存进容器也是交出
+## 存进容器与构造对象必写 `take`
 
 ```nf-bad
 class Bag {
@@ -113,15 +95,15 @@ class Bag {
 }
 
 let a:Bag = new Bag(n: 1)
-let cs:list<Bag> = [a]
+let cs:list<Bag> = [take a]
 console.print(a)      // 报：a has already been handed out, this name cannot be written again
 ```
 
-字面量中的 `[a]` 与 `cs.add(a)` 遵循同一条规则：容器里的这个位置成为该值的新持有者。因此 `[a, a]` 也是编译错误：一个值不能有两个持有者，一个位置只保存一份值。
+字面量中的 `[take a]` 与 `cs.add(take a)` 遵循同一条规则：独占对象存入容器必写 `take`，容器里的这个位置成为该值的新持有者。因此 `[take a, take a]` 也是编译错误：一个值不能有两个持有者，一个位置只保存一份值。
 
-存入值类型本来就是整份拷贝，`[p, p]` 可以照常书写，`p` 仍然可用。
+存入值类型字面量本来就是整份拷贝，`[p, p]` 可以照常书写，`p` 仍然可用；但通过 `take` 参数（如 `nums.add(take n)`）传入具名变量时，按统一规则移交后 `n` 也会失效（字面量 `nums.add(10)` 免写 `take`）。
 
-`new` 括号中的字段初值同样按交出处理：
+`new` 括号中的独占字段初值同样必写 `take`：
 
 ```nf-bad
 class Bag {
@@ -132,19 +114,17 @@ class Box {
 }
 
 let b:Bag = new Bag(n: 1)
-let x:Box = new Box(inner: b)
+let x:Box = new Box(inner: take b)
 console.print(b)      // 报：b has already been handed out, this name cannot be written again
 ```
 
-`new Box(inner: b)` 之后 `b` 失效，`x.inner` 成为这个值的新持有者。
+`new Box(inner: take b)` 之后 `b` 失效，`x.inner` 成为这个值的新持有者。
 
-字段也遵循同一条规则：`class` 的字段装着可变的那一种（`class`、容器、`Json`、`bytes`、句柄）时，读出来交给一个名字就是交出，之后读这个字段得到的是 `null`。
+字段移出也遵循同一条规则：`class` 的字段装着独占对象（`class`、容器、`Json`、`Bytes`、带数据 `enum`、句柄）时，移出必写 `take`（`let a:Inner = take o.i`），之后读这个字段得到的是 `null`。
 
-字段里装的是文本时不走这一条：那一读是共用同一块，`o.i` 照旧读得出来。
+字段里装的是值类型或 `string` 时保持拷贝/共享语义：`let n:int = o.count`、`let s:string = o.name` 无需写 `take`，也不置空字段。
 
-所以不存在“让同一个对象被两处持有”的写法：`let a:Inner = o.i` 之后 `o.i` 已经为空，再读一次得到的是 `null`。
-
-只是继续读取成员不算交出：`console.print(o.i.v)`、`o.list.add(x)` 这样的读取不产生新持有者，字段仍然持有它的值。完整的规则见[值与存放](/reference/038_memory)。
+只是继续读取成员不算交出：`console.print(o.i.v)`、`o.list.add(1)` 这样的读取不产生新持有者，字段仍然持有它的值。完整的规则见[值与存放](/reference/038_memory)。
 
 ## 条件分支的合并规则
 
@@ -155,14 +135,14 @@ class Bag {
     n:int
 }
 
-method pick(take:int) {
+method pick(choice:int) {
     let one:Bag = new Bag(n: 1)
     let other:Bag = new Bag(n: 2)
     let cs:list<Bag> = []
-    if (take == 1) {
-        cs.add(one)
+    if (choice == 1) {
+        cs.add(take one)
     } else {
-        cs.add(other)
+        cs.add(take other)
     }
     console.print(one.n)      // 报：one has already been handed out, this name cannot be written again
 }
@@ -215,9 +195,9 @@ class Bag {
 
 method shout_all(items:list<Bag>, cs:list<Bag>) {
     for (one:Bag in items) {
-        cs.add(one)        // 报：one is a read-only borrow from iteration and cannot be passed as an argument
+        cs.add(take one)        // 报：one handed out by iteration is a read-only borrow and cannot be handed out
     }
-    console.print(one.n)   // 报：undefined name 'one'
+    console.print(one.n)        // 报：undefined name 'one'
 }
 ```
 
@@ -316,7 +296,7 @@ class Note {
 let n:Note = new Note(body: "便条")
 let box:list<object> = []
 
-box.add(n as object)        // n 交出去了
+box.add(take n as object)   // n 显式 take 装箱移交
 console.print(length(box))  // 1
 ```
 
@@ -340,8 +320,8 @@ console.print(length(box))  // 1
 // registry.nf
 export shared log:list<string> = []
 
-export method note(entry:string) {
-    log.add(entry)
+export method note(take entry:string) {
+    log.add(take entry)
 }
 ```
 

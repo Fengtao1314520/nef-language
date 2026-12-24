@@ -26,20 +26,17 @@ func TestTextFromAPositionKeepsTheSource(t *testing.T) {
 
 func TestTextStoredIntoPositions(t *testing.T) {
 	expectOK(t, "class Box { name:string }\nlet txt:string = \"甲\"\nlet b:Box = new Box(name: txt)\nconsole.print(b.name, txt)\n")
-	expectOK(t, "let bag:list<string> = []\nlet txt:string = \"甲\"\nbag.add(txt)\nbag.add(txt)\nconsole.print(length(bag), txt)\n")
+	expectOK(t, "let bag:list<string> = []\nlet txt:string = \"甲\"\nlet keep:string = txt\nbag.add(take txt)\nbag.add(take keep)\nconsole.print(length(bag))\n")
 }
 
 func TestMutableTypesStillMove(t *testing.T) {
-	// The five hand-out spots that write into a position still void the name: catching into a
-	// name, writing into a field, putting into a container position, boxing, return.
-	// The parameter spot is not in this list, so these three use a container position.
-	expectErr(t, "let a:list<int> = [1, 2]\nlet keep:list<int> = a\nconsole.print(length(keep), length(a))\n",
+	// Exclusive types require explicit `take` and invalidate the source variable.
+	expectErr(t, "let a:list<int> = [1, 2]\nlet keep:list<int> = take a\nconsole.print(length(keep), length(a))\n",
 		"a has already been handed out, this name cannot be written again")
-	expectErr(t, "class C { }\nlet o:C = new C()\nlet bag:list<C> = [o]\nconsole.print(o)\n",
+	expectErr(t, "class C { }\nlet o:C = new C()\nlet bag:list<C> = [take o]\nconsole.print(o)\n",
 		"o has already been handed out, this name cannot be written again")
-	expectErr(t, "let buf:Bytes = bytes.allocate(8)\nlet keep:Bytes = buf\nconsole.print(length(keep), length(buf))\n",
+	expectErr(t, "let buf:Bytes = bytes.allocate(8)\nlet keep:Bytes = take buf\nconsole.print(length(keep), length(buf))\n",
 		"buf has already been handed out, this name cannot be written again")
-	// Text still cannot enter a box: that rule is unrelated to ownership; unboxing needs to
-	// recognize the runtime type tag
+	// Text still cannot enter a box: that rule is unrelated to ownership.
 	expectErr(t, "let o:object = \"甲\" as object\n", "as cannot convert between text and non-text; use number.to_string to produce text and text.to_int to parse a number")
 }

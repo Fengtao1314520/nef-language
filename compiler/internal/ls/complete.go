@@ -138,7 +138,7 @@ func memberCompletion(path, text string, at Position, e hoverEdge) []CompletionI
 		} else {
 			prefix = shape.Name + "."
 		}
-		if shape.Kind == check.Enum {
+		if shape.Kind == check.Enum || shape.Kind == check.TaggedEnum {
 			kind = kindEnum
 		}
 		list = check.MembersOn(e.recv, shape, facts)
@@ -670,6 +670,9 @@ func receiverType(facts *check.Facts, line, col int, name string) check.Type {
 		}
 		switch d.Kind {
 		case "enum":
+			if _, ok := facts.TaggedEnums[key]; ok {
+				return check.Type{Kind: check.TaggedEnum, Name: key}
+			}
 			return check.Type{Kind: check.Enum, Name: key}
 		case "class":
 			return check.Type{Kind: check.Class, Name: key}
@@ -741,7 +744,7 @@ func importedDetail(nm check.ImportedName, f *check.Facts) string {
 			return sg
 		}
 		return nm.FuncNm
-	case check.Class, check.Struct, check.Iface, check.Enum, check.Alias:
+	case check.Class, check.Struct, check.Iface, check.Enum, check.TaggedEnum, check.Alias:
 		if d, ok := declaredFor(f, nm.TypeNm, nm.From); ok {
 			return check.Declaration(nm.TypeNm, d)
 		}
@@ -830,7 +833,7 @@ func importedKind(k check.Kind) int {
 		return kindFunc
 	case check.Iface:
 		return kindIface
-	case check.Enum:
+	case check.Enum, check.TaggedEnum:
 		return kindEnum
 	}
 	return kindClass
@@ -854,7 +857,7 @@ func kindWord(k check.Kind) string {
 		return "struct"
 	case check.Iface:
 		return "interface"
-	case check.Enum:
+	case check.Enum, check.TaggedEnum:
 		return "enum"
 	case check.Alias:
 		return "type alias"

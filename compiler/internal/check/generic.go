@@ -170,6 +170,56 @@ func (c *Checker) instantiate(tmpl *typeInfo, nt *ast.NamedType, where ast.Pos) 
 	return Type{Kind: info.kind, Name: info.name, Args: args}
 }
 
+// instantiateEnum resolves or creates a monomorphized instance of a generic tagged enum
+// template (such as `Option<int>` or `Result<Job, string>`).
+func (c *Checker) instantiateEnum(tmpl *typeInfo, nt *ast.NamedType, where ast.Pos) Type {
+	want := len(tmpl.typeParams)
+	if c.displayPass {
+		args := make([]Type, 0, want)
+		for _, a := range nt.Args {
+			args = append(args, c.resolveType(a, where))
+		}
+		return Type{Kind: TaggedEnum, Name: instanceKey(tmpl.name, args), Args: args}
+	}
+	if len(nt.Args) != want {
+		c.fail(where, "'%s' expects %d type argument(s), got %d", nt.Name, want, len(nt.Args))
+		return errType
+	}
+	args := make([]Type, 0, want)
+	for _, a := range nt.Args {
+		args = append(args, c.resolveType(a, where))
+	}
+	c.checkTypeArguments(args, bareName(tmpl.name), where)
+	key := instanceKey(tmpl.name, args)
+	if made, ok := c.types[key]; ok {
+		return Type{Kind: made.kind, Name: made.name, Args: args}
+	}
+	en := ast.CloneEnum(tmpl.enum)
+	en.TypeParams = nil
+	info := &typeInfo{
+		file: tmpl.file,
+		name: key,
+		kind: TaggedEnum,
+		enum: en,
+	}
+	env := map[string]Type{}
+	for i, tp := range tmpl.typeParams {
+		env[tp.Name] = args[i]
+	}
+	info.env = env
+	c.types[key] = info
+	prevFile, prevImported := c.file, c.imported
+	if tmpl.file != c.file {
+		c.imported = map[string]ImportedName{}
+	}
+	c.file = tmpl.file
+	c.pushTypeEnv(env)
+	c.layoutTaggedEnumDef(key, en)
+	c.popTypeEnv()
+	c.file, c.imported = prevFile, prevImported
+	return Type{Kind: TaggedEnum, Name: key, Args: args}
+}
+
 // genericTemplate reports whether info represents an uninstantiated generic type declaration.
 func genericTemplate(info *typeInfo) bool {
 	return info != nil && len(info.typeParams) > 0

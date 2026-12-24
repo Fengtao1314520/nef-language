@@ -194,6 +194,11 @@ func (c *Checker) summarizeWrites() {
 			fields: make([]map[string]bool, len(fn.Params)), paramTypes: make([]string, len(fn.Params)),
 			file: file, res: res, method: method, ownerType: owner}
 		for i, p := range fn.Params {
+			if p.Take {
+				// `take` parameters are owned by the callee, not borrowed from the caller;
+				// exclude them from borrowed-parameter write summaries and ParamBorrow pruning.
+				continue
+			}
 			sc.params[p.NameText] = i
 			if file != nil {
 				sc.paramTypes[i] = res.typeKey(file, syntacticTypeName(p.Typ))
@@ -320,6 +325,11 @@ func collectBodyLocals(stmts []ast.Stmt, locals map[string]bool) {
 			collectBodyLocals(x.Body, locals)
 		case *ast.Switch:
 			for _, cs := range x.Cases {
+				if cs.Pattern != nil {
+					for _, b := range cs.Pattern.Bindings {
+						locals[b.NameText] = true
+					}
+				}
 				collectBodyLocals(cs.Body, locals)
 			}
 		case *ast.Try:
@@ -393,6 +403,13 @@ func pureReadStmts(stmts []ast.Stmt, locals map[string]bool) bool {
 				return false
 			}
 			for _, cs := range x.Cases {
+				if cs.Pattern != nil {
+					for _, b := range cs.Pattern.Bindings {
+						if b.Take {
+							return false
+						}
+					}
+				}
 				for _, l := range cs.Labels {
 					if !pureReadExpr(l) {
 						return false
@@ -425,6 +442,8 @@ func pureReadExpr(e ast.Expr) bool {
 		return pureReadExpr(x.Left) && pureReadExpr(x.Right)
 	case *ast.Unary:
 		return pureReadExpr(x.What)
+	case *ast.Take:
+		return false
 	case *ast.Convert:
 		return pureReadExpr(x.What)
 	case *ast.Test:
@@ -682,6 +701,12 @@ func scanExpr(e ast.Expr, sc *writeScan) {
 		scanExpr(x.Left, sc)
 		scanExpr(x.Right, sc)
 	case *ast.Unary:
+		scanExpr(x.What, sc)
+	case *ast.Take:
+		if n, ok := rootName(x.What); ok {
+			_, path := fieldPath(x.What)
+			sc.markField(n, path)
+		}
 		scanExpr(x.What, sc)
 	case *ast.Convert:
 		scanExpr(x.What, sc)

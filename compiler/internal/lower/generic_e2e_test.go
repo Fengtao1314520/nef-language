@@ -570,3 +570,41 @@ func TestSampleGeneric(t *testing.T) {
 		t.Fatalf("generic.nf 跑出来是 %q 码 %d，要 %q 码 0", r.Stdout, r.Code, want)
 	}
 }
+
+// TestSingleInterfaceGenericBoundsE2E executes monomorphized generic functions and classes
+// constrained by a single interface and a derived interface (`base`).
+func TestSingleInterfaceGenericBoundsE2E(t *testing.T) {
+	got, code := run(t, `
+interface Printable {
+    method show():string
+}
+interface RichPrintable base Printable {
+    method tag():string
+}
+class Note base Printable {
+    label:string
+    method show():string { return label }
+}
+class Report base RichPrintable {
+    label:string
+    method show():string { return label }
+    method tag():string { return "R" }
+}
+method render<T:Printable>(item:T):string {
+    return item.show()
+}
+class Printer<T:Printable> {
+    doc:T
+    method emit():string { return doc.show() }
+}
+let n:Note = new Note(label: "hi")
+let r:Report = new Report(label: "rep")
+console.print(render(n), render(r))
+let p:Printer<Report> = new Printer<Report>(doc: take r)
+console.print(p.emit())
+`)
+	want := "hi rep\nrep\n"
+	if code != 0 || got != want {
+		t.Fatalf("single-interface generic bounds E2E mismatch:\n got %q code %d\nwant %q", got, code, want)
+	}
+}

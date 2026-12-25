@@ -171,3 +171,37 @@ func TestConsoleReadEmpty(t *testing.T) {
 		t.Fatalf("得到 %q 码 %d", got, code)
 	}
 }
+
+// TestFileOpenLinesE2E verifies streaming UTF-8 line reading (BOM strip, CRLF/LF, blank line, EOF null),
+// idempotent close(), and 10124 when reading after close().
+func TestFileOpenLinesE2E(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "lines.txt")
+	if err := os.WriteFile(p, []byte("\xef\xbb\xbf甲\r\n\n乙丙\n"), 0o644); err != nil {
+		t.Fatalf("setup failed: %v", err)
+	}
+	src := `
+let r:FileReader = file.open_lines("` + filepath.ToSlash(p) + `")
+let lines:list<string> = []
+while (true) {
+    let ln:string = r.read_line()
+    if (ln == null) {
+        break
+    }
+    lines.add(take ln)
+}
+console.print(length(lines), lines[0], length(lines[1]), lines[2])
+r.close()
+r.close()
+try {
+    let _after:string = r.read_line()
+} catch (code, msg, at) {
+    console.print(code)
+}
+`
+	got, code := run(t, src)
+	want := "3 甲 0 乙丙\n10124\n"
+	if code != 0 || got != want {
+		t.Fatalf("file.open_lines E2E mismatch:\n got %q code %d\nwant %q", got, code, want)
+	}
+}

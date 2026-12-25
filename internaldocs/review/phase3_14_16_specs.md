@@ -4,7 +4,7 @@
 - **对应评审文档**：[Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 第 4.3 节、第 4.5 节、第 5.2 节 `#14` 与 `#16`
 - **范围说明**：本文档冻结 `#14`（JSON 字段映射、可选字段、严格枚举、Schema 导出）与 `#16` 的**增量编译**部分。**FFI 原型明确剔除，不在本期范围内。**
 - **落地环境定位**：本机受限于无法运行临时编译的 `nef.exe`，本期开发与验证以**离线闭环 + Go 包级单测 / IR 结构断言**为主；真 `.exe` 往返 E2E 回归与大工程耗时基准并入非受限机 / CI 任务。
-- **当前状态（2026-12-25）**：**`#14` 与 `#16`（增量编译部分）均已离线实现并通过全量 Go 包级单测与 IR 结构断言**；[056_json.md](../../site/stdlib/056_json.md) 与 [Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 已同步更新；真 `.exe` JSON 往返 E2E 与大工程构建耗时基准留待非受限机 / CI 验收。
+- **当前状态（2026-12-25）**：**`#14` 与 `#16`（增量编译部分）均已实现并通过 GitHub Actions `windows-latest`（`.github/workflows/ci.yml`）全绿验收**（含 `#14` 4 条真 `.exe` JSON 往返/严格枚举/Schema E2E 与 `#16` 21 模块冷热对比与产物一致性校验）；[056_json.md](../../site/stdlib/056_json.md) 与 [Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 已同步更新。
 
 ---
 

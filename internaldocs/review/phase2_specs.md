@@ -10,10 +10,9 @@
   2. 不引入新的第三方 Go 依赖；Go 代码注释与错误文案保持全英文。
   3. 不将 `Option` / `Result` 塞进 `Reserved` 保留名，也不强推标准库替换现有 `null` + `throw` 错误模型。
   4. `nf check --format json`（见 [v1.1_specs.md](./v1.1_specs.md)）协议 Schema 保持冻结不变；`#7` / `#8` 新增编译错误一律通过既有 `stage: "check"` / `stage: "parse"` 输出。
-- **验证环境约束（重要）**：
-  - 当前开发机为**公司电脑，无法生成或运行临时 NEF `.exe` 做端到端测试**。
-  - 本机验证聚焦于**不产出/不执行 `.exe` 的包级单测与 IR 结构断言**（例如 `go test ./internal/lexer ./internal/parser ./internal/ast ./internal/check ./internal/ls ./internal/ir`，以及针对 `lower` 输出 IR 的非执行单测——只检查移交置空、临时槽位、按 `tag` 销毁分支等 IR 指令结构，不链接、不运行 `.exe`）。
-  - 涉及 `lower` 端到端 `.exe` 执行、`NEF_HEAP=1` 堆泄漏验证、多线程真实运行、JSON 往返及异常展开运行期验证的用例，统一收口到下方的 **独立任务卡 `#V`（CI / 非受限开发机集中验收）** 执行。
+- **验证环境与验收状态（2026-12-25 更新）**：
+  - 本机受限于杀毒软件拦截无法运行临时 `.exe`，开发期以包级单测与 IR 结构断言为主；
+  - 涉及 `lower` 端到端 `.exe` 执行、`NEF_HEAP=1` 堆泄漏验证、多线程真实运行、JSON 往返及异常展开运行期验证的 **任务卡 `#V`** 已通过 **GitHub Actions `windows-latest`（`.github/workflows/ci.yml`）全绿验收**（过程中同步修复 `flowsHandle` 漏 `check.Json` 与 `buildTaggedEnum` 的 `tagPath` 泄漏）。
 
 ---
 

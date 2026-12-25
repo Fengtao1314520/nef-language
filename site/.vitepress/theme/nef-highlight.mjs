@@ -18,7 +18,7 @@ const RESERVED = new Set(
 
 const OPS = [
   '==', '!=', '<=', '>=', '&&', '||', '++', '--', '<<', '>>',
-  '+', '-', '*', '/', '%', '!', '=', '<', '>', '&', '|', '^', '~',
+  '+', '-', '*', '/', '%', '!', '=', '<', '>', '&', '|', '^', '~', '@',
   '(', ')', '{', '}', '[', ']', ':', ',', ';', '.'
 ]
 
@@ -28,7 +28,12 @@ const isNameStart = (c) => c === '_' || c === '$' || (c >= 'a' && c <= 'z') || (
 const isNamePart = (c) => isNameStart(c) || isDigit(c)
 
 export function escapeHtml(s) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\{/g, '&#123;')
+    .replace(/\}/g, '&#125;')
 }
 
 // tokenize returns {kind, text}: kind uses the same type names as nf.exe tokens (nl/name/num/str/char/op),
@@ -61,6 +66,33 @@ export function tokenize(src) {
       while (j < src.length && !(src[j] === '*' && src[j + 1] === '/')) j++
       push('comment', src.slice(i, Math.min(j + 2, src.length)))
       i = j + 2
+      continue
+    }
+
+    if (c === '$' && src[i + 1] === '"') {
+      let j = i + 2
+      let depth = 0
+      while (j < src.length && src[j] !== '\n') {
+        const ch = src[j]
+        if (ch === '\\') { j += 2; continue }
+        if (depth === 0 && ch === '"') break
+        if (ch === '{') {
+          if (depth === 0 && src[j + 1] === '{') { j += 2; continue }
+          depth++
+        } else if (ch === '}') {
+          if (depth === 0 && src[j + 1] === '}') { j += 2; continue }
+          if (depth > 0) depth--
+        } else if (depth > 0 && ch === '"') {
+          j++
+          while (j < src.length && src[j] !== '"' && src[j] !== '\n') {
+            if (src[j] === '\\') j++
+            j++
+          }
+        }
+        j++
+      }
+      push('interp', src.slice(i, j + 1))
+      i = j + 1
       continue
     }
 
@@ -119,12 +151,12 @@ export function tokenize(src) {
 }
 
 const CLS = {
-  keyword: 'k', reserved: 'r', name: 'n', num: 'num', str: 's', char: 'c',
+  keyword: 'k', reserved: 'r', name: 'n', num: 'num', str: 's', interp: 's', char: 'c',
   comment: 'cm', op: 'o'
 }
 
 export function highlightNef(code) {
-  let html = '<span class="nef-code">'
+  let html = '<span class="nef-code" v-pre>'
   for (const t of tokenize(code)) {
     const body = escapeHtml(t.text)
     if (t.kind === 'nl' || t.kind === 'plain') { html += body; continue }

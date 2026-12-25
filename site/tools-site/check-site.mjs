@@ -35,7 +35,7 @@ function jsTokens(src) {
       case 'nl': out.push('nl:\\n'); break
       case 'comment': case 'plain': break
       case 'keyword': case 'reserved': out.push('name:' + t.text); break
-      case 'str': case 'char': out.push(t.kind); break
+      case 'str': case 'interp': case 'char': out.push(t.kind); break
       default: out.push(`${t.kind}:${t.text}`)
     }
   }
@@ -49,10 +49,10 @@ function goTokens(file) {
   const out = []
   for (const line of raw.split('\n')) {
     if (line.length === 0) continue
-    const m = /^(nl|name|num|str|char|op):/.exec(line)
+    const m = /^(nl|name|num|str|interp|char|op):/.exec(line)
     if (!m) continue
     const kind = m[1]
-    out.push(kind === 'str' || kind === 'char' ? kind : line)
+    out.push(kind === 'str' || kind === 'interp' || kind === 'char' ? kind : line)
   }
   return out
 }

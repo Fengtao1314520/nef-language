@@ -153,8 +153,10 @@ console.print(f())
 	// created block with no other holder than this slot (the rule is in lower.go's handsBackFresh).
 	// a hands its value to b2, so its record says "handed over" and it is no longer a holder; b2's
 	// initializer is a name, so that block still has a as a source and is not registered.
-	if len(slots) != 4 {
-		t.Fatalf("块尾该四笔析构，实际 %d 笔：%v", len(slots), slots)
+	// Under single `take`, the source slot is zeroed at runtime rather than dropped from the
+	// release list, so `nef.destroy` on a zeroed slot is a safe no-op.
+	if len(slots) != 6 {
+		t.Fatalf("块尾该六笔析构（含 take 后置零的源位置），实际 %d 笔：%v", len(slots), slots)
 	}
 	// This function ends with a return and has several built-in checks on the path (field reads need a
 	// null check), each requiring an exit-cleanup section before jumping away - so the total number is

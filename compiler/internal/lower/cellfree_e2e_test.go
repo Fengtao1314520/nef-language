@@ -238,7 +238,7 @@ method stash(cs:list<Note>, n:Note) {
     cs.add(take n)
 }
 console.print(1)
-`); err == nil || !strings.Contains(err.Error(), "parameter n is a read-only borrow and cannot be passed to a parameter that takes ownership") {
+`); err == nil || !strings.Contains(err.Error(), "parameter n is a read-only borrow and cannot be handed out") {
 		t.Fatalf("把只读借用的参数交进容器那一个位置该被拦: err=%v", err)
 	}
 }

@@ -45,7 +45,8 @@ for (i:int from 0 until 2) {
         let b:Bytes = bytes.allocate(big)
         console.print(b)
     } catch (c, m, at) {
-        hits.add(take c)
+        let code:int = c
+        hits.add(take code)
     }
 }
 console.print(hits[0], hits[1], length(hits))

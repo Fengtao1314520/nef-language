@@ -214,7 +214,7 @@ class Bag {
 }
 let acc:Bag = new Bag(n: 1)
 let o:object = (take acc) as object
-console.print((o as Bag).n)
+console.print(((take o) as Bag).n)
 `, "@0", nil, "1\n"},
 	}
 	for _, one := range cases {

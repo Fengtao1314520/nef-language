@@ -3250,7 +3250,7 @@ func (c *fc) takeExpr(x *ast.Take, t check.Type) (ir.Val, check.Type, error) {
 // never frees field strings).
 func flowsHandle(t check.Type) bool {
 	switch t.Kind {
-	case check.Class, check.TaggedEnum, check.List, check.Dict, check.Set, check.Obj, check.Bytes, check.Socket, check.Listener, check.Process:
+	case check.Class, check.TaggedEnum, check.List, check.Dict, check.Set, check.Obj, check.Bytes, check.Json, check.Socket, check.Listener, check.Process, check.HttpStream, check.FileReader:
 		return true
 	}
 	return false

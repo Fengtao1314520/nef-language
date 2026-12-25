@@ -53,7 +53,7 @@ class Hold {
     leaf:Leaf
 
     method take_out():Leaf {
-        return leaf
+        return take leaf
     }
 }
 let h:Hold = new Hold(leaf: new Leaf(v: 9))

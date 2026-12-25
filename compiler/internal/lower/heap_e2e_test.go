@@ -423,7 +423,9 @@ let total:int = 0
 for (i:int from 0 until @N@) {
     let d:dict<string, int> = {}
     let k:string = "甲".slice(0, 1)
-    d.set(k, i)
+    let k2:string = k
+    let v:int = i
+    d.set(take k2, take v)
     total = total + length(d) + length(k)
 }
 console.print(total)

@@ -338,7 +338,7 @@ let box:object = (take a) as object
 let b:B = (take box) as B
 console.print(b.v)
 `)
-	if got != "error (10011): type mismatch on unbox (at t.nf:12:15)\n" || code != 1 {
+	if got != "error (10011): type mismatch on unbox (at t.nf:12:22)\n" || code != 1 {
 		t.Fatalf("得到 %q 码 %d", got, code)
 	}
 }

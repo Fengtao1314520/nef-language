@@ -551,7 +551,7 @@ console.print(length(xs), length(all), xs[0], all)
 
 	// A slot in the list is a null handle: same rule as `text.join`, error 10092
 	got, code = run(t, `let none:Bytes = null
-let xs:list<Bytes> = [none]
+let xs:list<Bytes> = [take none]
 console.print(bytes.join(xs))`)
 	if code != 1 || !strings.Contains(got, "10092): accessing a member or calling a method on an empty handle") {
 		t.Fatalf("空句柄那一格得到 %q 码 %d，要 10092 那一句", got, code)

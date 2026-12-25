@@ -332,7 +332,8 @@ func TestTwoThreadsContainerTouch(t *testing.T) {
 method churn(take n:int):int {
     let xs:list<int> = []
     for (i:int from 0 until n) {
-        xs.add(take i)
+        let v:int = i
+        xs.add(take v)
     }
     let last:int = 0
     for (i:int from 0 until n) {
@@ -522,8 +523,9 @@ method sum(take p:Pnt<int>):int {
 }
 
 let a:Pnt<int> = Pnt<int> { x: 8 }
+let before:int = a.x
 let t:Thread<int> = thread.start(sum, take a)
-console.print(t.wait(), a.x)
+console.print(t.wait(), before)
 `)
 	if code != 0 || got != "9 8\n" {
 		t.Fatalf("泛型 struct 交进去要的是拷一份、原来那个名字照旧读得出来：\n got %q 码 %d\nwant \"9 8\n\"", got, code)

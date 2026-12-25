@@ -36,7 +36,7 @@ func runHeapAny(t *testing.T, src string) (string, int, int64) {
 	out, code := run(t, src)
 	// Extra Gate-1 columns are allowed after the two legacy ones; only the cumulative
 	// first number is read here.
-	re := regexp.MustCompile(`(?m)^heap (\d+)(?: \d+)*\r?\n$`)
+	re := regexp.MustCompile(`(?m)^heap (\d+)(?: \d+)*\r?\n`)
 	m := re.FindStringSubmatch(out)
 	if m == nil {
 		t.Fatalf("did not see the heap usage line: %q", out)

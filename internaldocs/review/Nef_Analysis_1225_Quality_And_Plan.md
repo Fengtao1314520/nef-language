@@ -1,9 +1,33 @@
 # Nef 工程与代码质量深度评估及改进实施计划
 
-> **日期**：2026-12-25  
-> **基线提交**：`6c53e34` (`add doc review file`)  
+> **日期**：2026-12-25（已于 `137899d` 复审更新）  
+> **基线提交**：`137899d` (`Implement JSON field mapping/schema export (#14) and incremental compilation (#16)`)  
+> **前次基线**：`6c53e34` (`add doc review file`)  
 > **评估范围**：`compiler/`（Go 源码与测试）、`.github/workflows/`、`site/tools-site/`、`vscode/`  
 > **性质**：独立静态审查 + 实测基线验证（未修改任何业务代码）
+
+### 0. 复审变更摘要（`6c53e34` → `137899d`）
+
+- 新增 32 个文件变更（**+3,445 / -109 行**），实现了 JSON 字段映射/Schema 导出（#14）与增量编译缓存（#16）。
+- **原 P0/P1/P2 问题均尚未修复**（`gofmt` 仍提示 2 个文件、`TestSpecCodeBlocks` 与 `TestCommentsUseTheAgreedTerms` 仍失败、`var _ =` 等残留仍在）。
+- **本次新增代码纯内存测试通过**：`internal/cache`、`internal/check`、`internal/ast`、`internal/lexer`、`internal/parser -skip TestSpecCodeBlocks`、`TestExportSchemaSingleTypeAndBundle`、`TestIncrementalCacheProjectVsSingleFileAndParity` 全部 PASS。
+- **新发现问题**：
+  1. `compiler/internal/check/jsonschema.go:340` **新增第 5 处** `var _ = strconv.Itoa`（甚至带注释 `// Helper to ensure strconv is used if needed; avoid unused import.`）。
+  2. `cmd/nf/cache.go` 与 `internal/cache/cache.go` 存在 **缓存键冲突（thrashing）**：`modules/<sha256(path)>.json` 未纳入 `BuildFingerprint`，交替执行 `nf check`、`nf check --lint`、`nf build` 会互相覆盖磁盘缓存。
+  3. `saveProgramModules`（`cmd/nf/cache.go:175`）重复计算 `ComputeTransitiveKeys` 并重复从磁盘读取所有模块缓存 JSON；`_ = store.SaveModule` / `_ = store.SaveBuild` 符合 best-effort 回退思路，已降级为可选补注释项（`CACHE-3`）。
+
+#### 核对结论：已确认的有意设计或有意延后项（不列为缺陷）
+
+对照 [Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 与 [phase3_14_16_specs.md](./phase3_14_16_specs.md)，以下行为均属规格/环境明确决策，**不应**当作 bug 修复：
+
+| 项目 | 依据 | 说明 |
+| --- | --- | --- |
+| 真 `.exe` 往返 E2E 与大工程耗时基准延后 | `phase3_14_16_specs.md`、`Nef_Analysis_1122_Neon.md` `#V` | 本机无法运行临时 `.exe`，统一留待非受限机 / CI 集中验收 |
+| FFI 原型剔除 | `phase3_14_16_specs.md` | 明确不在 `#16` 本期范围内 |
+| 首版仅做模块/文件级缓存、单文件模式不落盘、缓存损坏安全回退 | `phase3_14_16_specs.md` §2.2 | `LoadModule` / `LoadBuild` 损坏时返回 `(nil, false)` 回退全量重编符合设计 |
+| 纯整数 `enum` 默认整数表示 + 严格成员值校验 | `phase3_14_16_specs.md` §1.4 | 保持向后兼容与双向无损往返 |
+| 仅开放 `@json` 一种注解，其余编译期报错 | `phase3_14_16_specs.md` §1.1 | 克制首期能力，防止拼写错误静默失效 |
+| `codeBorrowFull = 10098` 保留 | `compiler/internal/runtime/runtime.go:58` | 注释已明示为错误消息兼容保留 |
 
 ---
 
@@ -62,10 +86,12 @@
 | --- | --- | --- |
 | `cd compiler && go vet ./...` | 通过 | `EXIT:0`，无静态告警 |
 | `cd compiler && gofmt -l .` | **需修复** | `cmd\nf\explain.go`、`internal\check\check.go` |
-| `go test ./internal/ast ./internal/lexer ./internal/ir ./internal/x64 ./internal/pe ./internal/rtjson ./internal/rtre ./internal/pkgfmt ./internal/pkgload ./internal/check ./internal/codegen ./internal/ls ./internal/dap` | 通过 | 全部 PASS（均 < 4s） |
-| `go test ./internal/rtfloat` | 通过（**慢**） | 耗时 **75.319s**，建议评估是否放入 `testing.Short()` 或拆分基准测试 |
-| `go test ./internal/parser` | **失败** | `TestSpecCodeBlocks` 试图读取 `..\..\..\internaldocs\001_SPEC.md` 失败 |
-| `go test ./cmd/nf -run 'TestCommentsDoNotCiteSpecOrInternalDocs\|TestCommentsUseTheAgreedTerms\|TestPublicDocs'` | **部分失败** | `TestCommentsUseTheAgreedTerms` 命中 `site/tools-site/rhythm.mjs:16` 未加引号中文示例词；其余两项 PASS |
+| `go test ./internal/cache ./internal/check ./internal/ast ./internal/lexer` | 通过 | `137899d` 复审全部 PASS |
+| `go test ./cmd/nf -run 'TestExportSchemaSingleTypeAndBundle\|TestIncrementalCacheProjectVsSingleFileAndParity'` | 通过 | 0.548s，全部 PASS |
+| `go test ./internal/parser -skip TestSpecCodeBlocks` | 通过 | 0.115s，新增 `attr_test.go` 全部 PASS |
+| `go test ./internal/rtfloat` | 通过（**慢**） | 前次实测耗时 **75.319s**，建议评估是否放入 `testing.Short()` 或拆分基准测试 |
+| `go test ./internal/parser` | **失败** | `TestSpecCodeBlocks` 试图读取 `..\..\..\internaldocs\001_SPEC.md` 失败（复审仍失败） |
+| `go test ./cmd/nf -run 'TestCommentsDoNotCiteSpecOrInternalDocs\|TestCommentsUseTheAgreedTerms\|TestPublicDocs'` | **部分失败** | `TestCommentsUseTheAgreedTerms` 命中 `site/tools-site/rhythm.mjs:16` 未加引号中文示例词（扫描 368 文件）；其余两项 PASS |
 
 ---
 
@@ -85,7 +111,7 @@
 
 | ID | 级别 | 位置 | 问题说明与风险 |
 | --- | --- | --- | --- |
-| AI-1 | P0 | [compiler/internal/check/check.go](../../compiler/internal/check/check.go:2171)<br>[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:3601) | 使用 `var _ = math.Abs`、`var _ = strconv.FormatInt`、`var _ = strings.HasPrefix`、`var _ = fmt.Sprintf` 屏蔽未使用导入报错，属于典型的 AI 绕过编译器检查残留。 |
+| AI-1 | P0 | [compiler/internal/check/check.go](../../compiler/internal/check/check.go:2171)<br>[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:3601)<br>[compiler/internal/check/jsonschema.go](../../compiler/internal/check/jsonschema.go:340) | 使用 `var _ = math.Abs`、`var _ = strconv.FormatInt`、`var _ = strings.HasPrefix`、`var _ = fmt.Sprintf`、`var _ = strconv.Itoa`（`137899d` 新增，共 **5 处**）屏蔽未使用导入报错，属于典型的 AI 绕过编译器检查残留。 |
 | AI-2 | P0 | [compiler/internal/parser/spec_test.go](../../compiler/internal/parser/spec_test.go:57) | 死函数 `filepath_` 与 `cleanParts`（仅原样拷贝切片）未被任何代码调用，属于废稿残留。 |
 | AI-3 | P1 | [compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:1840)<br>[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:2256) | `memberRange` 返回 `error`，但所有错误均通过 `c.fail(...)` 上报，函数结尾固定 `return nil`。调用处却写着 `if err := c.memberRange(...); err != nil { _ = err }`。 |
 | AI-4 | P1 | [compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go:5579)<br>[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go:5588) | `astUsesName` / `astValueUsesName` 使用 `reflect.ValueOf` 递归扫描 AST 判断 catch 变量是否被使用：<br>1. 热路径引入反射开销，遇到未导出字段会 panic；<br>2. 按名字字符串盲匹配所有 `*ast.Name`，不区分作用域遮蔽（shadowing），可能产生保守误判。 |
@@ -142,7 +168,14 @@ Top 15 最长函数：
 | 283 | `internal/runtime/file.go:778` | `args` | 低 |
 | 281 | `internal/ls/server.go:105` | `handle` | 中 |
 
-#### C. 职责边界混杂（P2）
+#### C. 增量编译缓存设计与实现问题（`137899d` 新增，P1/P2）
+| ID | 级别 | 位置 | 问题说明与风险 |
+| --- | --- | --- | --- |
+| CACHE-1 | P1 | [compiler/internal/cache/cache.go](../../compiler/internal/cache/cache.go:131)<br>[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go:195)<br>[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go:524) | `moduleFile` 仅以 `sha256(modPath)` 命名，**未纳入 `CompilerFingerprint`**。但 `nf check`、`nf check --lint`、`nf build` 使用不同的指纹（`cmd=check`/`lint=0`/`lint=1`/`cmd=build`），交替运行时会**互相覆盖磁盘上的模块缓存文件**，导致每次切换命令都退化为缓存未命中（cache thrashing）。 |
+| CACHE-2 | P1 | [compiler/cmd/nf/cache.go](../../compiler/cmd/nf/cache.go:175) | `saveProgramModules` 先调用 `cache.ComputeTransitiveKeys(...)`，紧接着又调用 `store.ProbeModules(hashes, deps)`，后者内部会**第二次计算 `ComputeTransitiveKeys`** 并对所有模块重复执行磁盘 `os.ReadFile` + `json.Unmarshal`。 |
+| CACHE-3 | 低（可选） | [compiler/cmd/nf/cache.go](../../compiler/cmd/nf/cache.go:196)<br>[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go:550) | `_ = store.SaveModule(ent)` 与 `_ = store.SaveBuild(...)` 符合缓存 best-effort 不阻断编译的设计思路；仅建议补一句简短注释说明有意忽略写入错误（可选在 `--verbose` 下输出）。 |
+
+#### D. 职责边界混杂（P2）
 - [compiler/internal/check/docs.go](../../compiler/internal/check/docs.go)（938 行）将 IDE Hover 英文文档与示例代码直接放入语义检查器 `internal/check`。未来可考虑移至独立子包（如 `internal/stddocs`）或数据文件。
 
 ---
@@ -164,8 +197,8 @@ Top 15 最长函数：
   - 验收：`cd compiler && go test ./cmd/nf -run TestCommentsUseTheAgreedTerms` 通过。
 
 - [ ] **P0-3 清理 `var _ =` 残留与未使用导入**（关联：AI-1）
-  - 改动：[compiler/internal/check/check.go](../../compiler/internal/check/check.go:2171)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:3601)
-  - 动作：删除 4 行 `var _ = ...` 以及对应的未使用 import（`math`、`strconv`、`strings`、`fmt`，以编译器实际提示为准）。
+  - 改动：[compiler/internal/check/check.go](../../compiler/internal/check/check.go:2171)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:3601)、[compiler/internal/check/jsonschema.go](../../compiler/internal/check/jsonschema.go:340)
+  - 动作：删除 5 行 `var _ = ...`（含 `jsonschema.go:339-340` 注释）以及对应的未使用 import（`math`、`strconv`、`strings`、`fmt`，以编译器实际提示为准）。
   - 验收：`cd compiler && go build ./... && go test ./internal/check` 通过。
 
 - [ ] **P0-4 修复 `gofmt`**（关联：CI-4）
@@ -203,6 +236,14 @@ Top 15 最长函数：
   - 改动：[compiler/internal/rtfloat](../../compiler/internal/rtfloat) 下相关 `*_test.go`
   - 动作：定位耗时 75s 的具体用例（`go test -v ./internal/rtfloat`），区分快速回归用例与穷举/压力用例；压力用例置于 `if testing.Short() { t.Skip(...) }` 下。
   - 验收：`go test -short ./internal/rtfloat` 耗时 < 5s，完整模式仍保留全量覆盖。
+
+- [ ] **P1-5 修复增量编译缓存键冲突与重复计算**（关联：CACHE-1、CACHE-2、CACHE-3）
+  - 改动：[compiler/internal/cache/cache.go](../../compiler/internal/cache/cache.go)、[compiler/cmd/nf/cache.go](../../compiler/cmd/nf/cache.go)、[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go)
+  - 动作：
+    1. 将 `s.Fingerprint` 纳入 `moduleFile` 路径（或按 `modules/<fingerprint>/<hash>.json` 分目录），避免 `nf check` / `nf check --lint` / `nf build` 互相覆盖；
+    2. 在 `saveProgramModules` 中复用已计算的 `tkeys`，避免重复调用 `ComputeTransitiveKeys` 与重复读盘；
+    3. （可选）为 `SaveModule` / `SaveBuild` 补一句注释说明 best-effort 忽略写入错误。
+  - 验收：`go test ./internal/cache ./cmd/nf -run 'Test.*Cache'` 通过，新增“交替运行 `nf check` → `nf build` → `nf check` 均命中缓存”的断言用例。
 
 ---
 
@@ -246,6 +287,7 @@ Top 15 最长函数：
 | P1 | P1-2 | 替换 `astValueUsesName` 的 `reflect` 实现 | 无 | 待开始 | |
 | P1 | P1-3 | 统一内置错误码单一真相源 | 无 | 待开始 | |
 | P1 | P1-4 | 优化 `rtfloat` 测试耗时 | P0-5 | 待开始 | |
+| P1 | P1-5 | 修复缓存键冲突与重复计算（`137899d` 新增） | 无 | 待开始 | `CACHE-1/2/3` |
 | P2 | P2-1 | 拆分 `lower.stdContainer` | P1-2 | 待开始 | |
 | P2 | P2-2 | 拆分 `diffAPISnapshots` | 无 | 待开始 | |
 | P2 | P2-3 | 收敛 `lower.go` 冗余 `nil` 防御 | P1-2 | 待开始 | |

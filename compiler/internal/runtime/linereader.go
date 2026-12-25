@@ -226,6 +226,7 @@ func fileOpenLines(b *rt) {
 	b.get(x64.RDX, rGen)
 	a.MovStore(x64.RAX, 48, x64.RDX)
 	b.srwGive("fileReaderLock")
+	b.addActive("activeFileReaders", 1)
 
 	b.get(x64.RCX, rGen)
 	a.ShlImm(x64.RCX, 32)
@@ -619,6 +620,7 @@ func fileReaderClose(b *rt) {
 	a.MovStore(x64.RSI, 40, x64.R10)
 	a.MovStore(x64.RSI, 48, x64.R10)
 	b.srwGive("fileReaderLock")
+	b.addActive("activeFileReaders", -1)
 
 	b.get(x64.RCX, cFile)
 	a.Test(x64.RCX, x64.RCX)

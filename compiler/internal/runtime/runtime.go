@@ -224,6 +224,7 @@ func Build() Blob {
 	b.routine("@put_nl", putNL)
 	// @exit calls it, so it is placed before @exit; its own dependencies @write/@put_int/@put_nl are all further ahead.
 	b.routine("@heap_report", heapReport)
+	b.routine("@leak_report", leakReport)
 	b.routine("@exit", exitProc)
 	// The exit path for fatal errors like stack exhaustion. It only calls @out_flush (placed further ahead),
 	// not @heap_report, and not WSACleanup: those two steps need a stack that cannot be opened on the spot.
@@ -583,6 +584,7 @@ var imports = groupImports(
 		"GetSystemTimeAsFileTime", "QueryPerformanceCounter", "QueryPerformanceFrequency",
 		"GetEnvironmentVariableW", "SetEnvironmentVariableW", "GetCurrentDirectoryW", "GetFileAttributesW",
 		"GetEnvironmentStringsW", "FreeEnvironmentStringsW",
+		"GetCurrentProcess", "GetProcessHandleCount",
 		"DeleteFileW",
 		// The four needed by the seven from M2b: three for listing directories, one for chunked positioning.
 		"FindFirstFileW", "FindNextFileW", "FindClose", "SetFilePointerEx",
@@ -1054,6 +1056,23 @@ func dataBytes() ([]byte, map[string]int) {
 	// it only prints when the variable is set; otherwise @heap_report produces no output.
 	put("envHeap", utf16z("NEF_HEAP"))
 	put("sHeapHead", []byte("heap "))
+	// Active handle counters maintained atomically across open/close paths for NEF_LEAK_REPORT=1.
+	put("activeFileReaders", make([]byte, 8))
+	put("activeSockets", make([]byte, 8))
+	put("activeProcs", make([]byte, 8))
+	put("activeThreads", make([]byte, 8))
+	put("activeHttpStreams", make([]byte, 8))
+	put("envLeak", utf16z("NEF_LEAK_REPORT"))
+	put("sLeakHead", []byte("leak live_blocks="))
+	put("sLeakLiveBytes", []byte(" live_bytes="))
+	put("sLeakOverBlocks", []byte(" oversize_blocks="))
+	put("sLeakOverBytes", []byte(" oversize_bytes="))
+	put("sLeakFileReaders", []byte(" file_readers="))
+	put("sLeakSockets", []byte(" sockets="))
+	put("sLeakProcs", []byte(" procs="))
+	put("sLeakThreads", []byte(" threads="))
+	put("sLeakHttpStreams", []byte(" http_streams="))
+	put("sLeakOSHandles", []byte(" os_handles="))
 	// sOOM uses a different shape: @throw receives a message that is a string object (byte count + code-point count
 	// + RC slot + UTF-8), not raw bytes, so this one must carry the header itself.
 	// The entries above all call @write directly with lengths hardcoded in the instructions, which is why raw bytes fit.
@@ -1785,6 +1804,88 @@ func heapReport(b *rt) {
 	b.epilogue()
 }
 
+// addActive atomically adjusts one of the global active handle counters (clobbers R8/R9).
+func (b *rt) addActive(cell string, delta int64) {
+	a := b.a
+	a.MovImm(x64.R9, delta)
+	b.leaCell(x64.R8, cell)
+	a.LockXadd(x64.R8, 0, x64.R9)
+}
+
+// @leak_report writes a single machine-readable resource summary line to stdout when
+// NEF_LEAK_REPORT is set, leaving NEF_HEAP=1 output completely unchanged.
+func leakReport(b *rt) {
+	a := b.a
+	b.prologue()
+	a.Xor(x64.RAX, x64.RAX)
+	b.storeState(x64.RAX, StOutErr)
+	b.leaCell(x64.RCX, "envLeak")
+	a.Xor(x64.RDX, x64.RDX)
+	a.Xor(x64.R8, x64.R8)
+	b.impCall("GetEnvironmentVariableW")
+	off := b.label()
+	a.Test(x64.RAX, x64.RAX)
+	a.Jcc(x64.E, off)
+
+	// Query OS handle count into [rbp-8] (DWORD, zero-extended).
+	a.Xor(x64.RAX, x64.RAX)
+	a.MovStore(x64.RBP, -8, x64.RAX)
+	b.impCall("GetCurrentProcess")
+	a.Mov(x64.RCX, x64.RAX)
+	a.LeaMem(x64.RDX, x64.RBP, -8)
+	b.impCall("GetProcessHandleCount")
+
+	emitKV := func(label, cell string) {
+		b.leaCell(x64.RCX, label)
+		a.MovImm(x64.RDX, int64(len(leakLabelText(label))))
+		b.call("@write")
+		b.loadCell(x64.RCX, cell)
+		b.call("@put_int")
+	}
+	emitKV("sLeakHead", "liveBlocks")
+	emitKV("sLeakLiveBytes", "liveBytes")
+	emitKV("sLeakOverBlocks", "oversizeBlocks")
+	emitKV("sLeakOverBytes", "oversizeBytes")
+	emitKV("sLeakFileReaders", "activeFileReaders")
+	emitKV("sLeakSockets", "activeSockets")
+	emitKV("sLeakProcs", "activeProcs")
+	emitKV("sLeakThreads", "activeThreads")
+	emitKV("sLeakHttpStreams", "activeHttpStreams")
+	b.leaCell(x64.RCX, "sLeakOSHandles")
+	a.MovImm(x64.RDX, int64(len(" os_handles=")))
+	b.call("@write")
+	a.MovZX32(x64.RCX, x64.RBP, -8)
+	b.call("@put_int")
+	b.call("@put_nl")
+
+	a.Mark(off)
+	b.epilogue()
+}
+
+func leakLabelText(name string) string {
+	switch name {
+	case "sLeakHead":
+		return "leak live_blocks="
+	case "sLeakLiveBytes":
+		return " live_bytes="
+	case "sLeakOverBlocks":
+		return " oversize_blocks="
+	case "sLeakOverBytes":
+		return " oversize_bytes="
+	case "sLeakFileReaders":
+		return " file_readers="
+	case "sLeakSockets":
+		return " sockets="
+	case "sLeakProcs":
+		return " procs="
+	case "sLeakThreads":
+		return " threads="
+	case "sLeakHttpStreams":
+		return " http_streams="
+	}
+	return ""
+}
+
 // @exit (rcx = exit code): returns to the operating system. @heap_report runs first:
 // without NEF_HEAP that step is just "skip", so a normal exit prints nothing extra.
 func exitProc(b *rt) {
@@ -1793,6 +1894,7 @@ func exitProc(b *rt) {
 	a.MovStore(x64.RBP, -8, x64.RCX)
 	b.call("@out_flush")
 	b.call("@heap_report")
+	b.call("@leak_report")
 	// winsock cleanup. All three exit routes (normal completion, exit, uncaught throw) pass through this one exit,
 	// so once this call returns there is no "initialised but never cleaned up" state left.
 	a.MovImm(x64.RCX, 0)

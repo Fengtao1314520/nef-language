@@ -329,6 +329,7 @@ func threadStart(b *rt) {
 	a.Or(x64.RAX, x64.RCX)
 	b.put(zHp, x64.RAX)
 	b.srwGive("threadLock")
+	b.addActive("activeThreads", 1)
 	b.get(x64.RAX, zHp)
 	b.epilogue()
 
@@ -448,6 +449,7 @@ func threadWaitBoth(b *rt, throwOnErr bool) {
 	a.Mark(gotErr)
 
 	threadTail(b, wEnt)
+	b.addActive("activeThreads", -1)
 	b.get(x64.RAX, wRes)
 	if throwOnErr {
 		behind := b.label()

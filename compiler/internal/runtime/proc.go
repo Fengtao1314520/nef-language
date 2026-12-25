@@ -380,6 +380,7 @@ func procStart(b *rt) {
 	a.Or(x64.RDX, x64.RAX)
 	b.put(zHandle, x64.RDX)
 	b.srwGive("procLock")
+	b.addActive("activeProcs", 1)
 	b.leaCell(x64.RAX, "procPI")   // reload after srwGive clobbers RAX
 	a.MovLoad(x64.RCX, x64.RAX, 8) // close hThread immediately
 	b.impCall("CloseHandle")
@@ -439,6 +440,7 @@ func procWait(b *rt) {
 	a.Xor(x64.R8, x64.R8)
 	a.MovStore(x64.RSI, 0, x64.R8) // zero hProcess marks the slot free for immediate reuse
 	b.srwGive("procLock")
+	b.addActive("activeProcs", -1)
 	b.put(wHp, x64.RDX)
 
 	b.get(x64.RCX, wHp)
@@ -507,6 +509,7 @@ func procClose(b *rt) {
 	a.Xor(x64.R8, x64.R8)
 	a.MovStore(x64.RSI, 0, x64.R8) // zero hProcess marks the slot free
 	b.srwGive("procLock")
+	b.addActive("activeProcs", -1)
 
 	b.get(x64.RCX, zHp)
 	a.Xor(x64.RDX, x64.RDX) // exit code 0 on explicit close

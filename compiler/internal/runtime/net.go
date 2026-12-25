@@ -543,6 +543,7 @@ func netConnect(b *rt) {
 	b.leaCell(x64.RAX, "netRes")
 	a.MovLoad(x64.RCX, x64.RAX, 0)
 	b.impCallFrom(ws2, "FreeAddrInfoW")
+	b.addActive("activeSockets", 1)
 	b.get(x64.RAX, cS)
 	b.epilogue()
 
@@ -681,6 +682,7 @@ func netListen(b *rt) {
 	b.put(lErr, x64.RAX)
 	a.Jmp(bad)
 	a.Mark(ready)
+	b.addActive("activeSockets", 1)
 	b.get(x64.RAX, lS)
 	b.epilogue()
 
@@ -715,6 +717,7 @@ func netAccept(b *rt) {
 	a.MovImm(x64.R8, invalidSocket)
 	a.Cmp(x64.RAX, x64.R8)
 	a.Jcc(x64.E, bad)
+	b.addActive("activeSockets", 1)
 	b.epilogue()
 	a.Mark(bad)
 	b.impCallFrom(ws2, "WSAGetLastError")
@@ -958,6 +961,7 @@ func netClose(b *rt) {
 	a.Test(x64.RCX, x64.RCX)
 	a.Jcc(x64.E, done)
 	b.impCallFrom(ws2, "closesocket")
+	b.addActive("activeSockets", -1)
 	a.Mark(done)
 	b.epilogue()
 }

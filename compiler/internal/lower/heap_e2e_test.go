@@ -451,9 +451,12 @@ console.print(total)
 let d:dict<string, int> = {}
 for (i:int from 0 until @N@) {
     let seed:string = number.to_string(i) + "abcdefghi"
-    d.set(seed.slice(0, 3), i)
-    d.set(seed.slice(3, 6), i)
-    d.set(seed.slice(6, 9), i)
+    let v1:int = i
+    let v2:int = i
+    let v3:int = i
+    d.set(seed.slice(0, 3), take v1)
+    d.set(seed.slice(3, 6), take v2)
+    d.set(seed.slice(6, 9), take v3)
 }
 console.print(length(d))
 `},
@@ -538,7 +541,8 @@ console.print(total)
 		{"函数以 return 收场（帧里登记过的靠退出清理代码还）", true, `
 method make(n:int):int {
     let xs:list<int> = [n]
-    xs.add(n)
+    let v:int = n
+    xs.add(take v)
     return length(xs)
 }
 let total:int = 0

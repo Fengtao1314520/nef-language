@@ -1,7 +1,7 @@
 # NEF 语言演进评审：语言核心、编译器优化与工程底座
 
 - **评审日期**：2026-12-22（阶段 1 落地更新：2026-12-23；阶段 2 与阶段 3 离线闭环项落地更新：2026-12-24；`#14` 与 `#16` 增量编译落地与 CI/E2E 全绿验收更新：2026-12-25）
-- **文档状态**：演进评审稿（**阶段 1 全部 8 项已完成；阶段 2 `#7`/`#8` 与 `#V` 已通过 GitHub Actions `windows-latest` 全量 CI/E2E 验收；阶段 3 `#11`（工具与规格）、`#12`（`runtime` 按需裁剪）、`#13`（单接口泛型约束 `<T:Interface>`）、`#14`（JSON 字段映射、可选字段、严格枚举与 Schema 导出）、`#16`（模块/文件级增量编译，不含 FFI）均已完成并全绿通过**）
+- **文档状态**：演进评审稿（**阶段 1 全部 8 项已完成；阶段 2 `#7`/`#8` 与 `#V` 已通过 GitHub Actions `windows-latest` 全量 CI/E2E 验收；阶段 3 `#11`（工具、规格与运行期句柄泄漏检查）、`#12`（`runtime` 按需裁剪 + IR 局部优化）、`#13`（单接口泛型约束 + 字符串插值）、`#14`（JSON 字段映射、可选字段、严格枚举与 Schema 导出）、`#16`（模块/文件级增量编译，不含 FFI）均已完成并全绿通过**）
 - **核对依据**：[项目概览](../../README.zh-CN.md)、[设计取舍](../../site/about/064_design.md)、[已知限制](../../site/about/068_limits.md)、[版本与兼容](../../site/about/066_versions.md)、语言与标准库规范、[编译器核心实现](../../compiler/internal/)、历次评审（[12 月 8 日](./Nef_Analysis_1208.md)、[12 月 14 日](./Nef_Analysis_1214.md)、[12 月 18 日](./Nef_Analysis_1218.md)、[v1.1 规格卡](./v1.1_specs.md)、[阶段 2 规格卡](./phase2_specs.md)、[资源泄漏检查规格卡](./resource_leak_spec.md)、[阶段 3 `#14`/`#16` 规格卡](./phase3_14_16_specs.md)）及第三方库样例 [WebTest](../../webtest/README.md)。
 - **阅读说明**：文中标明“语法草案”或“命令草案”的片段均为待评审方案，不是当前编译器已实现的用法。
 
@@ -221,7 +221,7 @@ connect("example.com", timeout:10000, secure:true)
 
 - **阶段 1（工程基础与无痛提效）——【已完成】**：统一 `nf` CLI 与公共参数解析（`#1`）、命名实参（`#3`）、`narrow.go` 卫语句与判空收窄（`#4`）、现有语法与规范细节打磨（`const string`、`\r`/科学计数法、`new C(...)` 部分初始化、容器方法拉齐、未捕获异常走 `stderr` 及文档对齐，`#5`）、文件级 `nf test`（`#2`）、`process.exec` 与逐行读文件（`#9`）、工程入口与轻量依赖锁（`#10`）；同步完成 `Facts` 所有权收拢与 `Writes` 借用表剪枝（`#6`）。
 - **阶段 2（所有权统一与状态建模）——【已完成（CI/E2E 全绿通过）】**：已落地单一 `take` 所有权移交模型（`#7`，统一用户函数、字段移出与 `thread.start`，移除 `noteThreadEntries` 预扫描）与带数据/泛型枚举及扩展 `switch` 解构、按 `tag` 精确销毁和扁平 JSON 严格校验（`#8`），并同步全量 `samples/`、`webtest/`、`cmd/nf` DAP/JSON 与 `internal/lower` 测试；已通过 GitHub Actions `windows-latest`（`.github/workflows/ci.yml`）全量 E2E 与堆平衡验收（过程中顺带修复 `flowsHandle` 漏 `check.Json` 与 `buildTaggedEnum` 的 `tagPath` 泄漏；系统句柄入容器按后续排期评估）。
-- **阶段 3（库生态与编译性能）——【进行中：可闭环项均已 CI 全绿验收】**：已交付并通过 `windows-latest` CI 验收：`nf api`/`nf api diff`、`nf explain`、`nf doc` 与 [资源泄漏检查规格卡](./resource_leak_spec.md)（`#11`），单接口泛型约束 `<T:Printable>`（`#13` 部分），`runtime` 按需裁剪（`#12` 部分），JSON 字段映射/可选字段/严格枚举/Schema 导出（`#14`，含 `json.schema<T>()` 与 `nf schema` 及真 `.exe` 往返 E2E），以及模块/文件级增量编译（`#16` 增量部分，`.nf-cache/`、`--no-cache`、`nf clean` 及冷热耗时对比；FFI 明确剔除）；剩余字符串插值（`#13`）、IR 局部优化（`#12`）、资源泄漏检查运行期实现（`#11`）。
+- **阶段 3（库生态与编译性能）——【已完成（FFI 本期剔除）】**：已交付并通过 `windows-latest` CI 全绿验收：`nf api`/`nf api diff`、`nf explain`、`nf doc`、[资源泄漏检查规格卡](./resource_leak_spec.md) 与 `NEF_LEAK_REPORT=1` 运行期句柄泄漏检查（`#11`，同步修复 `reclaimable` 漏 `FileReader`/`HttpStream` 泄漏），`runtime` 按需裁剪与 IR 窥孔优化（`#12`），单接口泛型约束 `<T:Printable>` 与 `$"..."` 字符串插值（`#13`），JSON 字段映射/可选字段/严格枚举/Schema 导出（`#14`），以及模块/文件级增量编译（`#16` 增量部分，`.nf-cache/`、`--no-cache`、`nf clean`；FFI 明确剔除）。
 - **阶段 4（并发深化与资源验证）**：打通复合类型跨线程移交与每线程小块空闲链表，交付批量等待与超时、任务组与协作取消、有界通道、全句柄资源泄漏检查。
 
 ### 5.2 精简优先级速查表（16 项核心任务 + 1 项跨平台预留，全量仅引入 `take` 1 个新概念词）
@@ -239,7 +239,7 @@ connect("example.com", timeout:10000, secure:true)
 | 9 | 进程参数列表、超时与逐行读文件 | P0 | 中 | +0 | **已完成** | 补齐基础系统 I/O，同时按跨平台语义预留接口 |
 | 10 | 工程入口与依赖复现 | P0 | 中 | +0 | **已完成** | 支撑多人协作与离线可重复构建 |
 | 11 | 公共 API 导出、所有权解释与资源检查 | P0 设计 | 中至高 | +0 | **已完成** | `nf api`/`api diff`/`nf explain`/`nf doc`、[资源泄漏规格卡](./resource_leak_spec.md)与 `NEF_LEAK_REPORT=1` 五类原子句柄计数已落地并经 `windows-latest` CI 全绿验收（同步修复 `reclaimable` 漏 `FileReader`/`HttpStream` 泄漏） |
-| 12 | `runtime` 按需裁剪与 IR 局部优化 | P1 | 中至高 | +0 | **裁剪已完成（IR 优化待实施）** | 按 `@routine` 裁剪并经 `windows-latest` 全量运行期回归通过（`hello` PE 缩至 25.6 KB，剔除未用 DLL）；IR 局部优化待实施 |
+| 12 | `runtime` 按需裁剪与 IR 局部优化 | P1 | 中至高 | +0 | **已完成** | 按 `@routine` 裁剪（`hello` PE 缩至 25.6 KB）与 `ir.Optimize` 局部窥孔优化（自赋值/安全常量折叠/常量分支/冗余跳转）均已通过 `windows-latest` CI 全绿验收 |
 | 13 | 字符串插值与单接口泛型约束 | P1 | 中至高 | +0 | **已完成** | `<T:Interface>` 语法/检查/LSP 与 `$"..."` 字符串插值（词法/语法/检查/降级/零泄漏 E2E）均已通过 `windows-latest` CI 全绿验收 |
 | 14 | JSON 字段映射与结构描述导出 | P1 | 中 | +0 | **已完成** | 通用 `@` 注解、`@json("wire_name")`/`skip`/`allow_extra`、可选字段、纯整数枚举严格校验、`json.schema<T>()` 与 `nf schema` 已落地并通过真 `.exe` 往返 E2E（CI 全绿） |
 | 15 | 并发深化（跨线程移交、任务组、有界通道、线程本地空闲链） | P1 | 高 | +0 | 待实施（阶段 4） | 释放多核吞吐，统一多任务取消与资源收口 |

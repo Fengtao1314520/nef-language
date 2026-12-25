@@ -1849,7 +1849,7 @@ func JSONBodySlot(name string, i int) bool {
 // memberRange pins these three member ranges in the checking phase: who may be sorted, and
 // what keys and values hand back. Those are language rules and must not be deferred to the emit
 // step, where they would silently be half-done.
-func (c *Checker) memberRange(call *ast.Call, m *ast.Member, mm member) error {
+func (c *Checker) memberRange(call *ast.Call, m *ast.Member, mm member) {
 	// Only the two forms whose left side of the dot is a value: in `console.print` the left side is a group name,
 	// and asking exprTypeOf about it would report "there is no name console".
 	switch mm.typ.Name {
@@ -1886,7 +1886,6 @@ func (c *Checker) memberRange(call *ast.Call, m *ast.Member, mm member) error {
 			c.fail(call.Where(), "cannot produce an owned copy of %s: handing over a %s would create two owners; only value types and text can be copied", elem, elem)
 		}
 	}
-	return nil
 }
 
 // sortable looks only at the five types defined for "who may be compared": sorting does not
@@ -1972,7 +1971,7 @@ func (c *Checker) call(call *ast.Call) Type {
 		if len(fi.fn.TypeParams) > 0 {
 			var argTypes []Type
 			if call.TypeArgs == nil {
-				argTypes = c.inferOrderedArgTypes(call, name, fi.fn.Params)
+				argTypes = c.inferOrderedArgTypes(call, fi.fn.Params)
 			}
 			inst, ok := c.instantiateCallable(fi.file, fi.key, fi.fn, nil, "", call.TypeArgs, argTypes, call.Where())
 			if !ok {
@@ -2079,7 +2078,7 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 		if mm.fi.fn != nil && len(mm.fi.fn.TypeParams) > 0 {
 			var argTypes []Type
 			if call.TypeArgs == nil {
-				argTypes = c.inferOrderedArgTypes(call, m.NameText, mm.fi.fn.Params)
+				argTypes = c.inferOrderedArgTypes(call, mm.fi.fn.Params)
 			}
 			inst, ok := c.instantiateCallable(mm.fi.file, mm.fi.key, mm.fi.fn, nil, "", call.TypeArgs, argTypes, call.Where())
 			if !ok {
@@ -2099,7 +2098,7 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 			}
 			var argTypes []Type
 			if call.TypeArgs == nil {
-				argTypes = c.inferOrderedArgTypes(call, m.NameText, mm.sig.Tmpl.Params)
+				argTypes = c.inferOrderedArgTypes(call, mm.sig.Tmpl.Params)
 			}
 			inst, ok := c.instantiateCallable(file, recv.Name+"."+m.NameText, mm.sig.Tmpl, outer, recv.Name,
 				call.TypeArgs, argTypes, call.Where())
@@ -2282,9 +2281,7 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 			got = got[:nGot]
 		}
 		c.checkRadixOrdered(call, mm.typ.Name, argForSlot)
-		if err := c.memberRange(call, m, mm); err != nil {
-			_ = err
-		}
+		c.memberRange(call, m, mm)
 		if mm.sig.Poly != 0 {
 			return c.polyReturn(call, mm.typ.Name, mm.sig.Poly, got)
 		}
@@ -2470,7 +2467,7 @@ func (c *Checker) resolveCallArgs(call *ast.Call, calleeName string, params []Pa
 
 // inferOrderedArgTypes evaluates call.Args in strict source order and maps their inferred
 // types into formal parameter slots for generic type inference.
-func (c *Checker) inferOrderedArgTypes(call *ast.Call, calleeName string, tmplParams []*ast.Param) []Type {
+func (c *Checker) inferOrderedArgTypes(call *ast.Call, tmplParams []*ast.Param) []Type {
 	inferArg := func(a ast.Expr) Type {
 		if tk, ok := a.(*ast.Take); ok {
 			return c.expr(tk.What)
@@ -2509,7 +2506,6 @@ func (c *Checker) inferOrderedArgTypes(call *ast.Call, calleeName string, tmplPa
 			}
 		}
 	}
-	_ = calleeName
 	return out
 }
 
@@ -3628,8 +3624,6 @@ func (c *Checker) stdGroupName(call *ast.Call) (string, string, bool) {
 	}
 	return n.Text, m.NameText, true
 }
-
-var _ = fmt.Sprintf
 
 // stdGroups is the list of standard-library group names. Both the recognition side
 // (isStdGroup) and the editor's completion side (GroupNames in complete.go) read this one

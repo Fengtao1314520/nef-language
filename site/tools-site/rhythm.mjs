@@ -13,7 +13,7 @@ const siteRoot = resolve(here, '..')
 
 const banned = [
   // Hype words and internet/corporate jargon that do not belong in official technical documentation.
-  // Normal Chinese voice words (你, 我们, 不仅, 无论是, 注意事项, 规范, etc.) are intentionally allowed.
+  // Normal Chinese voice words ("你", "我们", "不仅", "无论是", "注意事项", "规范", etc.) are intentionally allowed.
   '强大', '优雅', '简洁高效', '极致', '开箱即用', '所见即所得',
   '一站式', '深度定制', '高度可定制', '赋能',
   '抓手', '落地', '闭环',

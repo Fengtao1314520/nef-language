@@ -20,9 +20,7 @@ package check
 
 import (
 	"fmt"
-	"math"
 	"path"
-	"strconv"
 	"strings"
 
 	"neflang.org/nf/internal/ast"
@@ -420,7 +418,7 @@ type Facts struct {
 	Types    map[ast.Expr]Type
 	Binds    map[*ast.Name]Bind
 	Calls    map[*ast.Call]CallRef
-	EnumVals map[string]int64   // Canonical "Enum.member" -> integer value.
+	EnumVals map[string]int64 // Canonical "Enum.member" -> integer value.
 	// EnumMembers maps canonical plain integer enum names to their ordered declared member values.
 	EnumMembers map[string][]int64
 	// JsonMeta holds validated compile-time `@json` metadata per canonical type name.
@@ -720,33 +718,33 @@ type InstFunc struct {
 
 func newFacts() *Facts {
 	return &Facts{
-		Types:      map[ast.Expr]Type{},
-		Binds:      map[*ast.Name]Bind{},
-		Calls:      map[*ast.Call]CallRef{},
+		Types:        map[ast.Expr]Type{},
+		Binds:        map[*ast.Name]Bind{},
+		Calls:        map[*ast.Call]CallRef{},
 		EnumVals:     map[string]int64{},
 		EnumMembers:  map[string][]int64{},
 		JsonMeta:     map[string]*JsonTypeMeta{},
-		Tests:      map[*ast.Test]Type{},
-		Narrow:     map[*ast.Name]Type{},
-		NonNull:    map[*ast.Name]bool{},
-		Writes:     map[string][]bool{},
-		Funcs:      map[string]*ast.Func{},
-		Sigs:       map[string]Signature{},
-		TmplSigs:   map[*ast.Func]Signature{},
-		Declared:   map[string]Declared{},
-		Imported:   map[string]ImportedName{},
+		Tests:        map[*ast.Test]Type{},
+		Narrow:       map[*ast.Name]Type{},
+		NonNull:      map[*ast.Name]bool{},
+		Writes:       map[string][]bool{},
+		Funcs:        map[string]*ast.Func{},
+		Sigs:         map[string]Signature{},
+		TmplSigs:     map[*ast.Func]Signature{},
+		Declared:     map[string]Declared{},
+		Imported:     map[string]ImportedName{},
 		Packages:     map[string]string{},
 		Fields:       map[string][]FieldInfo{},
 		TaggedEnums:  map[string]TaggedEnumInfo{},
 		CasePatterns: map[*ast.Case]CasePatternFact{},
 		LabelTags:    map[ast.Expr]int64{},
 		Instances:    map[string]Instance{},
-		InstFuncs:  map[string]InstFunc{},
-		TopValues:  map[string]TopValue{},
-		PkgValues:  map[ast.Expr]*ast.Decl{},
-		FuncRefs:   map[ast.Expr]string{},
-		BorrowRead: map[ast.Expr]bool{},
-		Members:    map[*ast.Member]MemberNote{},
+		InstFuncs:    map[string]InstFunc{},
+		TopValues:    map[string]TopValue{},
+		PkgValues:    map[ast.Expr]*ast.Decl{},
+		FuncRefs:     map[ast.Expr]string{},
+		BorrowRead:   map[ast.Expr]bool{},
+		Members:      map[*ast.Member]MemberNote{},
 		Ownership: OwnershipPlan{
 			Decls:  map[any]*DeclOwnership{},
 			Taken:  map[ast.Expr]bool{},
@@ -1078,32 +1076,32 @@ type Checker struct {
 	writeFields map[string][]map[string]bool
 	// writeRecv and writeRecvFields summarize mutations of the implicit receiver (`this`)
 	// in class methods, keyed by the same canonical method key as Writes.
-	writeRecv       map[string]bool
-	writeRecvFields map[string]map[string]bool
-	pureReadLeaf    map[string]bool
-	consts          map[string]bool
-	topVals         map[string]TopValue
-	topFlow         bool
-	liveTop         map[*ast.Decl]bool
-	hoistedDecl     map[*ast.Decl]bool
-	shared          map[string]bool
-	borrowed        map[string]string
-	inTypeTest      bool
-	borrowRead      map[ast.Expr]bool
-	scopes          []scope
-	loopDepth       int
-	finallyDepth    int
-	curFunc         *funcInfo
-	retType         Type
-	imported        map[string]ImportedName
-	packages        map[string]pkgBinding
-	usedPkg         map[string]bool
-	usedGroup       map[string]bool
-	usedImp         map[string]bool
-	covered         map[*ast.Switch]bool
-	fieldOf         map[ast.Expr]Type
-	typeEnv         []map[string]Type
-	pending         []pendingBody
+	writeRecv        map[string]bool
+	writeRecvFields  map[string]map[string]bool
+	pureReadLeaf     map[string]bool
+	consts           map[string]bool
+	topVals          map[string]TopValue
+	topFlow          bool
+	liveTop          map[*ast.Decl]bool
+	hoistedDecl      map[*ast.Decl]bool
+	shared           map[string]bool
+	borrowed         map[string]string
+	inTypeTest       bool
+	borrowRead       map[ast.Expr]bool
+	scopes           []scope
+	loopDepth        int
+	finallyDepth     int
+	curFunc          *funcInfo
+	retType          Type
+	imported         map[string]ImportedName
+	packages         map[string]pkgBinding
+	usedPkg          map[string]bool
+	usedGroup        map[string]bool
+	usedImp          map[string]bool
+	covered          map[*ast.Switch]bool
+	fieldOf          map[ast.Expr]Type
+	typeEnv          []map[string]Type
+	pending          []pendingBody
 	callables        map[string]funcInfo
 	displayPass      bool
 	checkingTemplate bool
@@ -1198,7 +1196,7 @@ func (c *Checker) failRelated(at ast.Pos, related []RelatedInfo, format string, 
 
 // ---- Identifier validation ----
 
-func badName(name string, at ast.Pos) string {
+func badName(name string) string {
 	if lexer.Keywords[name] {
 		return fmt.Sprintf("'%s' is a keyword and cannot be used as an identifier", name)
 	}
@@ -1217,14 +1215,13 @@ func badName(name string, at ast.Pos) string {
 			return fmt.Sprintf("invalid identifier '%s'", name)
 		}
 	}
-	_ = at
 	return ""
 }
 
 func isASCIILetter(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
 
 func (c *Checker) checkName(name string, at ast.Pos) {
-	if msg := badName(name, at); msg != "" {
+	if msg := badName(name); msg != "" {
 		c.fail(at, "%s", msg)
 	}
 }
@@ -2181,10 +2178,6 @@ func (c *Checker) declareKind(name string, t Type, at ast.Pos, node any, by Bind
 	top.names[name] = scopeVar{typ: t, pos: at, node: node, by: by}
 	c.moved[name] = moveInfo{}
 }
-
-var _ = math.Abs
-var _ = strconv.FormatInt
-var _ = strings.HasPrefix
 
 // dedup removes duplicate diagnostics produced when loop bodies are checked across two passes.
 // Related positions are part of the key: two errors with the same primary sentence but different

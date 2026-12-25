@@ -37,8 +37,8 @@ import "neflang.org/nf/internal/x64"
 // for the program.
 const (
 	codeNotNum  = 10012
-	codeRange   = 10013
-	codeNullRef = 10092
+	codeRange   = CodeRange
+	codeNullRef = CodeNullRef
 	tagString   = 6
 	// tagStringRC is the tag passed to @alloc by real string producers. It is distinct
 	// from tagString because tagString doubles as the "compare by text content" mode

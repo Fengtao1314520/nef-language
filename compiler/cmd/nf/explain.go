@@ -26,8 +26,8 @@ type explainReport struct {
 
 type explainSymbol struct {
 	Name        string         `json:"name"`
-	Kind        string         `json:"kind"`      // "local" | "param" | "global" | "const" | "shared"
-	Scope       string         `json:"scope"`     // "<top-level>" or function/method name
+	Kind        string         `json:"kind"`  // "local" | "param" | "global" | "const" | "shared"
+	Scope       string         `json:"scope"` // "<top-level>" or function/method name
 	Type        string         `json:"type"`
 	Ownership   string         `json:"ownership"` // "exclusive" | "system_handle" | "shared_string" | "value"
 	File        string         `json:"file"`

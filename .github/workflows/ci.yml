@@ -27,14 +27,13 @@ jobs:
           go-version-file: compiler/go.mod
           cache-dependency-path: compiler/go.mod
 
-      - name: Check gofmt (non-blocking until P0-4)
+      - name: Check gofmt
         working-directory: compiler
-        continue-on-error: true
         shell: pwsh
         run: |
           $unformatted = gofmt -l .
           if ($unformatted) {
-            Write-Warning "Unformatted files:`n$unformatted"
+            Write-Error "Unformatted files:`n$unformatted"
             exit 1
           }
 
@@ -56,6 +55,5 @@ jobs:
 
       - name: Run full test suite (#V CI/E2E verification)
         working-directory: compiler
-        # Temporarily skip two pre-existing doc/comment tests tracked in P0-1/P0-2.
         # Heap-balance tests enable NEF_HEAP=1 individually via t.Setenv.
-        run: go test -skip '^(TestSpecCodeBlocks|TestCommentsUseTheAgreedTerms)$' ./...
+        run: go test ./...

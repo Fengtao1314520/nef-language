@@ -547,6 +547,7 @@ func cmdBuild(args []string) int {
 		if store != nil {
 			hashes, deps := collectProgramGraph(prog, pk)
 			entryKey := saveProgramModules(store, entry, hashes, deps, nil, nil, nil)
+			// Best-effort cache write: failing to persist must not fail the build.
 			_ = store.SaveBuild(entryKey, filepath.Base(out), exe)
 		}
 	}

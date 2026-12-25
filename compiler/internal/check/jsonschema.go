@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strconv"
 )
 
 const jsonSchemaDraft = "https://json-schema.org/draft/2020-12/schema"
@@ -335,6 +334,3 @@ func (b *schemaBuilder) taggedEnumSchema(t Type) (*orderedObj, error) {
 	obj.set("oneOf", branches)
 	return obj, nil
 }
-
-// Helper to ensure strconv is used if needed; avoid unused import.
-var _ = strconv.Itoa

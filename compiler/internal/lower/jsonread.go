@@ -34,7 +34,7 @@ import (
 )
 
 // codeJsonToValue is the diagnostic for a tree that does not match the requested type.
-const codeJsonToValue = 10115
+const codeJsonToValue = runtime.CodeJsonToValue
 
 // tvGen builds one synthesized `nef.json.to_value.N` helper.
 type tvGen struct {

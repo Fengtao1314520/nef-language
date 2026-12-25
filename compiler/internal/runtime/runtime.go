@@ -46,11 +46,22 @@ import (
 // program to write, and separating the bands keeps anyone from thinking they hit a
 // built-in code.
 const (
-	codeOverflow   = 10021 // integer arithmetic overflow
+	// Exported codes shared between `internal/runtime` and `internal/lower` (single source of truth).
+	CodeUnbox       = 10011 // type mismatch on `as` unbox
+	CodeRange       = 10013 // value out of range for target type (`int`/`byte`)
+	CodeOverflow    = 10021 // integer arithmetic overflow
+	CodeDivZero     = 10022 // integer division or remainder by zero
+	CodeIndex       = 10031 // index out of bounds: same rule for containers and text
+	CodeNoKey       = 10032 // dict has no such key
+	CodeMutate      = 10033 // collection modified during iteration
+	CodeNullRef     = 10092 // null reference dereference
+	CodeJsonToValue = 10115 // JSON tree does not match the requested target type
+
+	codeOverflow   = CodeOverflow
 	codeEmptyRange = 10020 // math.random range is empty
 	codeCell       = 10030 // default error code for the container and string band: currently only the number bytes.allocate takes uses it
-	codeIndex      = 10031 // index out of bounds: same rule for containers and text
-	codeNoKey      = 10032 // dict has no such key
+	codeIndex      = CodeIndex
+	codeNoKey      = CodeNoKey
 	codeNoRoom     = 10091 // cannot get memory from the operating system
 	codeStack      = 10093 // call stack too deep, stack exhausted
 	// The two borrow-table codes: a block that has been lent out cannot be reclaimed on the spot.

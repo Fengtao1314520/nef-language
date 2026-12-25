@@ -26,9 +26,7 @@ func TestSpecCodeBlocks(t *testing.T) {
 	src, err := os.ReadFile(specPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			if _, dirErr := os.Stat(filepath.Join("..", "..", "..", "internaldocs")); os.IsNotExist(dirErr) {
-				t.Skip("this checkout does not have the full spec text (the public repository does not carry it): the ```nf blocks on the site are run through the compiler segment by segment by site/tools-site/check-site.mjs, which is the same thing done on the public side")
-			}
+			t.Skip("this checkout does not have internaldocs/001_SPEC.md (public checkouts verify site ```nf blocks via site/tools-site/check-site.mjs)")
 		}
 		t.Fatalf("cannot read the spec file, so this test is not testing anything: %v", err)
 	}
@@ -52,18 +50,6 @@ func TestSpecCodeBlocks(t *testing.T) {
 		}
 	}
 	t.Logf("%d blocks in total, of which %d are fragments (skipped)", len(blocks), seenFragment)
-}
-
-func filepath_(parts ...string) ([]byte, error) {
-	return os.ReadFile(strings.Join(cleanParts(parts), "/"))
-}
-
-func cleanParts(parts []string) []string {
-	var out []string
-	for _, p := range parts {
-		out = append(out, p)
-	}
-	return out
 }
 
 // specBlocks extracts the contents of every ```nef fenced block.

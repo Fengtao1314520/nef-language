@@ -129,7 +129,9 @@ func sha256Hex(s string) string {
 }
 
 func (s *Store) moduleFile(modPath string) string {
-	return filepath.Join(s.Dir, "modules", sha256Hex(filepath.ToSlash(modPath))+".json")
+	// Partition module cache entries by fingerprint so alternating between
+	// `nf check`, `nf check --lint`, and `nf build` does not overwrite each other's files.
+	return filepath.Join(s.Dir, "modules", s.Fingerprint, sha256Hex(filepath.ToSlash(modPath))+".json")
 }
 
 func (s *Store) buildMetaFile(entryKey, originalFilename string) string {

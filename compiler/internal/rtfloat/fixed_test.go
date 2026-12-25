@@ -19,6 +19,9 @@ import (
 // TestFixedMatchesBigReference is the "blueprint and reference implementation match value by
 // value" test.
 func TestFixedMatchesBigReference(t *testing.T) {
+	if testing.Short() {
+		t.Skip("exhaustive fixed-point test skipped in -short mode")
+	}
 	bad := 0
 	for _, v := range sampleValues(100000) {
 		want := rtfloat.Shortest(v)
@@ -42,6 +45,9 @@ func TestFixedMatchesBigReference(t *testing.T) {
 // these positions expand to the longest in decimal, and the neighbor gaps differ from elsewhere;
 // almost all the corners of the shortest round-trip are squeezed here.
 func TestFixedOnEveryPowerOfTwo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("exhaustive power-of-two test skipped in -short mode")
+	}
 	n := 0
 	for e := -1074; e <= 1023; e++ {
 		v := math.Ldexp(1, e)
@@ -81,6 +87,9 @@ func TestFixedOnEveryPowerOfTwo(t *testing.T) {
 // TestFixedOnSubnormals walks the subnormal region on its own: there is no implicit leading bit
 // there, and neighbor spacing differs from the normal region, making it easy to get ties-to-even wrong.
 func TestFixedOnSubnormals(t *testing.T) {
+	if testing.Short() {
+		t.Skip("exhaustive subnormal test skipped in -short mode")
+	}
 	for i := uint64(1); i < 1<<12; i++ {
 		v := math.Float64frombits(i)
 		if got, want := mustFixed(t, v), rtfloat.Shortest(v); got != want {

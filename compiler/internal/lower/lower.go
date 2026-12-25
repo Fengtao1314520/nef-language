@@ -25,7 +25,6 @@ package lower
 import (
 	"fmt"
 	"math"
-	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,16 +49,17 @@ const releaseTopFn = "nef.release_top"
 // frame-cleanup chain node (`runtime.hnd*`: landing PC, rbp, rsp, prev link, kind).
 const recordSlots = 5
 
-// Built-in runtime error codes (>= 10000; 0..9999 are reserved for user error codes).
+// Built-in runtime error codes (>= 10000; 0..9999 are reserved for user error codes),
+// sourced from `internal/runtime` to avoid duplicating literals across packages.
 const (
-	codeUnbox    = 10011 // Type mismatch on `as` unbox
-	codeRange    = 10013 // Value out of range for `byte` (`as byte`, `byte` `++`/`--`)
-	codeOverflow = 10021 // Signed 64-bit integer overflow or invalid shift count
-	codeDivZero  = 10022 // Integer division or remainder by zero
-	codeIndex    = 10031 // Subscript or slice index out of bounds
-	codeKey      = 10032 // Missing dictionary key
-	codeMutate   = 10033 // Collection modified during `for ... in` iteration
-	codeNull     = 10092 // Null reference dereference
+	codeUnbox    = runtime.CodeUnbox    // Type mismatch on `as` unbox
+	codeRange    = runtime.CodeRange    // Value out of range for `byte` (`as byte`, `byte` `++`/`--`)
+	codeOverflow = runtime.CodeOverflow // Signed 64-bit integer overflow or invalid shift count
+	codeDivZero  = runtime.CodeDivZero  // Integer division or remainder by zero
+	codeIndex    = runtime.CodeIndex    // Subscript or slice index out of bounds
+	codeKey      = runtime.CodeNoKey    // Missing dictionary key
+	codeMutate   = runtime.CodeMutate   // Collection modified during `for ... in` iteration
+	codeNull     = runtime.CodeNullRef  // Null reference dereference
 )
 
 // builtinMsg maps built-in error codes emitted directly by lowered IR to their runtime
@@ -5573,43 +5573,176 @@ func (c *fc) stmt(s ast.Stmt) error {
 	return c.atError(s.Where(), "unsupported statement %T", s)
 }
 
-// astUsesName reports whether any name node inside the given AST list spells name.
+// astUsesName reports whether any unshadowed name reference inside nodes spells name.
 // It guards the caught message: when the catch body keeps referring to it, the handle
 // must outlive this scope's normal cleanup (a rethrow reads it after that cleanup).
 func astUsesName(nodes []ast.Stmt, name string) bool {
 	for _, s := range nodes {
-		if astValueUsesName(reflect.ValueOf(s), name) {
+		if stmtUsesName(s, name) {
 			return true
 		}
 	}
 	return false
 }
 
-func astValueUsesName(v reflect.Value, name string) bool {
-	if !v.IsValid() {
+func stmtUsesName(s ast.Stmt, name string) bool {
+	if s == nil {
 		return false
 	}
-	switch v.Kind() {
-	case reflect.Interface, reflect.Ptr:
-		if v.IsNil() {
-			return false
+	switch x := s.(type) {
+	case *ast.Decl:
+		return exprUsesName(x.Value, name)
+	case *ast.Assign:
+		return exprUsesName(x.Target, name) || exprUsesName(x.Value, name)
+	case *ast.Incdec:
+		return exprUsesName(x.What, name)
+	case *ast.ExprStmt:
+		return exprUsesName(x.E, name)
+	case *ast.If:
+		for i, cond := range x.Conds {
+			if exprUsesName(cond, name) || stmtsUseNameWithShadow(x.Bodies[i], name) {
+				return true
+			}
 		}
-		if n, ok := v.Interface().(*ast.Name); ok && n.Text == name {
+		return x.HasElse && stmtsUseNameWithShadow(x.Else, name)
+	case *ast.While:
+		return exprUsesName(x.Cond, name) || stmtsUseNameWithShadow(x.Body, name)
+	case *ast.For:
+		if exprUsesName(x.From, name) || exprUsesName(x.Until, name) || exprUsesName(x.Iter, name) {
 			return true
 		}
-		return astValueUsesName(v.Elem(), name)
-	case reflect.Struct:
-		for i := 0; i < v.NumField(); i++ {
-			if astValueUsesName(v.Field(i), name) {
+		if x.Var != nil && x.Var.NameText == name {
+			return false
+		}
+		return stmtsUseNameWithShadow(x.Body, name)
+	case *ast.Switch:
+		if exprUsesName(x.Head, name) {
+			return true
+		}
+		for _, cs := range x.Cases {
+			for _, l := range cs.Labels {
+				if exprUsesName(l, name) {
+					return true
+				}
+			}
+			shadowed := false
+			if cs.Pattern != nil {
+				for _, b := range cs.Pattern.Bindings {
+					if b.NameText == name {
+						shadowed = true
+						break
+					}
+				}
+			}
+			if !shadowed && stmtsUseNameWithShadow(cs.Body, name) {
 				return true
 			}
 		}
-	case reflect.Slice, reflect.Array:
-		for i := 0; i < v.Len(); i++ {
-			if astValueUsesName(v.Index(i), name) {
+		return false
+	case *ast.Return:
+		return exprUsesName(x.Val, name)
+	case *ast.Try:
+		if stmtsUseNameWithShadow(x.Body, name) {
+			return true
+		}
+		if x.HasCatch {
+			shadowed := x.CodeName == name || x.MsgName == name || x.AtName == name || x.TraceName == name
+			if !shadowed && stmtsUseNameWithShadow(x.Catch, name) {
 				return true
 			}
 		}
+		return x.HasFinally && stmtsUseNameWithShadow(x.Finally, name)
+	case *ast.Break, *ast.Continue:
+		return false
+	}
+	return false
+}
+
+// stmtsUseNameWithShadow stops scanning a block once a local declaration shadows name.
+func stmtsUseNameWithShadow(stmts []ast.Stmt, name string) bool {
+	for _, s := range stmts {
+		if stmtUsesName(s, name) {
+			return true
+		}
+		if d, ok := s.(*ast.Decl); ok && d.NameText == name {
+			return false
+		}
+	}
+	return false
+}
+
+func exprUsesName(e ast.Expr, name string) bool {
+	if e == nil {
+		return false
+	}
+	switch x := e.(type) {
+	case *ast.Name:
+		return x.Text == name
+	case *ast.Binary:
+		return exprUsesName(x.Left, name) || exprUsesName(x.Right, name)
+	case *ast.Unary:
+		return exprUsesName(x.What, name)
+	case *ast.Take:
+		return exprUsesName(x.What, name)
+	case *ast.Convert:
+		return exprUsesName(x.What, name)
+	case *ast.Test:
+		return exprUsesName(x.What, name)
+	case *ast.Call:
+		if exprUsesName(x.Callee, name) {
+			return true
+		}
+		for _, a := range x.Args {
+			if exprUsesName(a, name) {
+				return true
+			}
+		}
+		return false
+	case *ast.Index:
+		return exprUsesName(x.What, name) || exprUsesName(x.At, name)
+	case *ast.Member:
+		return exprUsesName(x.What, name)
+	case *ast.StructLit:
+		for _, f := range x.Fields {
+			if exprUsesName(f.Value, name) {
+				return true
+			}
+		}
+		return false
+	case *ast.New:
+		for _, f := range x.Fields {
+			if exprUsesName(f.Value, name) {
+				return true
+			}
+		}
+		return false
+	case *ast.ListLit:
+		for _, item := range x.Items {
+			if exprUsesName(item, name) {
+				return true
+			}
+		}
+		return false
+	case *ast.MapLit:
+		for _, pair := range x.Pairs {
+			if exprUsesName(pair.Key, name) || exprUsesName(pair.Value, name) {
+				return true
+			}
+		}
+		return false
+	case *ast.SetLit:
+		for _, item := range x.Items {
+			if exprUsesName(item, name) {
+				return true
+			}
+		}
+		return false
+	case *ast.Throw:
+		return exprUsesName(x.Code, name) || exprUsesName(x.Msg, name)
+	case *ast.Exit:
+		return exprUsesName(x.Code, name) || exprUsesName(x.Msg, name)
+	case *ast.Lit:
+		return false
 	}
 	return false
 }

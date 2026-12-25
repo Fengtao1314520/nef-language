@@ -171,29 +171,34 @@ func fromCachedPtrDiags(list []cache.CachedDiag) []*check.Error {
 func saveProgramModules(store *cache.Store, entry string, hashes map[string]string, deps map[string][]string,
 	errs, checkWarns []check.Error, lintWarns []*check.Error) string {
 	tkeys := cache.ComputeTransitiveKeys(hashes, deps, store.Fingerprint)
-	probe, _ := store.ProbeModules(hashes, deps)
-	missSet := map[string]bool{}
-	for _, m := range probe.Misses {
-		missSet[m] = true
-	}
 	entryNorm := filepath.ToSlash(entry)
-	// Always ensure the entry module records the latest program-level diagnostics when anything missed.
-	if !probe.AllHit {
-		missSet[entryNorm] = true
+	mods := make([]string, 0, len(hashes))
+	for m := range hashes {
+		mods = append(mods, m)
 	}
-	for m := range missSet {
-		ent := &cache.ModuleEntry{
-			Path:          m,
-			ContentHash:   hashes[m],
-			Deps:          deps[m],
-			TransitiveKey: tkeys[m],
+	sort.Strings(mods)
+
+	for _, m := range mods {
+		ent, ok := store.LoadModule(m)
+		hit := ok && ent.ContentHash == hashes[m] && ent.TransitiveKey == tkeys[m]
+		if hit && m != entryNorm {
+			continue
 		}
-		if m == entryNorm {
-			ent.CheckErrors = toCachedDiags(errs)
-			ent.CheckWarnings = toCachedDiags(checkWarns)
-			ent.LintWarnings = toCachedPtrDiags(lintWarns)
+		if !hit || m == entryNorm {
+			out := &cache.ModuleEntry{
+				Path:          m,
+				ContentHash:   hashes[m],
+				Deps:          deps[m],
+				TransitiveKey: tkeys[m],
+			}
+			if m == entryNorm {
+				out.CheckErrors = toCachedDiags(errs)
+				out.CheckWarnings = toCachedDiags(checkWarns)
+				out.LintWarnings = toCachedPtrDiags(lintWarns)
+			}
+			// Best-effort cache write: failing to persist must not fail compilation.
+			_ = store.SaveModule(out)
 		}
-		_ = store.SaveModule(ent)
 	}
 	return tkeys[entryNorm]
 }

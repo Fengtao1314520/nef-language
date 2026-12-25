@@ -84,12 +84,24 @@ func TestIncrementalCacheProjectVsSingleFileAndParity(t *testing.T) {
 		t.Fatalf("cached build PE bytes differ from --no-cache full build (%d vs %d bytes)", len(b1), len(b2))
 	}
 
-	// Corrupt a module cache JSON file -> cmdCheck falls back cleanly and succeeds.
-	modEntries, err := os.ReadDir(filepath.Join(cacheDir, "modules"))
-	if err != nil || len(modEntries) == 0 {
-		t.Fatalf("expected module cache files in .nf-cache/modules")
+	// Alternating check -> build -> check must keep separate fingerprint subdirectories so
+	// neither command overwrites the other's module cache entries.
+	fpDirs, err := os.ReadDir(filepath.Join(cacheDir, "modules"))
+	if err != nil || len(fpDirs) < 2 {
+		t.Fatalf("expected separate fingerprint subdirectories in .nf-cache/modules after check+build, got %v (err=%v)", fpDirs, err)
 	}
-	corruptTarget := filepath.Join(cacheDir, "modules", modEntries[0].Name())
+
+	// Corrupt a module cache JSON file -> cmdCheck falls back cleanly and succeeds.
+	var corruptTarget string
+	_ = filepath.WalkDir(filepath.Join(cacheDir, "modules"), func(p string, d os.DirEntry, werr error) error {
+		if werr == nil && !d.IsDir() && filepath.Ext(p) == ".json" && corruptTarget == "" {
+			corruptTarget = p
+		}
+		return nil
+	})
+	if corruptTarget == "" {
+		t.Fatalf("expected module cache JSON files under .nf-cache/modules")
+	}
 	if err := os.WriteFile(corruptTarget, []byte("<<<not-json>>>"), 0o644); err != nil {
 		t.Fatal(err)
 	}

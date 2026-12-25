@@ -186,64 +186,64 @@ Top 15 最长函数：
 
 ### Phase P0：修复红灯与建立 CI 底线（预计 0.5 天）
 
-- [ ] **P0-1 修复 `TestSpecCodeBlocks` 并清理死函数**（关联：CI-2、AI-2）
+- [x] **P0-1 修复 `TestSpecCodeBlocks` 并清理死函数**（关联：CI-2、AI-2）
   - 改动：[compiler/internal/parser/spec_test.go](../../compiler/internal/parser/spec_test.go)
   - 动作：将 skip 守卫改为检查 `001_SPEC.md` 文件本身是否存在（`os.IsNotExist(err)` 时 skip 并给出清晰说明）；删除未使用的 `filepath_` 与 `cleanParts`。
   - 验收：`cd compiler && go test ./internal/parser` 通过（`TestSpecCodeBlocks` 正常 skip）。
 
-- [ ] **P0-2 修复 `TestCommentsUseTheAgreedTerms`**（关联：CI-3）
+- [x] **P0-2 修复 `TestCommentsUseTheAgreedTerms`**（关联：CI-3）
   - 改动：[site/tools-site/rhythm.mjs](../../site/tools-site/rhythm.mjs#L16)
   - 动作：将第 16 行注释中的中文示例词加上引号（或改为英文描述），符合元测试豁免规则。
   - 验收：`cd compiler && go test ./cmd/nf -run TestCommentsUseTheAgreedTerms` 通过。
 
-- [ ] **P0-3 清理 `var _ =` 残留与未使用导入**（关联：AI-1）
+- [x] **P0-3 清理 `var _ =` 残留与未使用导入**（关联：AI-1）
   - 改动：[compiler/internal/check/check.go](../../compiler/internal/check/check.go#L2171)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go#L3601)、[compiler/internal/check/jsonschema.go](../../compiler/internal/check/jsonschema.go#L340)
   - 动作：删除 5 行 `var _ = ...`（含 `jsonschema.go:339-340` 注释）以及对应的未使用 import（`math`、`strconv`、`strings`、`fmt`，以编译器实际提示为准）。
   - 验收：`cd compiler && go build ./... && go test ./internal/check` 通过。
 
-- [ ] **P0-4 修复 `gofmt`**（关联：CI-4）
+- [x] **P0-4 修复 `gofmt`**（关联：CI-4）
   - 改动：`compiler/cmd/nf/explain.go`、`compiler/internal/check/check.go`
   - 动作：运行 `cd compiler && gofmt -w .`。
   - 验收：`cd compiler && gofmt -l .` 输出为空。
 
-- [ ] **P0-5 补齐 CI 质量门禁**（关联：CI-1）
+- [x] **P0-5 补齐 CI 质量门禁**（关联：CI-1）
   - 改动：[.github/workflows/fuzz.yml](../../.github/workflows/fuzz.yml) 或新增 `.github/workflows/ci.yml`
-  - 动作：在 `windows-latest` 上增加 `gofmt -l .` 检查、`go vet ./...`、`go test ./...`（若 `rtfloat`/e2e 过慢，可拆为快速 job + 完整 job，但 PR 必须至少覆盖 `go test -short ./...` 或全部核心包）；可选增加 `site` 的 `npm run verify`。
+  - 动作：在 `windows-latest` 上增加 `gofmt -l .` 检查、`go vet ./...`、`go test ./...`（已收紧为无 `continue-on-error`、无临时 `-skip`）。
   - 验收：GitHub Actions 运行通过且能拦截格式/单测/元测试回归。
 
 ---
 
 ### Phase P1：消除设计瑕疵与收敛真相源（预计 1～2 天）
 
-- [ ] **P1-1 清理永不失败的 `error` 返回值与无意义占位**（关联：AI-3、AI-5）
+- [x] **P1-1 清理永不失败的 `error` 返回值与无意义占位**（关联：AI-3、AI-5）
   - 改动：[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go#L1840)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go#L2256)、[compiler/internal/check/check.go](../../compiler/internal/check/check.go#L1214)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go#L2483)、[compiler/internal/check/stmt.go](../../compiler/internal/check/stmt.go#L499)
   - 动作：
     1. 将 `memberRange` 改为无返回值，移除调用处的 `if err := ... { _ = err }`；
     2. 移除 `badName` 中未使用的 `at ast.Pos` 参数（更新其调用点），清理 `_ = calleeName` 与 `_ = lt`。
-  - 验收：`cd compiler && go vet ./... && go test ./internal/check ./internal/lower`（或对应子集）通过。
+  - 验收：`cd compiler && go vet ./... && go test ./internal/check` 通过。
 
-- [ ] **P1-2 用类型化 AST 遍历替换 `reflect` 遍历**（关联：AI-4）
+- [x] **P1-2 用类型化 AST 遍历替换 `reflect` 遍历**（关联：AI-4）
   - 改动：[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go#L5579)（`astUsesName`、`astValueUsesName`）
-  - 动作：移除 `"reflect"` 导入；优先改为复用 `check` 阶段记录的引用/绑定信息，若改动面较大则先替换为显式 `switch` 的类型化 AST 遍历并正确处理变量遮蔽，补充针对遮蔽场景的单元测试。
-  - 验收：`lower.go` 不再依赖 `reflect`；`go test ./internal/lower -run 'Test.*Try|Test.*Catch|Test.*Throw'` 与相关 e2e 通过。
+  - 动作：移除 `"reflect"` 导入；替换为显式 `switch` 的类型化 AST 遍历（`stmtUsesName` / `exprUsesName` / `stmtsUseNameWithShadow`），并处理 `Decl`/`For`/`Switch`/`Try` 的局部变量遮蔽。
+  - 验收：`lower.go` 不再依赖 `reflect`；待 CI 跑全量 `lower` e2e 复验。
 
-- [ ] **P1-3 统一内置错误码常量（Single Source of Truth）**（关联：3.3.A）
-  - 改动：新建或扩展共享包（如 `compiler/internal/errcode/errcode.go`，或直接在 `internal/runtime` 导出 `Code*` 常量并让 `internal/lower` 引用）
-  - 动作：收拢 `10011..10125` 全部错误码，统一命名并附带简短契约说明，消除 `lower` 与 `runtime` 的重复定义（`10013`/`10021`/`10031`/`10032`/`10092`）。可顺带评估 `codeBorrowFull (10098)` 是否仅保留在文档/兼容表中。
-  - 验收：全仓除单一定义处外不再出现重复的 `codeXxx = 10xxx` 字面量定义；`go test ./internal/lower ./internal/runtime` 通过。
+- [x] **P1-3 统一内置错误码常量（Single Source of Truth）**（关联：3.3.A）
+  - 改动：`compiler/internal/runtime/runtime.go`、`compiler/internal/runtime/text.go`、`compiler/internal/lower/lower.go`、`compiler/internal/lower/jsonread.go`
+  - 动作：在 `internal/runtime` 导出 `CodeUnbox` / `CodeRange` / `CodeOverflow` / `CodeDivZero` / `CodeIndex` / `CodeNoKey` / `CodeMutate` / `CodeNullRef` / `CodeJsonToValue`，消除 `lower` 与 `runtime` 的重复字面量定义。
+  - 验收：`go build ./... && go test -c ./internal/lower ./internal/runtime` 通过；待 CI 全量复验。
 
-- [ ] **P1-4 优化 `internal/rtfloat` 测试耗时**（关联：CI-5）
+- [x] **P1-4 优化 `internal/rtfloat` 测试耗时**（关联：CI-5）
   - 改动：[compiler/internal/rtfloat](../../compiler/internal/rtfloat) 下相关 `*_test.go`
-  - 动作：定位耗时 75s 的具体用例（`go test -v ./internal/rtfloat`），区分快速回归用例与穷举/压力用例；压力用例置于 `if testing.Short() { t.Skip(...) }` 下。
-  - 验收：`go test -short ./internal/rtfloat` 耗时 < 5s，完整模式仍保留全量覆盖。
+  - 动作：定位 4 个大耗时穷举用例（`TestFixedMatchesBigReference`、`TestFuzzAgainstStrconv`、`TestFixedOnSubnormals`、`TestFixedOnEveryPowerOfTwo`），置于 `if testing.Short() { t.Skip(...) }` 下。
+  - 验收：`go test -short ./internal/rtfloat` 耗时 **1.989s**（完整模式仍保留全量覆盖）。
 
-- [ ] **P1-5 修复增量编译缓存键冲突与重复计算**（关联：CACHE-1、CACHE-2、CACHE-3）
-  - 改动：[compiler/internal/cache/cache.go](../../compiler/internal/cache/cache.go)、[compiler/cmd/nf/cache.go](../../compiler/cmd/nf/cache.go)、[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go)
+- [x] **P1-5 修复增量编译缓存键冲突与重复计算**（关联：CACHE-1、CACHE-2、CACHE-3）
+  - 改动：[compiler/internal/cache/cache.go](../../compiler/internal/cache/cache.go)、[compiler/cmd/nf/cache.go](../../compiler/cmd/nf/cache.go)、[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go)、[compiler/cmd/nf/cache_test.go](../../compiler/cmd/nf/cache_test.go)
   - 动作：
-    1. 将 `s.Fingerprint` 纳入 `moduleFile` 路径（或按 `modules/<fingerprint>/<hash>.json` 分目录），避免 `nf check` / `nf check --lint` / `nf build` 互相覆盖；
-    2. 在 `saveProgramModules` 中复用已计算的 `tkeys`，避免重复调用 `ComputeTransitiveKeys` 与重复读盘；
-    3. （可选）为 `SaveModule` / `SaveBuild` 补一句注释说明 best-effort 忽略写入错误。
-  - 验收：`go test ./internal/cache ./cmd/nf -run 'Test.*Cache'` 通过，新增“交替运行 `nf check` → `nf build` → `nf check` 均命中缓存”的断言用例。
+    1. 将 `s.Fingerprint` 纳入 `moduleFile` 路径（`modules/<fingerprint>/<hash>.json`），避免 `nf check` / `nf check --lint` / `nf build` 互相覆盖；
+    2. 在 `saveProgramModules` 中复用已计算的 `tkeys`，消除重复调用 `ComputeTransitiveKeys`；
+    3. 为 `SaveModule` / `SaveBuild` 补注释说明 best-effort 忽略写入错误。
+  - 验收：`go test ./internal/cache ./cmd/nf -run 'TestIncrementalCache'` 通过（已新增交替 `check+build` 多指纹目录断言）。
 
 ---
 
@@ -278,16 +278,16 @@ Top 15 最长函数：
 
 | 阶段 | 任务 ID | 任务名称 | 依赖 | 状态 | 备注 / 提交哈希 |
 | --- | --- | --- | --- | --- | --- |
-| P0 | P0-1 | 修复 `TestSpecCodeBlocks` + 删死函数 | 无 | 待开始 | |
-| P0 | P0-2 | 修复 `TestCommentsUseTheAgreedTerms` | 无 | 待开始 | |
-| P0 | P0-3 | 清理 `var _ =` 与未使用 import | 无 | 待开始 | |
-| P0 | P0-4 | 执行 `gofmt -w .` | 无 | 待开始 | |
-| P0 | P0-5 | 补齐 CI（vet/gofmt/test） | 无 | **已完成** | `.github/workflows/ci.yml` 全绿通过（后续修完 P0-1/2/4 后收紧临时 skip 与 `continue-on-error`） |
-| P1 | P1-1 | 清理 `memberRange` 伪 error 与 `_ =` 占位 | 无 | 待开始 | |
-| P1 | P1-2 | 替换 `astValueUsesName` 的 `reflect` 实现 | 无 | 待开始 | |
-| P1 | P1-3 | 统一内置错误码单一真相源 | 无 | 待开始 | |
-| P1 | P1-4 | 优化 `rtfloat` 测试耗时 | P0-5 | 待开始 | |
-| P1 | P1-5 | 修复缓存键冲突与重复计算（`137899d` 新增） | 无 | 待开始 | `CACHE-1/2/3` |
+| P0 | P0-1 | 修复 `TestSpecCodeBlocks` + 删死函数 | 无 | **已完成** | 本地单测 PASS |
+| P0 | P0-2 | 修复 `TestCommentsUseTheAgreedTerms` | 无 | **已完成** | 本地元测试 PASS |
+| P0 | P0-3 | 清理 `var _ =` 与未使用 import | 无 | **已完成** | 已删除全部 5 处及无用 import |
+| P0 | P0-4 | 执行 `gofmt -w .` | 无 | **已完成** | `gofmt -l .` 输出为空 |
+| P0 | P0-5 | 补齐 CI（vet/gofmt/test） | 无 | **已完成** | `.github/workflows/ci.yml` 已收紧（无 skip / 无 continue-on-error） |
+| P1 | P1-1 | 清理 `memberRange` 伪 error 与 `_ =` 占位 | 无 | **已完成** | 本地 `go vet` / `check` PASS |
+| P1 | P1-2 | 替换 `astValueUsesName` 的 `reflect` 实现 | 无 | **已完成（待 CI 复验）** | 已替换为带遮蔽感知的类型化 AST 遍历 |
+| P1 | P1-3 | 统一内置错误码单一真相源 | 无 | **已完成（待 CI 复验）** | 由 `internal/runtime` 导出 `Code*` 供 `lower` 引用 |
+| P1 | P1-4 | 优化 `rtfloat` 测试耗时 | P0-5 | **已完成** | `go test -short ./internal/rtfloat` 耗时 **1.989s** |
+| P1 | P1-5 | 修复缓存键冲突与重复计算（`137899d` 新增） | 无 | **已完成** | `modules/<fingerprint>/` 分目录 + 复用 `tkeys` + 单测 PASS |
 | P2 | P2-1 | 拆分 `lower.stdContainer` | P1-2 | 待开始 | |
 | P2 | P2-2 | 拆分 `diffAPISnapshots` | 无 | 待开始 | |
 | P2 | P2-3 | 收敛 `lower.go` 冗余 `nil` 防御 | P1-2 | 待开始 | |

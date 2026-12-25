@@ -495,8 +495,7 @@ func (c *Checker) switchStmt(s *ast.Switch) {
 			if !c.labelIsConstant(l) {
 				c.fail(l.Where(), "switch case label must be a literal, const, or enum member")
 			}
-			lt := c.exprExpected(l, head)
-			_ = lt
+			c.exprExpected(l, head)
 			key := labelKey(l)
 			if seen[key] {
 				c.fail(l.Where(), "duplicate switch case label")

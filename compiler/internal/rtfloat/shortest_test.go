@@ -96,6 +96,9 @@ func TestSpecifiedShapes(t *testing.T) {
 // float64 values must each round-trip, carry a decimal point, and match strconv's shortest form
 // TestFuzzAgainstStrconv runs before lowering to machine code: one hundred thousand random float64 values must each round-trip, carry a decimal point, and match the shortest strconv form digit for digit; checking these separately misses errors that merely look right.
 func TestFuzzAgainstStrconv(t *testing.T) {
+	if testing.Short() {
+		t.Skip("100k random float comparison skipped in -short mode")
+	}
 	for _, v := range sampleValues(100000) {
 		got := rtfloat.Shortest(v)
 		back, err := strconv.ParseFloat(got, 64)

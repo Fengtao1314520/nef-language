@@ -238,7 +238,7 @@ connect("example.com", timeout:10000, secure:true)
 | 8 | 带数据枚举与 `switch` 穷尽匹配 | P0 规格 | 高 | +0（复用 `enum`/`switch`） | **已完成** | 状态建模与类型化数据的核心底座；`TestTaggedEnumE2E*` 已通过 CI（含修复 `tagPath` 泄漏） |
 | 9 | 进程参数列表、超时与逐行读文件 | P0 | 中 | +0 | **已完成** | 补齐基础系统 I/O，同时按跨平台语义预留接口 |
 | 10 | 工程入口与依赖复现 | P0 | 中 | +0 | **已完成** | 支撑多人协作与离线可重复构建 |
-| 11 | 公共 API 导出、所有权解释与资源检查 | P0 设计 | 中至高 | +0 | **工具与规格已完成（泄漏运行期待实施）** | `nf api`/`api diff`/`nf explain`/`nf doc` 与[资源泄漏规格卡](./resource_leak_spec.md)已落地；运行期句柄计数待实现 |
+| 11 | 公共 API 导出、所有权解释与资源检查 | P0 设计 | 中至高 | +0 | **已完成** | `nf api`/`api diff`/`nf explain`/`nf doc`、[资源泄漏规格卡](./resource_leak_spec.md)与 `NEF_LEAK_REPORT=1` 五类原子句柄计数已落地并经 `windows-latest` CI 全绿验收（同步修复 `reclaimable` 漏 `FileReader`/`HttpStream` 泄漏） |
 | 12 | `runtime` 按需裁剪与 IR 局部优化 | P1 | 中至高 | +0 | **裁剪已完成（IR 优化待实施）** | 按 `@routine` 裁剪并经 `windows-latest` 全量运行期回归通过（`hello` PE 缩至 25.6 KB，剔除未用 DLL）；IR 局部优化待实施 |
 | 13 | 字符串插值与单接口泛型约束 | P1 | 中至高 | +0 | **已完成** | `<T:Interface>` 语法/检查/LSP 与 `$"..."` 字符串插值（词法/语法/检查/降级/零泄漏 E2E）均已通过 `windows-latest` CI 全绿验收 |
 | 14 | JSON 字段映射与结构描述导出 | P1 | 中 | +0 | **已完成** | 通用 `@` 注解、`@json("wire_name")`/`skip`/`allow_extra`、可选字段、纯整数枚举严格校验、`json.schema<T>()` 与 `nf schema` 已落地并通过真 `.exe` 往返 E2E（CI 全绿） |

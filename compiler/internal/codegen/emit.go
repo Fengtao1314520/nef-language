@@ -130,6 +130,7 @@ func reachableIRFuncs(p *ir.Prog) []*ir.Func {
 // Emit turns the whole program into machine code and returns the entry point's offset
 // inside the code section.
 func Emit(p *ir.Prog, l *Linker, d *DataLayout) (int, error) {
+	ir.Optimize(p)
 	funcs := reachableIRFuncs(p)
 	e := &em{l: l, a: l.Asm(), d: d, fn: map[string]x64.Label{}, lab: map[key]x64.Label{}}
 	// User code starts at offset 0; the anchor label marks the first byte so that call-trace

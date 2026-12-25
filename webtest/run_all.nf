@@ -102,14 +102,14 @@ method collect(target_dir:string, stem_name:string) {
             let title:string = text_of(doc["case"])
             let why:string = text_of(doc["msg"])
             let note:string = stem_name + " / " + title + "：" + why
-            fail_notes.add(note)
+            fail_notes.add(take note)
         }
         let cut:string = row.slice(1, length(row))
         let quoted:string = text.escape_json(stem_name)
         let merged:string = "{\"file\":\"" + quoted + "\"," + cut
-        all_rows.add(merged)
+        all_rows.add(take merged)
     }
-    ran.add(stem_name)
+    ran.add(take stem_name)
 }
 
 if (!file.exists(cases_dir)) {
@@ -153,7 +153,7 @@ console.print(tally)
 for (note:string in fail_notes) {
     console.print("  x " + note)
 }
-all_rows.add(tally)
+all_rows.add(take tally)
 file.write(out_root + "/all.jsonl", text.join(all_rows, "\n") + "\n")
 file.write(out_root + "/all.txt", text.join(all_rows, "\n") + "\n")
 console.print("报告 " + out_root + "/all.jsonl")

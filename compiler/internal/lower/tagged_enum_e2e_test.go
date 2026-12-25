@@ -38,8 +38,9 @@ console.print("ok")
 	if out != "7 unwind\nok" {
 		t.Fatalf("got %q, want \"7 unwind\\nok\"", out)
 	}
-	if cols[2] != 0 {
-		t.Fatalf("tagged enum overwrite/unwind leaked heap blocks: live=%d (cols=%v)", cols[2], cols)
+	// The first throw lazily allocates a persistent 512-byte StTraceRows buffer (64 * 8 bytes).
+	if cols[2] != 0 && !(cols[2] == 1 && cols[3] == 512) {
+		t.Fatalf("tagged enum overwrite/unwind leaked heap blocks: live=%d bytes=%d (cols=%v)", cols[2], cols[3], cols)
 	}
 }
 
@@ -120,7 +121,7 @@ method roundTrip() {
     }
     let bads:list<string> = [
         "{\"tag\":\"Unknown\"}",
-        "{\"tag\":\"Failed\",\"code\":500}",
+        "{\"tag\":\"Failed\",\"message\":\"x\"}",
         "{\"tag\":\"Failed\",\"code\":\"bad\",\"message\":\"x\"}",
         "{\"tag\":\"Pending\",\"extra\":1}",
         "[1,2,3]"
@@ -148,7 +149,8 @@ roundTrip()
 		lines[2] != "P" || lines[3] != "500 timeout" || lines[4] != "5" {
 		t.Fatalf("unexpected flat JSON output:\n%s", out)
 	}
-	if cols[2] != 0 {
-		t.Fatalf("flat JSON round-trip/rejection leaked heap blocks: live=%d (cols=%v)", cols[2], cols)
+	// The first throw lazily allocates a persistent 512-byte StTraceRows buffer (64 * 8 bytes).
+	if cols[2] != 0 && !(cols[2] == 1 && cols[3] == 512) {
+		t.Fatalf("flat JSON round-trip/rejection leaked heap blocks: live=%d bytes=%d (cols=%v)", cols[2], cols[3], cols)
 	}
 }

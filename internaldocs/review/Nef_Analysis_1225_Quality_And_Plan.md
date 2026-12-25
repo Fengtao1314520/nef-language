@@ -282,7 +282,7 @@ Top 15 最长函数：
 | P0 | P0-2 | 修复 `TestCommentsUseTheAgreedTerms` | 无 | 待开始 | |
 | P0 | P0-3 | 清理 `var _ =` 与未使用 import | 无 | 待开始 | |
 | P0 | P0-4 | 执行 `gofmt -w .` | 无 | 待开始 | |
-| P0 | P0-5 | 补齐 CI（vet/gofmt/test） | P0-1~4 | 待开始 | 建议 P0-1~4 绿灯后立即开启 |
+| P0 | P0-5 | 补齐 CI（vet/gofmt/test） | 无 | **已落地（验证中）** | `.github/workflows/ci.yml` 已上线跑通 `#14`/`#16`/`runtime` 等 |
 | P1 | P1-1 | 清理 `memberRange` 伪 error 与 `_ =` 占位 | 无 | 待开始 | |
 | P1 | P1-2 | 替换 `astValueUsesName` 的 `reflect` 实现 | 无 | 待开始 | |
 | P1 | P1-3 | 统一内置错误码单一真相源 | 无 | 待开始 | |
@@ -302,3 +302,29 @@ Top 15 最长函数：
 2. **第 2 次提交（守门）**：完成 **P0-5**，锁住回归基线，防止后续 AI 或人工提交再次引入静默失败。
 3. **第 3～5 次提交（去债）**：独立推进 **P1-1**、**P1-2**、**P1-3**，每项保持单一目的、可独立回滚。
 4. **后续迭代（拆分）**：在修改相关模块时顺手推进 **P2-1 ～ P2-5**，避免为拆分而拆分造成无谓的合并冲突。
+
+---
+
+## 7. GitHub Actions CI 首次全量实测与修复记录（2026-12-25）
+
+通过新建 [.github/workflows/ci.yml](../../.github/workflows/ci.yml) 在 `windows-latest` 上跑通真实 `.exe` E2E（已累计运行 `51713740210`、`51715452021` 等多轮）：
+
+### 7.1 已确认全部通过的包与特性
+- `internal/runtime`（2.6s）、`internal/ls`、`internal/parser`、`internal/pe`、`internal/pkgfmt`、`internal/pkgload`、`internal/rtfloat`（~78–122s）、`internal/rtjson`、`internal/rtre`、`internal/x64`、`internal/dap`、`internal/debug`、`internal/lexer`、`internal/cache`
+- `#14` 新增 `TestJsonMetaE2ERoundTrip`、`TestJsonMetaE2EStrictExtraRejected`、`TestJsonMetaE2EPlainEnumStrictValidation`、`TestJsonSchemaE2ERuntimeOutput`
+- `#16` 新增 `TestIncrementalCacheColdVsWarmTiming`（实测 21 模块：`check` cold 324ms → warm 163ms，1.99x；`build` cold 482ms → warm 107ms，4.52x）
+
+### 7.2 本轮已修复项
+1. **未捕获异常 `stderr` 断言漏改（24+ 个旧测试）**：`internal/lower/e2e_test.go`、`internal/runtime/runtime_test.go` 的 `run()` 与 `trace_e2e_test.go` 改为返回/校验 `r.Stdout + r.Stderr`；`uncaught_e2e_test.go` 的 `heap` 行正则去掉末尾 `$`。
+2. **`#7`/`#8` “堆泄漏”误报澄清**：[runtime.go](../../compiler/internal/runtime/runtime.go:2301) 在首次 `throw` 时惰性分配并缓存全局 **512 字节**（`64 × 8`）的 `StTraceRows` 调用栈缓冲块，用户对象实际 0 泄漏；已更新 `take_e2e_test.go` 与 `tagged_enum_e2e_test.go` 的断言并注明原因；同时将 `TestTaggedEnumE2EFlatJsonRoundTripAndStrictRejection` 的缺字段测试改为缺必填 `code:int`（因 `#14` 下 `message:string` 已可空）。
+3. **3 个多线程 DAP 启动超时（各 60s）**：`cmd/nf/dap_thread_test.go` 的 3 个测试程序 `method work(n:int)` 补齐 `take` 参数声明（先前因前端报错导致 `launch` 回复超时）。
+4. **`cmd/nf/check_json_test.go`**：2 处 `let ys:list<int> = xs` 改为 `take xs`，本地纯内存测试通过。
+5. **`samples/`（10/10 通过 `nf.exe check`）**：修复 `thread.nf`、`generic.nf`、`linecount.nf`、`shapes.nf`、`stock.nf`、`wordfreq.nf`。
+6. **`webtest/`（16/16 通过 `nf.exe check`）**：修复 `test_run.nf`、`frame.nf`、`web_test.nf`、`run_all.nf`、`frame_check.nf`、`socket_check.nf`。
+7. **`internal/lower/thread_e2e_test.go`（全部 20 个用例）**：补齐 `take` 参数与实参。
+
+### 7.3 待下一轮 CI 复核与剩余项
+- [ ] 提交推送上述修复，确认 `cmd/nf`（DAP / `TestWebTest*` / `TestRunPassesArgs` / `check_json_test`）与 `thread_e2e_test` / `take_e2e_test` / `tagged_enum_e2e_test` 全部转绿。
+- [ ] 单独排查 `TestHttpRequestRedirectCredentials`（`httprequest_e2e_test.go:388`）：WinHTTP 返回系统错误码 `87`（`ERROR_INVALID_PARAMETER`）。
+- [ ] 按 CI 下一轮失败列表继续批量补齐剩余 `internal/lower/*_e2e_test.go`（如 `argtempfree`、`bytes`、`cellfree`、`consumed`、`containercopy`、`destroy`、`dictgrow`、`e2e`、`fieldmove`、`generic`、`heap`、`heaplock`、`json`、`jsonwrite`、`overwrite`、`paramborrow`、`print`、`sortsearch`、`stock`、`struct`、`textops`）中的旧 `take` 写法。
+

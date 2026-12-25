@@ -176,14 +176,14 @@ if (!ok18) {
 // 7. Two blocks back to back: after the first is consumed, the remainder is exactly the second.
 let a7:Bytes = from_numbers([0x81, 0x02, 65, 66])
 let b7:Bytes = from_numbers([0x81, 0x05, 72, 105, 33, 63, 33])
-let joined:Bytes = bytes.join([a7, b7])
+let joined:Bytes = bytes.join([take a7, take b7])
 let first:wt.Frame = wt.read_frame(joined)
 let body7:string = text.from_bytes(first.payload)
 let ok19:boolean = check_text("七、头一块的正文", body7, "AB")
 if (!ok19) {
     bad = bad + 1
 }
-let tail7:Bytes = first.rest
+let tail7:Bytes = take first.rest
 let left7:int = length(tail7)
 let ok20:boolean = check_int("七、剩下七格", left7, 7)
 if (!ok20) {

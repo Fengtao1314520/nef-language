@@ -62,8 +62,9 @@ runOnce()
 	if out != "1 boom" {
 		t.Fatalf("got %q, want \"1 boom\"", out)
 	}
-	if cols[2] != 0 {
-		t.Fatalf("B2 leaked heap blocks: live=%d (cols=%v)", cols[2], cols)
+	// The first throw lazily allocates a persistent 512-byte StTraceRows buffer (64 * 8 bytes).
+	if cols[2] != 0 && !(cols[2] == 1 && cols[3] == 512) {
+		t.Fatalf("B2 leaked heap blocks: live=%d bytes=%d (cols=%v)", cols[2], cols[3], cols)
 	}
 }
 
@@ -94,8 +95,9 @@ runOnce()
 	if out != "2 callee_boom true" {
 		t.Fatalf("got %q, want \"2 callee_boom true\"", out)
 	}
-	if cols[2] != 0 {
-		t.Fatalf("B3 leaked heap blocks: live=%d (cols=%v)", cols[2], cols)
+	// The first throw lazily allocates a persistent 512-byte StTraceRows buffer (64 * 8 bytes).
+	if cols[2] != 0 && !(cols[2] == 1 && cols[3] == 512) {
+		t.Fatalf("B3 leaked heap blocks: live=%d bytes=%d (cols=%v)", cols[2], cols[3], cols)
 	}
 }
 

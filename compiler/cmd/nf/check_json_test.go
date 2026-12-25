@@ -115,7 +115,7 @@ func TestCheckFormatJSONCheckErrorWithRelated(t *testing.T) {
 	entry := writeCheckSource(t, t.TempDir(), "moved.nf", ""+
 		"let wrong:list<int> = [\"x\"]\n"+
 		"let xs:list<int> = [1]\n"+
-		"let ys:list<int> = xs\n"+
+		"let ys:list<int> = take xs\n"+
 		"console.print(xs)\n")
 
 	stdout, stderr, code := runCheckCaptured(t, "--format=json", entry)
@@ -204,7 +204,7 @@ func TestCheckFormatFlagValidationAndPlacement(t *testing.T) {
 
 func TestCheckTextRelatedAndLint(t *testing.T) {
 	dir := t.TempDir()
-	moveErr := writeCheckSource(t, dir, "move_err.nf", "let xs:list<int> = [1]\nlet ys:list<int> = xs\nconsole.print(length(xs))\n")
+	moveErr := writeCheckSource(t, dir, "move_err.nf", "let xs:list<int> = [1]\nlet ys:list<int> = take xs\nconsole.print(length(xs))\n")
 	stdout, stderr, code := runCheckCaptured(t, moveErr)
 	if code != 1 || stdout != "" {
 		t.Fatalf("expected exit 1 and empty stdout, got %d %q", code, stdout)

@@ -36,7 +36,7 @@ console.print(words.peek(), words.again("乙"))
 // The two instances are two types: after boxing, `is` tells them apart.
 // Asking the obvious question adds nothing (`numbers is Bucket<int>` is known at compile time and is rejected),
 // so the object is boxed first and then asked about both specializations.
-let box:object = numbers as object
+let box:object = (take numbers) as object
 console.print(box is Bucket<int>, box is Bucket<string>)
 
 let e:Edge<int, string> = Edge<int, string>{from: 1, to: "丙"}

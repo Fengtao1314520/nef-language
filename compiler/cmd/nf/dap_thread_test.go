@@ -17,7 +17,7 @@ import (
 // In workerBreakProgram only the worker thread reaches line 3: the main thread starts it and
 // waits for the result.
 const workerBreakProgram = `
-method work(n:int):int {
+method work(take n:int):int {
     let k:int = n + 1
     return k
 }
@@ -28,7 +28,7 @@ console.print(t.wait())
 // concurrentStopProgram lets both the worker (line 3) and the main thread (line 8) hit
 // independent breakpoints concurrently so step isolation and per-thread frames can be verified.
 const concurrentStopProgram = `
-method work(n:int):int {
+method work(take n:int):int {
     let k:int = n + 10
     let m:int = k + 1
     return m
@@ -42,7 +42,7 @@ console.print(t.wait() + b)
 // exitCleanupProgram joins the worker thread before reaching line 8 on the main thread, so
 // the worker should be removed from the live thread list by the time main stops there.
 const exitCleanupProgram = `
-method work(n:int):int {
+method work(take n:int):int {
     let k:int = n * 2
     return k
 }

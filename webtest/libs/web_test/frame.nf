@@ -119,7 +119,7 @@ export method take_wire(buf:Bytes):Wire {
             }
             out.fin = (b0 & 0x80) != 0
             out.opcode = b0 & 0x0f
-            out.payload = body
+            out.payload = take body
             out.rest = buf.slice(at + len, n)
             out.ready = true
         }

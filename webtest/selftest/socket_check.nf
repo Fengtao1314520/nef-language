@@ -19,8 +19,8 @@ class Peer {
         if (n <= 0) {
             throw (202, "对面先关了这条连接")
         }
-        let old:Bytes = this.kept
-        this.kept = bytes.join([old, block.slice(0, n)])
+        let old:Bytes = take this.kept
+        this.kept = bytes.join([take old, block.slice(0, n)])
     }
 
     // Read until size bytes have arrived, return exactly size bytes (extra stays in the buffer)
@@ -32,7 +32,7 @@ class Peer {
     }
 
     method drop(size:int) {
-        let all:Bytes = this.kept
+        let all:Bytes = take this.kept
         this.kept = all.slice(size, length(all))
     }
 
@@ -102,8 +102,8 @@ math.set_seed(20261021)
 let door:Door = open_door()
 let client:Socket = net.connect("127.0.0.1", door.port, 5000)
 let peer_sock:Socket = door.listener.accept()
-let peer:Peer = new Peer(sock: peer_sock, kept: bytes.allocate(0))
-let b:wt.Browser = wt.wrap_socket(client)
+let peer:Peer = new Peer(sock: take peer_sock, kept: bytes.allocate(0))
+let b:wt.Browser = wt.wrap_socket(take client)
 console.print("自己连自己，端口", door.port)
 
 // 1. A 20,000-byte payload is compressed into one frame, sent, decoded by the peer, and compared.
@@ -131,7 +131,7 @@ peer.drop(frame_size)
 // 2. The peer sends one message in two fragments: the first has FIN clear (0x01), the second is a continuation with FIN set (0x80).
 let frag_head:Bytes = from_numbers([0x01, 0x02, 65, 66])
 let frag_tail:Bytes = from_numbers([0x80, 0x02, 67, 68])
-peer.send_raw(bytes.join([frag_head, frag_tail]))
+peer.send_raw(bytes.join([take frag_head, take frag_tail]))
 let msg_a:string = b.next_message()
 let ok4:boolean = check_true("二、两段拼成一条", msg_a == "ABCD")
 if (!ok4) {
@@ -163,7 +163,7 @@ let key_a:Bytes = from_numbers([9, 8, 7, 6])
 let key_b:Bytes = from_numbers([9, 8, 7, 6])
 let notice:Bytes = wt.build_frame("{\"method\":\"Target.targetCreated\",\"params\":{}}", key_a)
 let answer:Bytes = wt.build_frame("{\"id\":1,\"result\":{\"ok\":true}}", key_b)
-peer.send_raw(bytes.join([notice, answer]))
+peer.send_raw(bytes.join([take notice, take answer]))
 let got_reply:string = b.call("Nop", "{}")
 let ok8:boolean = check_true("四、跳过头上那条通知，认回了自己的答复", got_reply == "{\"id\":1,\"result\":{\"ok\":true}}")
 if (!ok8) {

@@ -23,7 +23,7 @@ import (
 // TestThreadHandbackInt is the shortest path: start a thread to compute a number, wait for it, and get that number back.
 func TestThreadHandbackInt(t *testing.T) {
 	got, code := run(t, `
-method double(n:int):int {
+method double(take n:int):int {
     return n * 2
 }
 let t:Thread<int> = thread.start(double, 21)
@@ -39,7 +39,7 @@ console.print(t.wait())
 // with the type existing only at check time, so this pins "the catching name can be used as text".
 func TestThreadHandbackString(t *testing.T) {
 	got, code := run(t, `
-method shout(s:string):string {
+method shout(take s:string):string {
     return s + "！"
 }
 let t:Thread<string> = thread.start(shout, "甲")
@@ -55,11 +55,11 @@ console.print(answer + answer)
 // function whose frame lives on that thread's own stack; each thread waits for its own result and hands back its own state block.
 func TestThreadNested(t *testing.T) {
 	got, code := run(t, `
-method inner(n:int):int {
+method inner(take n:int):int {
     return n + 1
 }
-method outer(n:int):int {
-    let t:Thread<int> = thread.start(inner, n)
+method outer(take n:int):int {
+    let t:Thread<int> = thread.start(inner, take n)
     return t.wait()
 }
 let a:Thread<int> = thread.start(outer, 40)
@@ -78,12 +78,12 @@ func TestThreadClassHandedOver(t *testing.T) {
 class Count {
     n:int
 }
-method build(box:Count):int {
+method build(take box:Count):int {
     box.n = box.n + 1
     return box.n
 }
 let c:Count = new Count(n: 41)
-let t:Thread<int> = thread.start(build, c)
+let t:Thread<int> = thread.start(build, take c)
 console.print(t.wait())
 `)
 	if code != 0 || !strings.HasPrefix(out, "42\n") {
@@ -100,7 +100,7 @@ console.print(t.wait())
 // thread finishes normally and the exit code remains 0 - ending the whole process would hide the later line.
 func TestThreadUncaughtEndsOnlyThatThread(t *testing.T) {
 	got, code := run(t, `
-method crash(n:int):int {
+method crash(take n:int):int {
     throw (7, "这一条不走了")
 }
 let t:Thread<int> = thread.start(crash, 1)
@@ -126,7 +126,7 @@ try {
 // 10092 message, the same answer as taking a member of a null handle.
 func TestThreadWaitTwiceThrows(t *testing.T) {
 	got, code := run(t, `
-method work(n:int):int {
+method work(take n:int):int {
     return n
 }
 let t:Thread<int> = thread.start(work, 1)
@@ -151,7 +151,7 @@ try {
 // throw in the middle of release code would interrupt the remaining releases.
 func TestThreadScopeEndAutoWait(t *testing.T) {
 	got, code := run(t, `
-method crash(n:int):int {
+method crash(take n:int):int {
     throw (9, "自己结束")
 }
 method leave() {
@@ -177,10 +177,11 @@ console.print("尽头之后")
 // process (exit code 3221225477) or losing or gaining a block in the count.
 func TestThreadConcurrentSameListPush(t *testing.T) {
 	got, code := run(t, `
-method fill(n:int):int {
+method fill(take n:int):int {
     let xs:list<int> = []
     for (i:int from 0 until n) {
-        xs.add(i)
+        let v:int = i
+        xs.add(take v)
     }
     return length(xs)
 }
@@ -198,10 +199,11 @@ console.print(a.wait() + b.wait())
 // both threads hit the same slot at once; two lists changed a hundred times each expose this.
 func TestThreadConcurrentVersionCounter(t *testing.T) {
 	got, code := run(t, `
-method churn(n:int):int {
+method churn(take n:int):int {
     let xs:list<int> = []
     for (i:int from 0 until n) {
-        xs.add(i)
+        let v:int = i
+        xs.add(take v)
         xs[0] = i
     }
     return length(xs) + xs[0]
@@ -219,7 +221,7 @@ console.print(a.wait() + b.wait())
 // lines, never in the middle of one.
 func TestThreadPrintLinesNotSplit(t *testing.T) {
 	got, code := run(t, `
-method say(n:int):int {
+method say(take n:int):int {
     for (i:int from 0 until 50) {
         console.print("线程", n, "的第", i, "行")
     }
@@ -251,7 +253,7 @@ console.print(a.wait(), b.wait())
 func TestThreadTableCrossesChunk(t *testing.T) {
 	var src strings.Builder
 	src.WriteString(`
-method busy(n:int):int {
+method busy(take n:int):int {
     let sum:int = 0
     for (i:int from 0 until n) {
         sum = sum + i

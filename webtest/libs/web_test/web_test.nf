@@ -129,7 +129,7 @@ method pull_into() {
     if (got <= 0) {
         throw (code_socket_closed, "浏览器那边关了这条连接")
     }
-    link.pending = bytes.join([link.pending, block.slice(0, got)])
+    link.pending = bytes.join([take link.pending, block.slice(0, got)])
 }
 
 method reply_pong(body:Bytes) {
@@ -142,19 +142,19 @@ method reply_pong(body:Bytes) {
 method read_message():string {
     link.held = bytes.allocate(0)
     while (true) {
-        let buf:Bytes = link.pending
+        let buf:Bytes = take link.pending
         let one:Frame = take_wire(buf)
-        link.pending = one.rest
+        link.pending = take one.rest
         if (one.ready) {
             if (one.opcode == 8) {
                 throw (code_socket_closed, "浏览器把这一条连接关了")
             }
             if (one.opcode == 9) {
                 // passing a field's value directly as an argument moves it, the position is empty after the move, so bind it to a name first
-                let beat:Bytes = one.payload
+                let beat:Bytes = take one.payload
                 reply_pong(beat)
             } else if (one.opcode == 0 || one.opcode == 1 || one.opcode == 2) {
-                link.held = bytes.join([link.held, one.payload])
+                link.held = bytes.join([take link.held, take one.payload])
                 if (one.fin) {
                     return text.from_bytes(link.held)
                 }
@@ -530,7 +530,7 @@ export class Browser {
                         if (kind_slot != null && id_slot != null && kind_slot.to_text() == "page") {
                             let id:string = id_slot.to_text()
                             if (id != null) {
-                                out.add(id)
+                                out.add(take id)
                             }
                         }
                     }
@@ -563,7 +563,7 @@ export class Browser {
         if (session == null) {
             throw (code_reply_not_json, "附加那一步的答复里没有 sessionId 这个字段")
         }
-        link.sessions.add(session)
+        link.sessions.add(take session)
         let made:int = length(link.sessions) - 1
         // Enable this page's event stream:notification (`Page.loadEventFired`  family)this must be called first,
         // before the browser sends on the connection.the page index must first enter sessions, only commands carrying the index can find the page
@@ -1163,8 +1163,8 @@ export method page_at(index:int):Page {
 // Treats an already connected socket as the connection: the package's self-test listens and connects by itself, without starting a browser.
 // Example:
 // let mine: wt.Browser = wt.wrap_socket(net.connect("127.0.0.1", 9222, 1000))
-export method wrap_socket(sock:Socket):Browser {
-    link.sock = sock
+export method wrap_socket(take sock:Socket):Browser {
+    link.sock = take sock
     link.pending = bytes.allocate(0)
     link.held = bytes.allocate(0)
     link.sessions = []
@@ -1203,7 +1203,7 @@ method handshake() {
         pull_into()
         at = find_header_end()
     }
-    let head_buf:Bytes = link.pending
+    let head_buf:Bytes = take link.pending
     let head_bytes:Bytes = head_buf.slice(0, at)
     link.pending = head_buf.slice(at, length(head_buf))
     let head:string = text.from_bytes(head_bytes)
@@ -1213,7 +1213,7 @@ method handshake() {
 }
 
 method find_header_end():int {
-    let buf:Bytes = link.pending
+    let buf:Bytes = take link.pending
     let n:int = length(buf)
     let at:int = -1
     for (i:int from 0 until n - 3) {
@@ -1224,9 +1224,9 @@ method find_header_end():int {
             break
         }
     }
-    // The line above `let buf:Bytes = link.pending` hands out the field's value,
+    // The line above `let buf:Bytes = take link.pending` hands out the field's value,
     // the position is empty immediately, so it must be written back after reading--whether or not it is used later, a move is a move.
-    link.pending = buf
+    link.pending = take buf
     return at
 }
 

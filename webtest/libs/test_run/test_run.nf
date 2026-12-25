@@ -211,7 +211,8 @@ export class Run {
             this.message = bad_msg
             this.take_scene()
         } else {
-            this.extra.add(bad_msg)
+            let extra_msg:string = bad_msg
+            this.extra.add(take extra_msg)
         }
     }
 
@@ -319,7 +320,7 @@ export class Run {
         let tally:string = "→ " + number.to_string(total) + " 条：通过 " + number.to_string(this.passed) + "，失败 " + number.to_string(this.failed) + "，跳过 " + number.to_string(this.skipped)
         console.print(tally)
         console.print("报告 " + this.dir + "/report.jsonl")
-        this.lines.add(tally)
+        this.lines.add(take tally)
         file.write(this.dir + "/report.txt", text.join(this.lines, "\n") + "\n")
         wt.current_browser().close()
         if (this.failed > 0) {

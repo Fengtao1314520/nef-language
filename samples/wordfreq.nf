@@ -16,8 +16,9 @@ for (w:string in words) {
     if (counts.contains(key)) {
         counts[key] = counts[key] + 1
     } else {
-        counts.set(key, 1)
-        order.add(key)
+        let key2:string = key
+        counts.set(take key, 1)
+        order.add(take key2)
     }
 }
 

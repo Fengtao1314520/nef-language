@@ -21,12 +21,12 @@ let s:Square = new Square(side: 3.0)
 console.print("circle: ", c.perim(), " square: ", s.perim())
 
 let box:list<object> = []
-box.add(c as object)                       // boxing is explicit; after handing c over, c is no longer an owner
-box.add(s as object)
+box.add((take c) as object)                // boxing is explicit; after handing c over, c is no longer an owner
+box.add((take s) as object)
 
 let one_box:list<object> = [new Circle(r: 2.0) as object]
 let own:object = one_box.remove_at(0)      // step 1: remove the element; one_box[0] is then a null handle
-let back:Circle = own as Circle            // step 2: unbox
+let back:Circle = (take own) as Circle     // step 2: unbox
 console.print("unboxed: ", back.perim())
 
 // An interface name is not a type; mixed values must be checked one by one.

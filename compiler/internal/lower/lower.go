@@ -2208,7 +2208,7 @@ func (c *fc) takeTop(slot ir.Val, x *ast.Decl, t check.Type, copied bool) {
 // their block with value-type variables).
 func reclaimable(t check.Type) bool {
 	switch t.Kind {
-	case check.Class, check.Struct, check.TaggedEnum, check.List, check.Dict, check.Set, check.Str, check.Json, check.Bytes, check.Socket, check.Listener, check.Process, check.Thread:
+	case check.Class, check.Struct, check.TaggedEnum, check.List, check.Dict, check.Set, check.Str, check.Json, check.Bytes, check.Socket, check.Listener, check.Process, check.Thread, check.HttpStream, check.FileReader:
 		return true
 	}
 	return false

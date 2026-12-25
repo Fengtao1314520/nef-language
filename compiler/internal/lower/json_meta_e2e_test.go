@@ -63,7 +63,7 @@ let doc2:Json = json.parse("{\"user_id\":8,\"display_name\":\"Bob\",\"age\":null
 let u2:User = json.to_value<User>(doc2)
 console.print(u2.id, u2.name, describeAge(u2))
 
-let doc3:Json = json.parse("{\"user_id\":9,\"display_name\":\"Carol\",\"age\":30}")
+let doc3:Json = json.parse("{\"user_id\":9,\"display_name\":\"Carol\",\"age\":{\"tag\":\"Some\",\"value\":30}}")
 let u3:User = json.to_value<User>(doc3)
 console.print(u3.id, u3.name, describeAge(u3))
 `)
@@ -127,7 +127,7 @@ enum Option<T> {
     None
     Some(value:T)
 }
-struct Product {
+class Product {
     @json("product_id")
     id:int
     note:Option<string>

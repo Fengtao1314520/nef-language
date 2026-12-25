@@ -159,8 +159,9 @@ func TestSampleTracePrintsChain(t *testing.T) {
 		"    trace.nf:15:17 read_word\n" +
 		"    trace.nf:19:12 first_of\n" +
 		"    trace.nf:41:15 trace.nf\n"
-	if r.Stdout != want || r.Code != 1 {
-		t.Fatalf("trace.nf 跑出来是 %q 码 %d，要\n%q码 1", r.Stdout, r.Code, want)
+	got := r.Stdout + r.Stderr
+	if got != want || r.Code != 1 {
+		t.Fatalf("trace.nf 跑出来是 %q 码 %d，要\n%q码 1", got, r.Code, want)
 	}
 }
 

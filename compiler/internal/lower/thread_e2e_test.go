@@ -297,7 +297,7 @@ console.print("都等完了")
 // (exit code 3221225477) or one block counted twice, so this pins both the code and the totals.
 func TestTwoThreadsHeapAlone(t *testing.T) {
 	out, code, _ := runHeapAny(t, `
-method build(n:int):int {
+method build(take n:int):int {
     let xs:list<int> = []
     for (i:int from 0 until n) {
         xs.add(i * 2)
@@ -329,10 +329,10 @@ console.print(before, a.wait(), b.wait())
 // both at once. What it does pin is that a bump is not lost while another thread bumps too.
 func TestTwoThreadsContainerTouch(t *testing.T) {
 	got, code := run(t, `
-method churn(n:int):int {
+method churn(take n:int):int {
     let xs:list<int> = []
     for (i:int from 0 until n) {
-        xs.add(i)
+        xs.add(take i)
     }
     let last:int = 0
     for (i:int from 0 until n) {
@@ -374,7 +374,7 @@ func TestSampleThread(t *testing.T) {
 // that shape is only looked up in `nef.destroy` - so this band deliberately avoids `closerOf`.
 func TestThreadReleaseRoutesThroughDestroy(t *testing.T) {
 	const src = `
-method w(n:int):string {
+method w(take n:int):string {
     return "甲"
 }
 method leave():int {
@@ -415,7 +415,7 @@ console.print(leave())
 // human-facing id (an ordinal, the system's number) and this turns red.
 func TestThreadIdsAreTableSlots(t *testing.T) {
 	got, code := run(t, `
-method work(n:int):int {
+method work(take n:int):int {
     return n
 }
 let a:Thread<int> = thread.start(work, 1)
@@ -452,7 +452,7 @@ method walk(n:int, seen:int, depth:int):int {
     }
     return walk(n - 1, seen + 1, depth + 1);
 }
-method dive(n:int):int {
+method dive(take n:int):int {
     return walk(n, 0, 0);
 }
 let t:Thread<int> = thread.start(dive, 200000)
@@ -492,12 +492,12 @@ class Box<Item> {
     v:Item
 }
 
-method unwrap(b:Box<int>):int {
+method unwrap(take b:Box<int>):int {
     return b.v
 }
 
 let g:Box<int> = new Box<int>(v: 41)
-let t:Thread<int> = thread.start(unwrap, g)
+let t:Thread<int> = thread.start(unwrap, take g)
 console.print(t.wait())
 `)
 	if code != 0 || got != "41\n" {
@@ -517,12 +517,12 @@ struct Pnt<N> {
     x:N
 }
 
-method sum(p:Pnt<int>):int {
+method sum(take p:Pnt<int>):int {
     return p.x + 1
 }
 
 let a:Pnt<int> = Pnt<int> { x: 8 }
-let t:Thread<int> = thread.start(sum, a)
+let t:Thread<int> = thread.start(sum, take a)
 console.print(t.wait(), a.x)
 `)
 	if code != 0 || got != "9 8\n" {
@@ -544,7 +544,7 @@ class Box<Item> {
     v:Item
 }
 
-method make(n:int):Box<int> {
+method make(take n:int):Box<int> {
     return new Box<int>(v: n)
 }
 

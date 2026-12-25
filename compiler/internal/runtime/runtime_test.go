@@ -299,11 +299,11 @@ func (d *drv) finish(t *testing.T, exitCode int64) []byte {
 	return exe
 }
 
-// run actually executes the build and returns standard output and the exit code. The linking and running part is shared (internal/exetest).
+// run actually executes the build and returns combined output (stdout + stderr) and the exit code.
 func run(t *testing.T, exe []byte) (string, int) {
 	t.Helper()
 	r := exetest.Run(t, exe, "rt.exe")
-	return r.Stdout, r.Code
+	return r.Stdout + r.Stderr, r.Code
 }
 
 func TestPutInt(t *testing.T) {

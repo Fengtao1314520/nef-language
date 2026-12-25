@@ -55,7 +55,8 @@ func build(t *testing.T, src string) []byte {
 func run(t *testing.T, src string) (string, int) {
 	t.Helper()
 	r := exetest.Run(t, build(t, src), "t.exe")
-	return r.Stdout, r.Code
+	// Uncaught exceptions and runtime error diagnostics write to stderr since Stage 1 #5.
+	return r.Stdout + r.Stderr, r.Code
 }
 
 func TestPrintArithmetic(t *testing.T) {

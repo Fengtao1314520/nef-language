@@ -3,12 +3,24 @@
 package lower_test
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func pickFreePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("pickFreePort failed: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
 
 func parseLeakFields(t *testing.T, out string) map[string]int64 {
 	t.Helper()
@@ -41,6 +53,7 @@ func TestLeakReportNormalHandlesZero(t *testing.T) {
 	if err := os.WriteFile(p, []byte("hello\nworld\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	port := pickFreePort(t)
 	t.Setenv("NEF_LEAK_REPORT", "1")
 	out, code := run(t, `
 method worker(take n:int):int {
@@ -49,7 +62,7 @@ method worker(take n:int):int {
 for (i:int from 0 until 5) {
     let r:FileReader = file.open_lines("`+filepath.ToSlash(p)+`")
     let _ln:string = r.read_line()
-    let l:Listener = net.listen(0, "127.0.0.1")
+    let l:Listener = net.listen(`+strconv.Itoa(port)+`, "127.0.0.1")
     let th:Thread<int> = thread.start(worker, 1)
     let _v:int = th.wait()
 }
@@ -75,10 +88,11 @@ func TestLeakReportDetectsIntentionalLeak(t *testing.T) {
 	if err := os.WriteFile(p, []byte("keep\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	port := pickFreePort(t)
 	t.Setenv("NEF_LEAK_REPORT", "1")
 	out, code := run(t, `
 let r:FileReader = file.open_lines("`+filepath.ToSlash(p)+`")
-let l:Listener = net.listen(0, "127.0.0.1")
+let l:Listener = net.listen(`+strconv.Itoa(port)+`, "127.0.0.1")
 console.print(r.read_line(), l != null)
 `)
 	if code != 0 {

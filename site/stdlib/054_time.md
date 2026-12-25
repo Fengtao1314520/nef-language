@@ -1,15 +1,15 @@
 # 时间
 
-`time` 这一组共有六个函数，负责这几件事：取当前的时刻，取程序从启动到现在运行了多少秒，让程序暂停执行指定的时长，把一个给定的秒数拆成年、月、日等字段，按模式把秒数排成 UTC 文本，以及取本机时区与 UTC 相差的分钟数。
+`time` 组包含 6 个函数，用于获取当前时间戳、测量程序运行时长、休眠、拆分 UTC 日历字段、按模式格式化 UTC 时间以及查询本机时区相对 UTC 的偏移分钟数。
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `time.now()` | `int` | 不抛 | 从 1970-01-01 零点（UTC）起算的秒数 |
-| `time.elapsed()` | `float` | 不抛 | 本程序从启动到此刻运行了多少秒，包含小数 |
-| `time.sleep(milliseconds)` | 没有 | 不抛 | 等待指定的时长后再继续执行。负数按 `0` 计算，`0` 表示让出这一次时间片 |
-| `time.calendar(seconds)` | `Calendar` | 不抛 | 把从 1970-01-01 零点（UTC）起算的秒拆成七个整数：`year`、`month`、`day`、`hour`、`minute`、`second`、`weekday`（`0` = 星期一）。按 UTC 拆分，不看本机时区；秒数可以为负 |
-| `time.format_utc(seconds, pattern)` | `string` | 不抛 | 把秒数按 UTC 排成文本。模式串是写死的一段文本，认六个记号：`yyyy` 四位年、`MM` 两位月、`dd` 两位日、`HH` 两位时、`mm` 两位分、`ss` 两位秒；其余字节照抄，两位不足补前导 0，负数或超过四位的年份照实写 |
-| `time.utc_offset()` | `int` | 不抛 | 本机所在时区比 UTC 快几分钟：东八区是 `480`，西五区是 `-300`。带夏令时的时区返回的是此刻的数值，所以同一个程序在夏天与冬天返回的数值可以不同。读取不到时区信息时返回 `0`，不抛出错误 |
+| `time.now()` | `int` | 不抛 | 返回自 1970-01-01 零点（UTC）起的秒数 |
+| `time.elapsed()` | `float` | 不抛 | 返回程序从启动到此刻经过的秒数（含小数） |
+| `time.sleep(milliseconds)` | 没有 | 不抛 | 暂停执行指定毫秒数。负数按 `0` 处理，`0` 表示让出当前时间片 |
+| `time.calendar(seconds)` | `Calendar` | 不抛 | 将自 1970-01-01 零点（UTC）起的秒数拆分为 7 个整数字段：`year`、`month`、`day`、`hour`、`minute`、`second`、`weekday`（`0` 表示星期一）。固定按 UTC 计算，忽略本机时区；支持负秒数 |
+| `time.format_utc(seconds, pattern)` | `string` | 不抛 | 将秒数按 UTC 格式化为文本。`pattern` 支持 6 个占位符：`yyyy` 四位年、`MM` 两位月、`dd` 两位日、`HH` 两位时、`mm` 两位分、`ss` 两位秒；其余字符原样保留，两位字段不足补 `0`，负数或超过四位的年份如实输出 |
+| `time.utc_offset()` | `int` | 不抛 | 返回本机当前时区比 UTC 快的分钟数（如东八区为 `480`，西五区为 `-300`）。夏令时期间返回值会随季节变化；无法读取时区信息时返回 `0` 且不抛错 |
 
 ```nf
 let start:float = time.elapsed()
@@ -28,9 +28,7 @@ console.print(time.elapsed() >= start)
 true
 ```
 
-`time.now()` 精确到整数秒；要计算两个时刻之间相差几天，得拿 `time.now()` 的返回值自己相除。
-
-要把秒数拆成年月日，调用 `time.calendar(seconds)`：
+`time.now()` 精确到秒；如需计算两个时刻之间相隔的天数，可将差值除以 `86400`。调用 `time.calendar(seconds)` 可将时间戳拆分为年月日等字段：
 
 ```nf
 let c:Calendar = time.calendar(1762867925)
@@ -43,15 +41,9 @@ console.print(c.weekday)
 1
 ```
 
-这个函数按 UTC 拆分，与本机时区无关。
+由于 `time.calendar` 固定按 UTC 拆分，如需获取本机时区的日历字段，请先将 `time.utc_offset()` 换算为秒并加上：`time.calendar(time.now() + time.utc_offset() * 60)`。如果需要测量代码执行耗时，应连续调用两次 `time.elapsed()` 并相减，因为其返回值包含小数部分，不会像 `time.now()` 那样丢失亚秒级精度。
 
-要得到本机时区下的年、月、日、时、分，先把 `time.utc_offset()` 返回的分钟数换算成秒，加进 `time.now()` 的结果。
-
-换算之后调用一次拆分：`time.calendar(time.now() + time.utc_offset() * 60)`。
-
-要测量一段代码运行了多久，调用两次 `time.elapsed()`，把两次返回的秒数相减。返回的秒数包含小数，不会像 `time.now()` 相减那样丢掉整秒以下的精度。
-
-要写出 `2025-11-11 13:32:05` 这样的 UTC 日期时间形式，直接用 `time.format_utc`，模式串里把记号写好就行：
+如需输出形如 `2025-11-11 13:32:05` 的 UTC 日期时间字符串，可直接使用 `time.format_utc`：
 
 ```nf
 console.print(time.format_utc(1762867925, "yyyy-MM-dd HH:mm:ss"))
@@ -61,11 +53,7 @@ console.print(time.format_utc(1762867925, "yyyy-MM-dd HH:mm:ss"))
 2025-11-11 13:32:05
 ```
 
-`pattern` 必须是字符串字面量（编译期展开为格式化调用），不支持运行时变量。`time` 这一组只按 UTC 格式化，要按本机时区输出，先把 `time.utc_offset()` 的分钟数换算成秒加进去再传给 `format_utc`。
-
-`time.utc_offset()` 只给出一个分钟数：不返回时区名字，不把日期换算成某一时区的年、月、日、时、分，也不读取系统里的时区数据库。
-
-要按日历计算某一时区的时间，前提是先有一份时区表；`time` 这一组没有提供时区表。
+注意，`pattern` 必须是字符串字面量（编译期展开），不支持运行时变量。`time.format_utc` 仅按 UTC 输出；如需按本机时区格式化，请先加上 `time.utc_offset() * 60`。此外，`time.utc_offset()` 仅返回当前偏移分钟数，不提供时区名称或系统时区数据库查询。
 
 ## 参见
 

@@ -1,33 +1,23 @@
 # HTTP 客户端
 
-`http` 是 HTTP 客户端。`http.request` 发送一个请求，`http.get` 与 `http.post` 是它的两个封装。三次调用都等到整个响应接收完成，再返回一个 `Response`。
+`http` 组提供 HTTP/HTTPS 客户端功能，基于 Windows WinHTTP 实现（无第三方动态库依赖）。
 
-`http.stream` 是另一种取法：拿到响应头就交回一个流式句柄，正文由调用方自己分块读。
-
-基于 Windows WinHTTP 实现，无第三方动态库依赖。
-
-要自己定义一套协议，用 `net` 组（[TCP 套接字](/stdlib/057_net)）。
+`http.request` 发送自定义请求，`http.get` 与 `http.post` 是其便捷封装，三者均等待完整响应接收完毕后返回 `Response`。如果需要先读取响应头再分块读取响应体，请使用 `http.stream`。自定义非 HTTP 协议请参见[TCP 套接字](/stdlib/057_net)。
 
 ## 成员
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `http.request(method, url, body = null, headers = [], timeout_ms = 30000, ignore_cert_error = false, max_body_bytes = 0)` | `Response` | 10100～10109、10113 | 发送一个请求，等待整个响应接收完成，返回状态码、头与正文；`body` 参数与 `http.post` 同一条规则 |
-| `http.get(url, headers = [], timeout_ms = 30000)` | `Response` | 10100～10105、10109、10113 | 发送一个 GET 请求，等待整个响应接收完成；`headers` 省掉就是不追加任何头 |
-| `http.post(url, body, headers = [], timeout_ms = 30000)` | `Response` | 10100～10105、10109、10113 | 发送一个 POST 请求，传入的字节块就是发送出去的正文；`body` 也可以是一棵 `Json`，发出去的是渲染好的那一段文本；`headers` 省掉就是不追加任何头 |
-| `http.stream(url, headers = [], timeout_ms = 30000)` | `HttpStream` | 10100～10105、10109、10120～10122 | 发送一个 GET 请求，收到响应头就返回流式句柄；正文留给后续的 `HttpStream.read(max_bytes)` 分块读取，句柄在作用域结束时自动关闭 |
+| `http.request(method, url, body = null, headers = [], timeout_ms = 30000, ignore_cert_error = false, max_body_bytes = 0)` | `Response` | 10100～10109、10113 | 发送 HTTP/HTTPS 请求并等待完整响应返回（包含状态码、响应头和响应体）；`body` 规则与 `http.post` 相同 |
+| `http.get(url, headers = [], timeout_ms = 30000)` | `Response` | 10100～10105、10109、10113 | 发送 GET 请求并等待完整响应；省略 `headers` 时不附加额外请求头 |
+| `http.post(url, body, headers = [], timeout_ms = 30000)` | `Response` | 10100～10105、10109、10113 | 发送 POST 请求。`body` 接受 `Bytes` 或 `Json`（自动序列化为文本发送）；省略 `headers` 时不附加额外请求头 |
+| `http.stream(url, headers = [], timeout_ms = 30000)` | `HttpStream` | 10100～10105、10109、10120～10122 | 发送 GET 请求并在收到响应头后立即返回 `HttpStream` 句柄，响应体通过 `HttpStream.read(max_bytes)` 分块读取；句柄在作用域结束时自动关闭 |
 
-`http.get` 与 `http.post` 等于把方法写成 `GET` 或 `POST`、把 `body`（GET 没有这个位置）与后两个开关留默认的 `http.request`，写出来的程序与展开之后的产物没有区别。
-要发认证头，把那一串 `"名字: 值"` 写进 `headers` 就行。
-各请求函数的参数顺序一致（`get`、`stream` 无 `body` 参数），都是“网址之后先正文、再头、最后超时”：`body` 省掉是 `null`，`headers` 省掉是空表，`timeout_ms` 省掉是 30000 毫秒。
+`http.get` 与 `http.post` 分别等价于固定方法为 `GET` 或 `POST`、其余可选开关保持默认的 `http.request`。
 
-正文是一篇 JSON 时，`body` 参数直接接受一棵 `Json`，发出去的是渲染好的文本。
+各函数的参数顺序保持一致（`get` 与 `stream` 无 `body` 参数）：依次为 `url`、`body`、`headers`（默认空表）和 `timeout_ms`（默认 `30000` 毫秒）。如需发送认证头，将 `"Header-Name: value"` 加入 `headers` 即可。
 
-原树内容不变，同一个变量发第二遍仍然是同一段文本。
-
-自己拼出来的文本要先写成 `.to_bytes()`；二进制（一张图片、一段压缩过的内容）本来就是 `Bytes` 缓冲区。
-
-写法见“程序里的值写成 JSON”那一节，在[读写 JSON](/stdlib/056_json)。
+当请求体是 JSON 时，可以直接向 `body` 传入 `Json` 对象（原树不会被修改，可重复发送）；字符串需先调用 `.to_bytes()` 转为 `Bytes`，二进制数据则直接传入 `Bytes`。具体构造方式见[读写 JSON](/stdlib/056_json)。
 
 ```nf
 let page:Response = http.get("http://example.com/")
@@ -38,7 +28,7 @@ if (page.status == 200) {
 
 ## 方法
 
-`method` 认七个词：`GET`、`POST`、`PUT`、`DELETE`、`PATCH`、`HEAD`、`OPTIONS`。大小写都收，发出去一律写成大写。这七个之外的词立即抛 10108 号，消息里带着传入的方法名。
+`method` 参数支持 7 个 HTTP 方法：`GET`、`POST`、`PUT`、`DELETE`、`PATCH`、`HEAD`、`OPTIONS`。输入不区分大小写，发送时统一转为大写；传入其他方法名会立即抛出 10108，并在消息中附带该方法名。
 
 ```nf
 let a:Response = http.request("get", "http://example.com/")
@@ -46,15 +36,13 @@ let b:Response = http.request("DELETE", "http://example.com/item/7")
 console.print(a.status, b.status)
 ```
 
-要发的是 `HEAD`，拿到的是状态码与响应头，正文为空——先看对方打算给多大、再决定收不收，靠的就是这一条。
+使用 `HEAD` 方法时，响应仅包含状态码与响应头，`body` 为空，适合在下载前先检查资源大小。
 
 ## 请求头
 
-`headers` 是一个 `list<string>`，一行一个头，写法与 `Response.headers` 返回的相同：`"名字: 值"`。传空列表或者 `null` 就是不追加任何头。
+`headers` 为 `list<string>`，每项表示一行请求头，格式为 `"名字: 值"`（与 `Response.headers` 一致）；传入空列表或 `null` 表示不附加自定义请求头。
 
-库按第一个冒号把一行拆成名字与值，去掉名字两端的空白与值左端的空白，再发出去。三种写法算这一行不合法，都抛 10109 号，消息里说是第几行：整行没有冒号、冒号前面什么都没有、行里出现回车或换行。最后那一种挡的是拼出第二行请求头这种写法，所以只要值可能来自外部，这一道就值得留着。
-
-一行最长 4096 个字符，超过同样报 10109。名字与值都只写 ASCII：实测 Windows 10 上，值里的非 ASCII 字符会被系统按本机代码页转换，对方收到的字节与写进去的 UTF-8 并不相同。
+内部按第一个冒号拆分头部名称与值，并去除名称两端及值左端的空白。以下情况会抛出 10109（消息会指明出错行号）：缺少冒号、冒号前为空、包含回车或换行符（防止请求头注入），或单行长度超过 4096 字符。此外，请仅在请求头名称和值中使用 ASCII 字符：实测在 Windows 10 上，非 ASCII 字符会被系统按本地代码页转换，导致发送字节与 UTF-8 不一致。
 
 ```nf
 let hs:list<string> = [
@@ -67,36 +55,28 @@ let r:Response = http.request("POST", "http://127.0.0.1:8080/api", body, hs)
 console.print(r.status, length(r.headers))
 ```
 
-`Content-Length` 与 `Host` 不用自己写，系统会补。
+`Content-Length` 与 `Host` 由系统自动补全，无需手动添加。
 
 ## 应答的大小
 
-`max_body_bytes` 是这次请求愿意收下的正文字节数。超过就抛 10106 号，消息里带上限与实际收到的字节数，整个请求作废，拿不到 `Response`——这一组不交半个正文出来，因为半个 JSON 与对方发来的坏数据在屏幕上长得一样。
-
-写 `0` 或者省掉就是不限制，对方给多少收多少。写负数抛 10107 号。
+`max_body_bytes` 用于限制允许接收的最大响应体字节数。超过上限时会抛出 10106（消息包含上限值与实际接收字节数），整个请求中止而不返回不完整的响应体。传 `0` 或省略表示不限制；传负数会抛出 10107。
 
 ```nf
 let r:Response = http.request("GET", "http://127.0.0.1:8080/big", null, [], 60000, false, 1048576)
 console.print(length(r.body))
 ```
 
-压缩的应答会解开之后再交给 `body`，`headers` 里那一行 `Content-Encoding` 照原样留着。gzip 由系统的 winhttp 解开，deflate 由库自己解开，zlib 包裹的与不带包裹的 raw deflate 两种都认。
+压缩响应会在解压后写入 `Response.body`，而 `Response.headers` 中的 `Content-Encoding` 会原样保留。
 
-deflate 解压不校验 zlib 的 Adler-32 校验和。
+`gzip` 由系统 WinHTTP 解压（需 Windows 8.1 及以上版本，旧系统跳过发送 `Accept-Encoding: gzip`）；`deflate` 由标准库自行解压（同时支持 zlib 包裹流与 raw deflate 流，不校验 zlib 的 Adler-32）。
 
-deflate 不能交给系统：系统只认不带包裹的那一种，而网上多数服务器给的是 zlib 包裹的。
-
-系统还会自己写上 `Accept-Encoding: gzip`，所以这一项不用自己管。gzip 的自动解压要 Windows 8.1 以上，旧系统上库把这一项跳过；deflate 由库自己解，不受这个版本限制。
-
-`max_body_bytes` 按解开之后的大小算：压缩时没超、解开后超了，同样抛 10106。deflate 正文解不开（`Content-Encoding` 说是 deflate，内容却不是合法的 deflate 流）抛 10113。
+`max_body_bytes` 按**解压后**的大小计算，超限同样抛 10106；若 `deflate` 正文解压失败则抛 10113。
 
 ## 证书
 
-https 的加密、证书与重定向都由系统的 winhttp 处理。证书校验不通过就抛 10101 号，消息里带上系统给出的原始错误码。
+HTTPS 的加密、证书校验和重定向均由系统 WinHTTP 处理；证书校验失败时抛出 10101，并附带系统原始错误码。
 
-`ignore_cert_error` 写 `true` 时，五类证书问题都不再拦：签发者不认识、证书名字与访问的地址不符、证书过期或还没生效、用途不对、签名算法太弱。默认是 `false`，也就是照旧校验。
-
-测试设备的自签证书可以写这一个开关。它是逐次请求的开关：这一条写了 `true`，下一条不写仍要校验。它只免掉证书这一项，超时、应答大小那两条照旧管着。
+将 `ignore_cert_error` 设为 `true` 会跳过五类证书错误：未知签发者、域名不匹配、证书过期或未生效、用途不符以及弱签名算法。该参数默认为 `false`，且仅对当前这一次请求生效（适合测试环境中的自签证书设备），不影响超时与响应体大小限制。
 
 ```nf
 let r:Response = http.request("GET", "https://192.168.1.10/api/status", null, [], 5000, true)
@@ -105,11 +85,7 @@ console.print(r.status)
 
 ## 重定向与凭据
 
-请求头会跟着重定向一起送到下一跳，而下一跳可能是另一台主机。带着令牌出去的时候，这就是把令牌交给了一台没有约定过的机器。
-
-所以规则定成一条：`headers` 里出现了 `Authorization`、`Cookie`、`Proxy-Authorization` 三者之一，这一次请求就不自动跟随重定向，`30x` 原样返回，`Response.headers` 里能看到 `Location`。
-
-要不要跟过去、带不带着那个头跟过去，由写程序的人决定。没有这三个头的请求照旧一路跟到底。
+由于自动跟随重定向可能将敏感请求头转发至另一台主机，因此当 `headers` 中包含 `Authorization`、`Cookie` 或 `Proxy-Authorization` 之一时，该次请求不会自动跟随重定向，而是直接返回 `30x` 响应（可从 `Response.headers` 中读取 `Location`），由调用方决定后续行为。不含上述三个请求头的请求则照常自动跟随重定向。
 
 ```nf
 let hs:list<string> = ["Authorization: Bearer abc123"]
@@ -124,7 +100,7 @@ for (line:string in first.headers) {
 
 ## Cookie
 
-库不保存 Cookie。同一台设备上连着发几个请求时，从上一个应答的头里挑出 `Set-Cookie`，拼成一条 `Cookie` 头带过去。
+标准库不内置 Cookie 持久化管理。如需在连续请求间维持会话，可从上一个响应头中提取 `Set-Cookie`，并手动拼接为后续请求的 `Cookie` 头：
 
 ```nf
 let jar:list<string> = []
@@ -144,17 +120,13 @@ method collect(r:Response) {
 }
 ```
 
-`method collect` 那段也可以写进一个包里，让每个工程都免掉这一遍。
+可以将 `collect` 这类辅助函数封装到包中，方便在多个工程里复用。
 
 ## 超时
 
-一次调用就在调用方那一条线程里停在原地等待，所以四个函数都接受超时参数 `timeout_ms`。
+HTTP 请求会阻塞当前线程，因此四个函数均支持 `timeout_ms` 参数。该超时值覆盖域名解析、建立连接、发送请求与接收响应四个阶段（与 `net.connect` 不同，`http` 组的超时包含域名解析阶段，见[TCP 套接字](/stdlib/057_net)）。
 
-解析网址、建立连接、发送请求、接收响应四个阶段共用同一个超时毫秒数。
-
-域名解析的耗时也计入这个超时；`net.connect` 的超时不覆盖域名解析阶段，`http` 这一组没有这项例外（见 [TCP 套接字](/stdlib/057_net)）。
-
-要一边等应答、一边按固定间隔发心跳，就起一条线程专门发心跳（[线程](/stdlib/067_thread)）。这一组的临时数据按线程各一份，两条线程各发各的请求，互不干扰。
+如果需要边等待响应边定期发送心跳，可启动单独的线程执行心跳逻辑（见[线程](/stdlib/067_thread)）。各线程维护独立的内部临时缓冲，并发请求互不干扰：
 
 ```nf
 method beat(take url:string):int {
@@ -174,11 +146,11 @@ let sent:int = t.wait()
 console.print(data.status, sent)
 ```
 
-心跳要发多少次由工作函数自己计数：这一版没有从外部线程发送取消信号的机制。
+由于当前版本不支持从外部向线程发送取消信号，心跳次数需要由工作函数自行控制。
 
 ## 网址
 
-网址只接受 `http://` 与 `https://` 两种开头，其余一概拒绝。带查询串时按平时的写法即可：
+`url` 参数仅接受 `http://` 和 `https://` 协议前缀，其他协议会被拒绝。查询参数按常规 URL 格式书写即可：
 
 ```nf
 let q:Response = http.get("http://example.com/search?word=甲")
@@ -187,20 +159,16 @@ console.print(q.status)
 
 ## 流式接收
 
-`http.stream` 只发送 GET 请求并接收响应头，不等待正文收完。返回的是 `HttpStream`：它独占这次请求的会话、连接与请求三个系统句柄，正文留在网络上，由调用方决定什么时候读、读多少。
+`http.stream` 仅发送 GET 请求并在收到响应头后立即返回 `HttpStream` 句柄，响应体保留在网络流中，由调用方按需分块读取。该句柄独占本次请求的会话、连接和请求三个系统句柄。
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `HttpStream.read(max_bytes)` | `Bytes` | 10120、10121 | 最多读 `max_bytes` 个字节，返回新字节块；返回空块表示正文已读完。`max_bytes` 会被钳制到 `1～4096`（不抛错） |
-| `HttpStream.header(name)` | `string` | 10120 | 不区分大小写地取一个响应头，返回第一个匹配的值；没有这个头就返回 `null` |
-| `HttpStream.header_all(name)` | `list<string>` | 10120 | 不区分大小写地取出所有同名响应头，按响应里的顺序返回一张新表；没有这个头就返回空表 |
-| `HttpStream.close()` | 没有 | 10120 | 立刻释放流式请求持有的三个系统句柄。**与其他系统句柄的幂等 `close()` 不同，重复调用会抛 `10120`**；未显式关闭时作用域结束自动关闭 |
+| `HttpStream.read(max_bytes)` | `Bytes` | 10120、10121 | 最多读取 `max_bytes` 字节并返回新字节块；返回空块表示正文已读完。`max_bytes` 会被钳制到 `1～4096`（不抛错） |
+| `HttpStream.header(name)` | `string` | 10120 | 不区分大小写地获取第一个匹配的响应头值；不存在时返回 `null` |
+| `HttpStream.header_all(name)` | `list<string>` | 10120 | 不区分大小写地按响应顺序返回所有同名响应头的值列表；不存在时返回空列表 |
+| `HttpStream.close()` | 没有 | 10120 | 立即释放流式请求持有的三个系统句柄。**与其他系统句柄的幂等 `close()` 不同，重复调用会抛 `10120`**；未显式关闭时将在作用域结束自动关闭 |
 
-先看头，再读正文。
-
-`HttpStream` 是独占句柄：不能复制、不能装进容器，也不能从函数返回之后再由两处一起用。关闭之后的句柄变成空值，再读、再查头都会抛 10120，不会拿到另一个请求的正文。
-
-一次 `HttpStream.read(max_bytes)` 只对应系统的一轮读取：网络上有多少就先拿多少，最多不超过传入的上限。想要“一直读到空块”就写个循环，每轮自己决定怎么处理这段字节。
+`HttpStream` 属于独占句柄，不可复制，也不能存入容器。关闭后句柄变为空值，继续读取或查询响应头都会抛出 10120。每次 `read(max_bytes)` 仅执行一轮底层读取，返回当前可用的数据（不超过上限）；如需读完全部正文，请在循环中持续读取直至返回空字节块：
 
 ```nf
 let s:HttpStream = http.stream("http://example.com/big")
@@ -218,20 +186,20 @@ console.print(total)
 
 ## Response
 
-`Response` 是一个 `struct`，包含三个字段，另外带两个查头的成员：
+`Response` 是一个包含 3 个字段的 `struct`，并提供了 2 个查询响应头的方法：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `status` | `int` | 200、404 这样的数值。四百多与五百多的状态码都不算出错，要自己判断 |
-| `headers` | `list<string>` | 每一行形如 `"名字: 值"`。要取出值，需要自己按冒号拆分 |
-| `body` | `Bytes` | 完整的正文，一段字节数据。是不是文本、是什么编码，由接收的一方决定 |
+| `status` | `int` | HTTP 状态码（如 `200`、`404`）。`4xx` 和 `5xx` 状态码不会抛出错误，需自行判断 |
+| `headers` | `list<string>` | 响应头行列表，每行格式为 `"名字: 值"` |
+| `body` | `Bytes` | 完整的响应体字节数据；编码解析由调用方负责 |
 
 | 写法 | 返回 | 说明 |
 | --- | --- | --- |
-| `Response.header(name)` | `string` | 不区分大小写地取一个响应头，去掉名字与值两端的空白；返回第一个匹配的值，没有就返回 `null` |
-| `Response.header_all(name)` | `list<string>` | 不区分大小写地取出所有同名响应头，按响应里的顺序返回一张新表；没有就返回空表 |
+| `Response.header(name)` | `string` | 不区分大小写地查询第一个匹配的响应头值，并去除两端空白；不存在时返回 `null` |
+| `Response.header_all(name)` | `list<string>` | 不区分大小写地按原顺序返回所有同名响应头的值列表；不存在时返回空列表 |
 
-两个成员只读 `Response.headers` 里已有的那一行行文本，不会再发一次请求，也不会改动 `headers` 字段。返回的值是新分配的，销毁 `Response` 之后仍然可以读。
+这两个方法仅读取 `Response.headers` 字段且不会修改原列表，返回的值为新分配的数据，销毁 `Response` 后仍可安全使用。
 
 ```nf
 let r:Response = http.get("http://example.com/")
@@ -239,41 +207,37 @@ console.print(r.header("Content-Type"))
 console.print(length(r.header_all("Set-Cookie")))
 ```
 
-`body` 字段的类型是 `Bytes`，它的成员与错误码写在[字节块](/stdlib/047_bytes)一页。
+`body` 的类型是 `Bytes`，相关操作和错误码请参见[字节块](/stdlib/047_bytes)。
 
 ## 出错的时候
 
-网络这一类失败共用十四个错误码（[错误信息索引](/tools/060_errors)），`net` 组与 `http` 组用的是同一张表。
-
-系统那边的错误码有一千多个，逐个分配会把文档写得过长；一个都不分配又只能让读者猜测。折中的办法是一类失败用一个错误码，消息里带上系统的原始错误码：
+`net` 与 `http` 共用网络错误码表（共 14 个，完整列表见[错误信息索引](/tools/060_errors)）。底层系统错误码按类别归入对应错误码，同时在错误消息中保留系统原始错误码：
 
 ```text
 error (10101): cannot connect to this address (system code 10061)
 error (10103): cannot resolve http://nef-没有这个域名.invalid/ (system code 12007)
 ```
 
-`10100` 到 `10105` 是 `net` 与 `http` 共用的六条，`10106` 到 `10109` 与 `10113` 是 `http.request` 自己给的五条：
+其中 `10100`～`10105` 为 `net` 与 `http` 共用，`10106`～`10109` 与 `10113` 由 `http.request` 产生，`10120`～`10122` 仅由 `http.stream` 及其成员抛出：
 
 | 错误码 | 说的是 |
 | --- | --- |
-| 10100 | 这一类的默认码：系统的原始错误码没有折进对照表时用它，消息里照样带上系统的原始号码 |
-| 10101 | 连不上这个地址：连接被拒绝、没有路由、主机或网络不可达、TLS 与证书校验失败都归入这个错误码 |
-| 10102 | 等待超时：四个阶段中任何一个阶段的耗时超过传入的超时毫秒数 |
-| 10103 | 无法解析这个名字：网址里的域名没有解析成功，消息里带上整个网址 |
-| 10104 | 地址或端口不合法：网址的端口越界，或者解析不出网址的主机 |
-| 10105 | 这条连接已不可用：对方关闭了连接，或者发送、接收时连接已断 |
-| 10106 | 应答正文超过 `max_body_bytes`，消息里带上限与实际收到的字节数 |
-| 10107 | `max_body_bytes` 是负数 |
-| 10108 | `method` 不在那七个词里，消息里带上传入的方法名 |
-| 10109 | `headers` 里有一行不是 `名字: 值`，消息里带上是第几行 |
-| 10113 | 应答的压缩正文解不开：`Content-Encoding` 说是 `deflate`，正文却不是合法的 deflate 流 |
-| 10120 | 流式句柄已经关闭、是空值或者已经失效：读、查头、关时都可能报 |
-| 10121 | 读取流式应答的正文失败，消息里带系统给出的原始错误码 |
-| 10122 | 打开的流式句柄太多，句柄表无法再增长 |
+| 10100 | 默认网络错误：系统错误码未映射到具体分类时使用，消息仍附带系统原始错误码 |
+| 10101 | 无法连接目标地址：包括连接被拒绝、无路由、主机/网络不可达及 TLS/证书校验失败 |
+| 10102 | 等待超时：任一阶段耗时超过指定的 `timeout_ms` |
+| 10103 | 域名解析失败，消息中附带完整网址 |
+| 10104 | 地址或端口非法：端口越界或无法解析主机名 |
+| 10105 | 连接不可用：对端已关闭连接，或收发途中连接断开 |
+| 10106 | 响应体超过 `max_body_bytes`，消息中包含上限与实际接收字节数 |
+| 10107 | `max_body_bytes` 为负数 |
+| 10108 | `method` 不在允许的 7 个方法名之中，消息附带传入的方法名 |
+| 10109 | `headers` 中某一行格式不合法，消息指明出错行号 |
+| 10113 | `Content-Encoding: deflate` 的响应体不是合法的 deflate 流，无法解压 |
+| 10120 | 流式句柄已关闭、为空或已失效（读取、查头、重复关闭均可能抛出） |
+| 10121 | 读取流式响应体失败，消息附带系统原始错误码 |
+| 10122 | 打开的流式句柄数量过多，句柄表无法继续扩容 |
 
-后五个号是这一组自己给的，不来自系统；流式句柄的三个号只由 `http.stream` 及其成员抛出。
-
-十四个错误码都能用 `catch` 捕获（[错误处理](/learn/031_errors)）：
+这 14 个错误码均可通过 `catch` 捕获（参见[错误处理](/learn/031_errors)）：
 
 ```nf
 try {
@@ -286,11 +250,9 @@ try {
 
 ## 未提供的能力
 
-`http.request`、`http.get`、`http.post` 仍然不支持分块接收：完整的响应体在 `Response.body` 里，`max_body_bytes` 只挡大小。先拿到头再决定收不收正文，用 `http.stream`；只想问大小、不打算收正文，用 `HEAD` 请求。
-
-不读对方指定的根证书。要信任一台自签证书的设备，要么把那张证书装进系统的受信任根证书存储（`certutil -addstore`，需要管理员权限，一次装好之后这一组不用改就认），要么在下一次请求里写 `ignore_cert_error`。
-
-没有异步与定时动作：`http.request` 就在调用它的那一条线程里等。并行靠线程（[线程](/stdlib/067_thread)）。
+- **不支持分块读取（`request`/`get`/`post`）**：这三者会接收完整响应体到 `Response.body`（可用 `max_body_bytes` 限制大小）。如需流式读取请使用 `http.stream`，仅查询响应头请使用 `HEAD`。
+- **不支持自定义根证书文件**：如需信任自签证书设备，可将证书导入系统受信任根证书存储（`certutil -addstore`，需管理员权限），或为单次请求设置 `ignore_cert_error = true`。
+- **不支持异步 API 或定时器**：请求会阻塞当前线程，如需并行请使用[线程](/stdlib/067_thread)。
 
 ## 参见
 

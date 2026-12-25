@@ -1,19 +1,15 @@
 # 路径
 
-这一组叫 `path`，六个函数处理的是路径的写法：拼接、取最后一段、取扩展名、取上一级目录、判断是否为绝对路径、判断文件或目录是否存在。
-
-只有 `path.exists` 访问系统。
-
-另外五个函数只看这条路径怎么写，不检查它指向的内容是否在磁盘上。
+`path` 组包含 6 个函数，用于拼接路径、提取文件名/扩展名/父目录、判断是否为绝对路径以及检查路径是否存在。其中只有 `path.exists` 会访问文件系统，其余 5 个函数仅处理路径字符串本身。
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `path.join(dir, name)` | `string` | 不抛 | 拼接一条路径，分隔符按本机习惯补充；它只处理字符串，不访问系统 |
-| `path.file_name(path)` | `string` | 不抛 | 取最后一段，包含扩展名；整条都是分隔符时返回 `""` |
-| `path.extension(path)` | `string` | 不抛 | 取最后一个点之后的部分，没有点时返回 `""` |
-| `path.directory_name(path)` | `string` | 不抛 | 取上一级目录，不带分隔符：`C:/work/demo.nf` 得到 `C:/work`，反斜杠写法 `a\b\c.nf` 得到 `a\b`。整条路径里没有分隔符时返回空文本。末尾本来就带分隔符时（`C:/work/`）返回 `C:`：返回的是这个目录所在的上一级 |
-| `path.is_absolute(path)` | `boolean` | 不抛 | 判断是否为绝对路径。第一个字符是斜杠（两种斜杠都算）时一定是；前两个字符是一个字母加一个冒号时也是，`F:/a`、`F:`、`F:a` 都算：`F:a` 这种写法在本机就是“在这个盘上从当前目录起”。只查看写法，不查看盘是否存在：盘是否存在要问 `path.exists` 与 `file.exists` |
-| `path.exists(path)` | `boolean` | 10051 | 判断文件或目录是否存在，只询问不抛出错误；空串这类无法提交给系统的路径抛 10051 |
+| `path.join(dir, name)` | `string` | 不抛 | 按本机习惯的分隔符拼接两个路径段；仅做字符串处理，不访问文件系统 |
+| `path.file_name(path)` | `string` | 不抛 | 提取最后一段（包含扩展名）；整条路径全为分隔符时返回 `""` |
+| `path.extension(path)` | `string` | 不抛 | 提取最后一段中最后一个点之后的扩展名；没有点时返回 `""` |
+| `path.directory_name(path)` | `string` | 不抛 | 提取父目录路径（不含末尾分隔符）：`C:/work/demo.nf` 返回 `C:/work`，`a\b\c.nf` 返回 `a\b`。不含分隔符时返回 `""`；末尾带分隔符时（如 `C:/work/`）返回其上一级 `C:` |
+| `path.is_absolute(path)` | `boolean` | 不抛 | 按字符串格式判断是否为绝对路径：以 `/` 或 `\` 开头，或以盘符加冒号开头（如 `F:/a`、`F:`、`F:a`）均返回 `true`。不检查磁盘是否真实存在（请用 `path.exists` 或 `file.exists`） |
+| `path.exists(path)` | `boolean` | 10051 | 判断文件或目录是否存在；仅在路径本身非法（如空串）无法提交给系统时抛 10051 |
 
 ```nf
 let full:string = path.join("docs", "notes.md")
@@ -21,7 +17,7 @@ let full:string = path.join("docs", "notes.md")
 console.print(path.file_name(full), path.extension(full))   // notes.md md
 ```
 
-`path.join` 一次只接受两个参数，三个以上的路径段要连着调用多次。四个参数的写法在编译期就被拒绝，报的是 `join takes 2 argument(s), got 4`。
+`path.join` 每次只接受 2 个参数，拼接多段路径时需要嵌套或连续调用。如果传入 4 个参数，会在编译期报错：`join takes 2 argument(s), got 4`。
 
 ```nf
 let a:string = path.join("docs", "notes.md")
@@ -39,29 +35,19 @@ docs\notes.md C:/work
 true false
 ```
 
-输出的分隔符是反斜杠：`path.join` 按本机习惯补分隔符，Windows 上返回的就是反斜杠写法。`path.is_absolute` 只查看写法，`C:/work` 这种带盘符与冒号的算绝对路径，`docs\notes.md` 没有盘符也没有开头的斜杠，算相对路径。
+在 Windows 上，`path.join` 会补入反斜杠 `\`。`path.is_absolute` 仅检查路径格式：带盘符与冒号的 `C:/work` 返回 `true`，而相对路径 `docs\notes.md` 返回 `false`。
 
 ## 分隔符怎么补
 
-`path.join` 遵循“缺一个才补一个”，不是每次都加一个。
+`path.join` 仅在两段之间缺少分隔符时才会补入一个，因此 `path.join("docs\\", "notes.md")` 与 `path.join("docs", "\\notes.md")` 都会返回 `docs\notes.md`，不会产生连续分隔符。如果任一参数为空字符串，则直接返回另一端的拷贝。
 
-`path.join("docs\\", "notes.md")` 与 `path.join("docs", "\\notes.md")` 都返回 `docs\notes.md`，不会出现两个连续的分隔符。
-
-`path.join` 遇到空文本时，直接返回另一端文本的拷贝。
-
-`path.file_name` 会先跳过末尾的分隔符，所以 `path.file_name("docs\\")` 返回 `docs`，不是空串。整条路径都是分隔符时才返回空串。
-
-`path.extension` 只看最后一段里的点，而且这个点要在最后一段的中间：`n.tar.gz` 返回 `gz`。
-
-`path.extension(".nf")` 返回 `""`：以点开头的名字里，第一个点属于名字本身，不算扩展名。
+`path.file_name` 会先忽略末尾的分隔符，因此 `path.file_name("docs\\")` 返回 `docs`；只有整条路径全由分隔符组成时才返回 `""`。`path.extension` 只检查最后一段中位于中间的点号：`"n.tar.gz"` 返回 `"gz"`，而 `".nf"` 返回 `""`（开头的点属于文件名本身）。
 
 ## 两处容易出错
 
-`path.join` 按本机习惯补分隔符，所以返回的文本里可能是 `\`。带反斜杠的路径文本不要写进 `import`：`import` 那里的路径只接受 `/`，而 `\` 在字符串里是转义记号。
+首先，`path.join` 在 Windows 上返回包含 `\` 的路径，不要将这种路径直接写入 `import` 语句（`import` 路径仅接受 `/`，且 `\` 在字符串字面量中是转义前缀）。
 
-`path.exists` 只询问不抛出错误：路径能够提交给系统、而系统回答没有这个文件或目录，就返回 `false`。
-
-无法提交给系统的路径（空串、本机放不下的长度或含非法字符）算路径本身不合法，不算“不存在”，一律抛 10051 号；`file.read` 遇到同样的路径问题时抛出的也是 10051 号。
+其次，`path.exists` 在路径合法但目标不存在时返回 `false`；只有路径本身无法提交给系统（空串、超出系统长度限制或包含非法字符）时才会抛出 10051，这与 `file.read` 的路径校验行为一致。
 
 ## 参见
 

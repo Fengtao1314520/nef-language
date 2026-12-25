@@ -1,12 +1,10 @@
 # Nef 官网
 
-Nef 语言文档站的源码，用 VitePress 编写。`index.md` 是首页，六个板块各占一个目录。
+这是 Nef 语言文档站的源码目录，基于 VitePress 构建。`index.md` 为站点首页，其余内容按六个板块分布在各自子目录中。
 
 ## 依赖
 
-需要 Node.js（本仓库在 v24.18.0 上开发与验证）。站点依赖只有 `vitepress` 与 `markdownlint-cli2`，版本在 `package.json`。
-
-站点的示例代码由编译器的命令行程序核对，脚本在仓库根查找 `nf.exe`（Windows）或 `nf`（其他系统）。改过编译器后要重新生成：
+站点需要 Node.js（开发环境与验证版本为 v24.18.0），直接依赖仅包含 `vitepress` 与 `markdownlint-cli2`，具体版本见 `package.json`。由于检查脚本会调用编译器验证文档中的代码示例，它会在仓库根目录查找 `nf.exe`（Windows）或 `nf`（其他系统）。如果你修改过编译器源码，请先重新编译：
 
 ```text
 cd compiler
@@ -20,7 +18,7 @@ npm install
 npm run dev
 ```
 
-启动地址由终端打印出来。正文改动是热更新。
+启动后终端会打印本地访问地址，修改 Markdown 正文支持热更新。
 
 ## 构建与部署
 
@@ -29,11 +27,9 @@ npm run build
 npm run preview -- --port 5200 --host 127.0.0.1
 ```
 
-`npm run build` 输出到 `.vitepress/dist`，是纯静态文件。部署走 GitHub Pages：仓库里的 `.github/workflows/deploy.yml` 在 `main` 有推送时构建并发布，站点部署在仓库名那一段路径下。
+`npm run build` 会将纯静态产物输出到 `.vitepress/dist`。部署通过 GitHub Pages 自动完成：当 `main` 分支有推送时，`.github/workflows/deploy.yml` 会自动构建并发布到仓库名对应的子路径下。
 
-路径前缀由环境变量 `BASE_PATH` 决定（`config.mts` 读它）：工作流按仓库名算出 `/仓库名/`；换成自己的域名时不设这个变量，就部署在根路径。本地想看子路径的效果，跑 `BASE_PATH=/nef/ npm run build`。
-
-`npm run preview` 在本地预览这份构建产物。
+路径前缀由环境变量 `BASE_PATH` 控制（由 `config.mts` 读取）：工作流会自动将其设为 `/仓库名/`；如果部署在自定义根域名下，留空即可。你也可以在本地通过 `BASE_PATH=/nef/ npm run build` 预览子路径构建效果，并用 `npm run preview` 启动本地预览。
 
 ## 内容检查
 
@@ -47,23 +43,17 @@ npm run verify    # check + ledger + rhythm + structure + typography + names + b
 
 | 脚本 | 查什么 |
 | --- | --- |
-| `check` | 代码高亮的词法单元表与编译器的词法单元（token）流一致；每个示例能通过编译，每个标记为错误写法的示例会被拒绝；导航和侧栏里每条链接都指向存在的页面 |
-| `ledger` | 把示例编译成可执行文件运行一遍，输出与正文标注的预期逐行比对，结果写进 `核对清单.json` |
-| `rhythm` | 检查段落长度与用词，并确认页面里没有开发进度 |
-| `structure` | markdownlint 查 markdown 结构：标题层级、表格列数、断裂的行、行首制表符（配置 `.markdownlint-cli2.jsonc`，与站内写法冲突的九条关掉并写明理由） |
-| `typography` | zhlint 查中文排版：中英文之间与引号内外的空格、全角半角标点（配置在仓库根的 `.zhlintrc`） |
-| `names` | 页面一级标题、侧栏与导航的文字、正文里的链接文字必须是同一个词；教程那一栏允许"第 N 课："前缀，顶部导航那六个板块名不要求等于某页标题 |
-| `build` | 生成站点，同时检查正文里的相对链接 |
+| `check` | 检查高亮词法单元表与编译器词法单元（token）流是否一致；验证合法示例可编译、错误示例会被拒绝；检查导航和侧栏链接目标是否存在 |
+| `ledger` | 将示例编译为可执行文件并运行，把实际输出与正文标注的预期逐行比对，结果写入 `核对清单.json` |
+| `rhythm` | 检查段落长度与禁用词汇，并确认正文未混入开发进度描述 |
+| `structure` | 通过 markdownlint 检查标题层级、表格列数、断行与行首制表符（配置在 `.markdownlint-cli2.jsonc`） |
+| `typography` | 通过 zhlint 检查中文排版规范，包括中英文与引号间距、全角半角标点（配置在仓库根 `.zhlintrc`） |
+| `names` | 检查页面一级标题、侧栏/导航文字与正文内部链接文字是否一致（教程允许“第 N 课：”前缀，顶部六个板块名不要求对应某页标题） |
+| `build` | 构建站点并检查正文中的相对链接 |
 
-代码块标记有五种：`nf`、`nf-bad`、`nf-frag`、`nef`、`text`。
+文档支持五种代码块标记：`nf`、`nf-bad`、`nf-frag`、`nef` 和 `text`，具体校验规则实现在 `tools-site/check-site.mjs` 中。`tools-site/` 目录共包含五个自写检查脚本（`check`、`ledger`、`rhythm`、`typography`、`names`）；`structure` 由 markdownlint 负责，`build` 由 VitePress 负责。
 
-检查的跑法写在 `package.json` 的 scripts 里。`tools-site/` 里有五个自写的检查脚本（`check`、`ledger`、`rhythm`、`typography`、`names`）。
-
-`structure` 交给 markdownlint，`build` 交给 VitePress，两项都不在这个目录里。
-
-这五种代码块标记各自的规矩由 `tools-site/check-site.mjs` 逐条核对。
-
-另有一条不属于检查的脚本：`make-third-party.mjs`（`npm run third-party`）重新生成 `public/third-party-licenses.txt`，那是网站发布物里那些第三方依赖的许可与版权行清单，依赖变动之后跑一次。
+此外，`make-third-party.mjs`（通过 `npm run third-party` 运行）用于重新生成 `public/third-party-licenses.txt`，记录站点发布物中前端依赖的许可与版权声明。每次依赖变更后请重新运行一次。
 
 ## 目录
 
@@ -80,24 +70,19 @@ tools-site/           五个自写检查脚本（`check`、`ledger`、`rhythm`�
 public/               favicon、logo、`third-party-licenses.txt`、`inter-font-license.txt` 等原样拷进产物的文件
 ```
 
-文件名前的数字是阅读顺序，一个目录占一段连续号码。新页面放进对应板块的目录，编号接在该目录号段末尾，再到 `config.mts` 的导航与侧栏登记。
-
-站点没有目录页，链接必须写到具体页面，例如 `/learn/021_index`。
+文件名前的数字决定阅读顺序，每个目录占用一段连续编号。新增页面时，请将文件放入对应目录并延续末尾编号，同时在 `config.mts` 的导航与侧栏中登记。站点不设目录汇总页，因此链接必须指向具体页面，例如 `/learn/021_index`。
 
 ## 写内容时
 
-侧栏标题与页面一级标题用同一个词。
+侧栏标题与页面一级标题必须保持一致，写作时请留意以下原则：
 
-- 一个页面只讲一件事，超出的部分留给下一课或参考页。
-- 报错示例里那句 `// 报：……` 要抄编译器的原文，不要凭记忆写。
-- 正文不写开发进度，不引用内部文档的章节编号。
-- 不引用仓库外或未公开的本地文档及内部决定编号。
-- 会随每轮变动的统计数（测试函数条数、报错句子数、页面份数）不写进页面。
-- 仓库里说惯了的词不进正文（钉住、挂上、借看、只借不交、写代码的人、站上……），这一批记在 `tools-site/rhythm.mjs` 的禁词表里；编译器原话写在行内代码里，不受这一张表管。
-- 语言规则本身以 `reference/` 那几页为准，用词阈值与禁词表在 `tools-site/rhythm.mjs`。
+- 每页聚焦一个主题，超出范围的内容留给后续课程或参考页。
+- 报错示例中的 `// 报：……` 注释必须原样引用编译器输出，不要凭记忆改写。
+- 不要在正文中写入开发进度、内部文档章节编号、仓库外未公开文档或内部决定编号。
+- 不要写入会随迭代频繁变动的统计数（例如测试条数、报错总数或页面数量）。
+- 避免使用仓库内部习惯用语与套话（具体禁用词表见 `tools-site/rhythm.mjs`；行内代码中的编译器原文不受此限制）。
+- 语言规则以 `reference/` 目录下的页面为准，排版与节奏检查规则见 `tools-site/rhythm.mjs`。
 
 ## 许可
 
-网站上的文字按 CC BY 4.0，全文见本目录的 `LICENSE`，同一份文本的出处在 `nef-licensing/LICENSE-DOCS.md`。
-
-代码按 Apache-2.0 加输出例外，全文见仓库根的 `LICENSE` 与 `NOTICE`。
+本站文档文字适用 CC BY 4.0，全文见本目录的 `LICENSE`（出处见 `nef-licensing/LICENSE-DOCS.md`）。代码适用 Apache-2.0 加输出例外，全文见仓库根目录的 `LICENSE` 与 `NOTICE`。

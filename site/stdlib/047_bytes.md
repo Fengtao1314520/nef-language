@@ -1,51 +1,35 @@
 # 字节块
 
-`Bytes` 是一段连续内存的字节块：每个位置存一个字节，总长度在 `bytes.allocate(size)` 这一步确定，创建之后只修改内容，不修改长度。
+`Bytes` 表示一段连续内存中的字节序列，在调用 `bytes.allocate(size)` 时确定总长度；创建后只能修改内容，不能改变长度。它是语言内建的引用类型，遵循[值与存放](/reference/038_memory)中的所有权规则。
 
-`Bytes` 是语言自带的内建引用类型，遵循[值与存放](/reference/038_memory)里的所有权约定。
+虽然也可以用 `list<byte>` 存放字节，但列表中的每个元素占用 8 字节（例如 5,607,424 字节的数据会占用 98,205,840 字节）；而 `Bytes` 没有这项开销，实际占用的内存与字节数一致。
 
-同样的内容放进 `list<byte>` 也放得下，只是容器的这种存法每个位置要占 8 个字节：5,607,424 个字节的数据要占 98,205,840 个字节。
+`Bytes` 本身不校验字符编码，只保存原始字节。编码校验仅在转为字符串时执行：调用 `text.from_bytes` 时如果遇到非法 UTF-8 序列会抛出 10044；而 `bytes.from_base64` 直接处理二进制数据，不会校验 UTF-8。
 
-`Bytes` 没有这笔额外开销，占多少内存就用多少内存。
-
-`Bytes` 不校验编码：字节块里放着的只是字节，这串字节是不是合法的 UTF-8，类型本身不过问。
-
-校验发生在把字节转换成文本的时刻：`text.from_bytes` 转换前要过一次 UTF-8 校验，不合法时抛 10044 号；`bytes.from_base64` 解出的字节不做校验，因为该函数接收的就是二进制本身。
-
-与 `string` 的分工按用途划分：要做计算、存进文件、通过网络发送出去，用 `Bytes`；要把内容当作文本继续读取，先用 `text.from_bytes` 转换成 `string`。
-
-`text.to_bytes`、`text.from_bytes`（[文本处理](/stdlib/046_text)）与 `file.read_bytes`、`file.write_bytes`（[读写文件](/stdlib/050_file)）返回和接收的都是 `Bytes`。
+因此，进行二进制计算、文件读写或网络传输时使用 `Bytes`；需要按文本处理时，再通过 `text.from_bytes` 转换为 `string`。`text.to_bytes`、`text.from_bytes`（[文本处理](/stdlib/046_text)）以及 `file.read_bytes`、`file.write_bytes`（[读写文件](/stdlib/050_file)）均使用 `Bytes`。
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `bytes.allocate(size)` | `Bytes` | 10030 | 创建一块指定长度的字节块，内容先全部置零。长度为负数时抛 10030 号（`the number of bytes requested by bytes.allocate cannot be negative`） |
-| `length(value)` | `int` | 不抛 | 返回字节的个数。与三种容器、文本的写法相同，不是点号成员 |
-| `b[i]` | `byte` | 10031 | 读取第 i 个字节，取值 0 到 255。越界抛 10031 号（`index out of bounds`） |
-| `b[i] = 字节` | 没有 | 10031 | 把一个字节写入指定位置。超出 0 到 255 的字面量在编译期拒绝；整数变量须先 `as byte` |
-| `b.slice(start, end)` | `Bytes` | 10031 | 截取 `[start, end)` 并返回新的字节块。起点为负、`end` 超出长度或 `start > end` 抛 10031 号；`start == end` 返回空字节块 |
-| `b.to_base64()` | `string` | 不抛 | 按 RFC 4648 标准表编码为 Base64 文本（含 `=` 补齐）。空字节块返回空文本 |
-| `bytes.from_base64(encoded)` | `Bytes` | 10014 | 按 RFC 4648 标准表解码为字节块。长度非 4 的倍数、`=` 位置错误或含非法字符抛 10014 号；不校验 UTF-8，不抛 10044 |
-| `bytes.join(parts)` | `Bytes` | 10092 | 按顺序将列表中的多块字节拼接为一块新字节块；任一元素为空句柄抛 10092，空列表返回空字节块 |
-| `bytes.deflate_compress(data)` | `Bytes` | 不抛 | 编码为 RFC 1951 deflate 流（静态 Huffman、32 KiB LZ77 窗口）。输入只读，返回新字节块 |
-| `bytes.deflate_decompress(data)` | `Bytes` | 10119 | 解码 RFC 1951 deflate 或 RFC 1950 zlib 流。非法流或带预置字典抛 10119；不校验 zlib 的 Adler-32 |
-| `bytes.gzip_compress(data)` | `Bytes` | 不抛 | 编码为 RFC 1952 gzip 容器（十字节头、deflate 流、CRC32 与原始长度）；时间戳与文件名留空，输入只读 |
-| `bytes.gzip_decompress(data)` | `Bytes` | 10119 | 解码 RFC 1952 gzip 容器，跳过可选头并校验 CRC32 与长度；有错抛 10119，输入只读 |
+| `bytes.allocate(size)` | `Bytes` | 10030 | 分配指定长度的字节块并将内容初始化为 0。长度为负数时抛 10030（`the number of bytes requested by bytes.allocate cannot be negative`） |
+| `length(value)` | `int` | 不抛 | 返回字节数。与容器和字符串一样使用全局函数，不是点号方法 |
+| `b[i]` | `byte` | 10031 | 读取第 `i` 个字节（取值 `0`～`255`）。越界时抛 10031（`index out of bounds`） |
+| `b[i] = 字节` | 没有 | 10031 | 写入第 `i` 个字节。超出 `0`～`255` 的字面量会在编译期报错；整数变量须先通过 `as byte` 转换 |
+| `b.slice(start, end)` | `Bytes` | 10031 | 截取 `[start, end)` 范围并返回新字节块。起点为负、`end` 越界或 `start > end` 时抛 10031；`start == end` 时返回空字节块 |
+| `b.to_base64()` | `string` | 不抛 | 按 RFC 4648 标准表编码为 Base64 字符串（含 `=` 填充）；空字节块返回空字符串 |
+| `bytes.from_base64(encoded)` | `Bytes` | 10014 | 按 RFC 4648 标准表解码为字节块。长度非 4 的倍数、`=` 位置错误或含非法字符时抛 10014；不校验 UTF-8，也不抛 10044 |
+| `bytes.join(parts)` | `Bytes` | 10092 | 按顺序拼接列表中的多个字节块并返回新字节块；任一元素为空句柄时抛 10092，空列表返回空字节块 |
+| `bytes.deflate_compress(data)` | `Bytes` | 不抛 | 编码为 RFC 1951 deflate 流（静态 Huffman、32 KiB LZ77 窗口）。只读输入，返回新字节块 |
+| `bytes.deflate_decompress(data)` | `Bytes` | 10119 | 解码 RFC 1951 deflate 或 RFC 1950 zlib 流。流格式非法或带预置字典时抛 10119；不校验 zlib 的 Adler-32 |
+| `bytes.gzip_compress(data)` | `Bytes` | 不抛 | 编码为 RFC 1952 gzip 容器（10 字节头、deflate 流、CRC32 与原始长度）；时间戳与文件名留空，只读输入 |
+| `bytes.gzip_decompress(data)` | `Bytes` | 10119 | 解码 RFC 1952 gzip 容器，跳过可选头并校验 CRC32 与长度；出错时抛 10119，只读输入 |
 
-输出形如 `[65, 255, 0]`：每个位置输出一个十进制数，空的字节块输出 `[]`。
-
-在 `null` 句柄上调用方法抛 10092 号，直接输出一个空句柄得到 `null`，这两条与三种容器的规则相同。
+打印 `Bytes` 时会输出形如 `[65, 255, 0]` 的十进制字节列表，空字节块输出 `[]`。对 `null` 句柄调用方法会抛出 10092，直接打印空句柄会输出 `null`，这与容器的规则一致。
 
 ## 所有权与相等比较
 
-把一个字节块赋给新变量、存入列表或写入类字段，都会发生所有权转移；离开作用域时内存自动释放。
+将 `Bytes` 赋值给新变量、存入列表或写入类字段时，都会发生所有权转移；离开作用域后其内存会自动释放。相等比较检查的是“是否为同一块内存”，而不是逐字节比较内容，这与容器相同；如需比较内容，请自行遍历比较。
 
-判断相等比较的是“是不是同一块字节”，不比较内容：要比较内容得自己写一段循环，这一点与三种容器相同。
-
-`Bytes` 句柄不能装箱为 `object`（`b as object` 是编译错误），也不能作为字典的键与集合的成员。
-
-句柄比较的是身份，不是内容。
-
-散列值要随内容保持稳定，而字节块的内容还能修改，所以 `Bytes` 句柄既不能装箱为 `object`，也不能当字典的键。
+由于哈希值需要随内容保持稳定，而 `Bytes` 的内容可变且按引用身份比较，因此 `Bytes` 不能装箱为 `object`（`b as object` 会导致编译错误），也不能作为字典的键或集合的元素。
 
 ## 创建、写入与截取
 
@@ -67,9 +51,7 @@ Hi
 
 ## Base64 编码与拼接
 
-要把一块字节写成能放进 JSON 的 Base64 编码字符，调用 `to_base64()`；反过来把编码好的文本读取回一块字节，用 `bytes.from_base64`。
-
-把两块合并成一块用 `bytes.join`：网络上一段一段接收的数据要连续存放，靠的就是这个函数。
+调用 `to_base64()` 可将字节块编码为适合嵌入 JSON 的 Base64 字符串；调用 `bytes.from_base64` 可将其解码回字节块。使用 `bytes.join` 可将多段字节块（例如分片接收的网络数据）合并为一块连续内存。
 
 ```nf
 let b:Bytes = "甲a".to_bytes()
@@ -86,17 +68,11 @@ console.print(bytes.join([]))
 []
 ```
 
-`bytes.from_base64` 解出来的字节不校验编码：`/w==` 解出的 `255` 在这里是一块字节序列里的内容。
-
-同样的文本用 `text.from_base64` 解码，就要过一次 UTF-8 校验，校验不过抛出 10044 号错误。
-
-选择哪一种由编写者决定：要做计算、存进文件、发送出去，选 `Bytes`；要当作文本继续读取，选 `text.from_base64`。
+`bytes.from_base64` 不会校验 UTF-8 编码，因此 `"/w=="` 会被直接解码为 `[255]`。如果使用 `text.from_base64` 解码相同的字符串，则会因为 UTF-8 校验失败而抛出 10044。处理二进制数据时应选择 `bytes.from_base64`，需要文本时再选择 `text.from_base64`。
 
 ## 按位置遍历
 
-要依次访问每一个位置，用带下标的计数循环：`for (i:int from 0 until length(b))`。
-
-`for (x:byte in b)` 这种写法不支持：能按位置遍历的四种类型是三种容器与文本。
+遍历字节块需要通过索引循环实现：`for (i:int from 0 until length(b))`。目前不支持 `for (x:byte in b)` 写法（可迭代类型仅限三种容器与字符串）。
 
 ## 参见
 

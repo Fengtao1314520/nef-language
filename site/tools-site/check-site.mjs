@@ -260,7 +260,7 @@ function checkCounts() {
   }
 
   // The syntax cheat-sheet sentence states keywords, built-in names, and their sum together.
-  const mKw = /(\d+) 个关键字，加上 (\d+) 个内建名称，一共 (\d+) 个词不能用作/.exec(syntax)
+  const mKw = /(\d+) 个关键字和 (\d+) 个内建标识符（合计 (\d+) 个）/.exec(syntax)
   if (!mKw) {
     bad.push({ file: 'reference/034_syntax.md', what: '关键字那一句', doc: '没找到', want: `${keywords} + ${reserved}` })
   } else {

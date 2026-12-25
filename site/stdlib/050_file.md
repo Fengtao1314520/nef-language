@@ -1,67 +1,53 @@
 # 读写文件
 
-这一组叫 `file`，负责与磁盘打交道：读取整个文件与写出整个文件、询问文件的属性、列出目录里的名字、按字节读写、创建目录、重命名、复制、遍历目录树。
+`file` 组负责文件系统操作，包括整个文件的读写与删除、属性查询、按字节偏移读写、目录创建/重命名/复制以及目录树遍历。
 
-`file` 组的二十三个函数加上 `FileReader` 的两个方法是这一页的全部内容。
+本页涵盖 `file` 组的 23 个函数以及 `FileReader` 句柄的 2 个方法。由于这些函数的首个参数通常是路径字符串而不是被操作对象，因此均采用组函数形式调用。
 
-这些函数的第一个参数是一个名字或者一条路径，不是被操作的对象，所以全部用组函数写法。
-
-路径的写法、环境变量与当前目录、启动另一个程序这三组分别写在[路径](/stdlib/051_path)、[环境变量与当前目录](/stdlib/052_environment)与[进程](/stdlib/053_process)。
-
-`file.read` 按 UTF-8 解析文本，并且丢弃开头的 BOM；写出时一律不带 BOM，写出的字节就是所写文本的 UTF-8，一个不多。要读取的是字节本身时，用“字节读写”一节的两个函数。
+路径字符串处理、环境变量与子进程分别见[路径](/stdlib/051_path)、[环境变量与当前目录](/stdlib/052_environment)和[进程](/stdlib/053_process)。默认情况下，`file.read` 按 UTF-8 解码文本并丢弃开头的 BOM；写入时始终输出不带 BOM 的 UTF-8 字节。如需处理原始二进制数据，请使用字节读写函数。
 
 ## file
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
-| `file.read(path)` | `string` | 10041、10044、10051、10091 | 读取整个文件；读取失败、路径无法提交给系统分别是 10041（`cannot read this file`）、10051（`this path is not usable on this machine`），内容不是合法 UTF-8 时是 10044；超出运行期块大小上限或内存不足时抛 10091（`cannot get memory from the operating system`） |
-| `file.open_lines(path)` | `FileReader` | 10041、10051、10091、10125 | 打开文本文件用于逐行流式读取，返回单个持有者的 `FileReader` 句柄；作用域结束时自动释放文件句柄与读缓冲 |
-| `file.write(path, text)` | 没有 | 10042、10051 | 写出整个文件，原有的内容被覆盖；写入失败抛 10042 号 |
-| `file.append(path, text)` | 没有 | 10042、10051 | 在尾部追加，文件不存在时直接创建；失败同样是 10042 号 |
-| `file.exists(path)` | `boolean` | 10051 | 只询问不抛出错误；路径本身无法提交给系统（空串、超过 32767 个宽字符、含非法字符）时仍然抛 10051，报的是 `this path is not usable on this machine`，不是“不存在” |
-| `file.remove(path)` | 没有 | 10041、10051 | 删除文件；删除失败抛 10041 号 |
-| `file.size(path)` | `int` | 10043、10045、10051 | 有多少个字节。路径不存在时是 10045，传入目录时是 10043 |
-| `file.modified(path)` | `int` | 10043、10045、10051 | 最后一次写入的时间，按从 1970-01-01 起算的秒计，与 `time.now()` 用同一个基准 |
-| `file.is_readonly(path)` | `boolean` | 10043、10045、10051 | 系统里的那个只读标记，询问的就是标记本身 |
-| `file.list_names(dir)` | `list<string>` | 10043、10051 | 列出该目录里的名字，不含 `.` 与 `..`，顺序不保证。名字长到转换不过来的条目会被跳过，不报错 |
-| `file.list_names_paths(dir)` | `list<string>` | 10043、10051 | 同样是列出目录里的名字，只是每个名字前面带上目录，取到之后可以直接打开。超长条目同样会被跳过 |
-| `file.read_bytes_from(path, at, count)` | `string` | 10041、10051 | 从第 `at` 个字节开始读取，最多读取 `count` 个字节；位置越过末尾时返回空文本 |
-| `file.write_at(path, at, text)` | 没有 | 10042、10051 | 从第 `at` 个字节开始覆盖写入，后面的内容不变；文件不存在时不创建 |
-| `file.read_bytes(path)` | `Bytes` | 10041、10051、10091 | 按字节读取整个文件，不校验编码、不丢弃 BOM；传入目录时也是 10041；超出运行期块大小上限或内存不足时抛 10091 |
-| `file.write_bytes(path, data)` | 没有 | 10042、10051 | 把整块 `Bytes` 按字节写出，原有内容被覆盖、文件不存在时新建 |
-| `file.make_directory(path)` | `boolean` | 10046、10051 | 创建指定的目录。真=这一次新建出来了，假=已经存在（同名的路径即使指向一个文件，也算存在）。上一级目录不存在时抛 10046 号，不会连续向上级创建 |
-| `file.ensure_directories(path)` | `boolean` | 10051 | 把缺失的各级目录一次创建完整。真=这条路径上的目录现在齐全了（本来就齐全的也算真），假=创建不出来（中间有一级同名的是文件、或者不允许写入）。不抛出错误。以 \\ 开头的网络路径返回假 |
-| `file.is_directory(path)` | `boolean` | 10051 | 判断是否为目录；路径根本不存在时也返回假，只询问不抛出错误 |
-| `file.rename(source, target)` | 没有 | 10047、10051 | 重命名，或者在同一个卷里移动位置；新名字已被占用、旧名字不存在都是 10047 号 |
-| `file.remove_directory(path)` | 没有 | 10041、10051 | 删除一个空目录；里面有内容就抛 10041 号，报的是 `cannot delete this directory` |
-| `file.copy(source, target)` | 没有 | 10041、10042、10051 | 整个复制一遍，目标已存在就被覆盖。源文件无法打开是 10041，目标写入失败（包括目标本身是一个目录）是 10042 |
-| `file.list_names_tree(root)` | `list<string>` | 10043、10051 | 列出这个目录之下的每一项，目录自身也算一条，每一条都是取到之后可以直接打开的路径。`.` 与 `..` 不在内，根目录自身也不在（它已经在参数里了），先后顺序按系统返回的次序。链接点与挂载点可以构造出一条遍历不完的循环，所以深度停在 64 层：超过就抛 10051，消息是 `directory nesting is deeper than 64 levels` |
-| `file.remove_tree(root)` | 没有 | 10041、10043、10051 | 把里面的内容一并删除。先删除文件，再逆着发现顺序删除目录，处理到上级目录时它里面已经空了，最后删除根目录自身。里面的内容删除失败就抛出错误：文件与目录都抛 10041 号，与 `file.remove`、`file.remove_directory` 的报错相同；根不存在、或者根不是一个目录时抛 10043 号。超过第 64 层抛 10051，这时更深的内容还没有删除，已经删掉的部分不恢复 |
-
-一共二十三个函数。
+| `file.read(path)` | `string` | 10041、10044、10051、10091 | 读取整个文本文件。读取失败抛 10041（`cannot read this file`），路径非法抛 10051（`this path is not usable on this machine`），非合法 UTF-8 抛 10044，超过运行期块大小上限或内存不足抛 10091（`cannot get memory from the operating system`） |
+| `file.open_lines(path)` | `FileReader` | 10041、10051、10091、10125 | 打开文本文件用于逐行流式读取，返回独占的 `FileReader` 句柄；作用域结束时自动释放文件句柄与读缓冲 |
+| `file.write(path, text)` | 没有 | 10042、10051 | 覆盖写入整个文件；写入失败抛 10042 |
+| `file.append(path, text)` | 没有 | 10042、10051 | 在文件末尾追加内容，文件不存在时新建；失败抛 10042 |
+| `file.exists(path)` | `boolean` | 10051 | 检查路径是否存在。仅在路径无法提交给系统（空串、超过 32767 个宽字符或含非法字符）时抛 10051（`this path is not usable on this machine`） |
+| `file.remove(path)` | 没有 | 10041、10051 | 删除文件；失败时抛 10041 |
+| `file.size(path)` | `int` | 10043、10045、10051 | 返回文件字节数。路径不存在抛 10045，传入目录抛 10043 |
+| `file.modified(path)` | `int` | 10043、10045、10051 | 返回最后修改时间（自 1970-01-01 起的秒数，与 `time.now()` 基准相同） |
+| `file.is_readonly(path)` | `boolean` | 10043、10045、10051 | 查询文件系统的只读属性标记 |
+| `file.list_names(dir)` | `list<string>` | 10043、10051 | 列出目录下的条目名（不含 `.` 与 `..`，不保证顺序）；超长无法转换的条目会被跳过且不报错 |
+| `file.list_names_paths(dir)` | `list<string>` | 10043、10051 | 与 `list_names` 相同，但返回值已拼接目录前缀，可直接用于打开文件；超长条目同样会被跳过 |
+| `file.read_bytes_from(path, at, count)` | `string` | 10041、10051 | 从第 `at` 字节开始读取，最多 `count` 字节；偏移超出文件末尾时返回空字符串 |
+| `file.write_at(path, at, text)` | 没有 | 10042、10051 | 从第 `at` 字节开始覆盖写入，不改变其后内容；文件不存在时不会创建 |
+| `file.read_bytes(path)` | `Bytes` | 10041、10051、10091 | 读取整个文件的原始字节，不校验 UTF-8 也不丢弃 BOM；传入目录抛 10041，超出块大小上限或内存不足抛 10091 |
+| `file.write_bytes(path, data)` | 没有 | 10042、10051 | 将整块 `Bytes` 覆盖写入文件，文件不存在时新建 |
+| `file.make_directory(path)` | `boolean` | 10046、10051 | 创建单个目录。本次新建返回 `true`，路径已存在（包括同名文件）返回 `false`；父目录不存在时抛 10046，不会递归创建 |
+| `file.ensure_directories(path)` | `boolean` | 10051 | 递归创建缺失的各级目录。目录齐全（含原本已存在）返回 `true`，无法创建（如中间层级为同名文件或无写入权限）返回 `false`；以 `\\` 开头的网络路径返回 `false` |
+| `file.is_directory(path)` | `boolean` | 10051 | 判断路径是否为目录；路径不存在时返回 `false`，不抛错 |
+| `file.rename(source, target)` | 没有 | 10047、10051 | 重命名或在同卷内移动路径；目标已存在或源不存在均抛 10047 |
+| `file.remove_directory(path)` | 没有 | 10041、10051 | 删除空目录；目录非空时抛 10041（`cannot delete this directory`） |
+| `file.copy(source, target)` | 没有 | 10041、10042、10051 | 复制文件，目标已存在时覆盖。源文件无法打开抛 10041，目标写入失败（含目标为目录）抛 10042 |
+| `file.list_names_tree(root)` | `list<string>` | 10043、10051 | 递归列出目录下所有文件与子目录的可直接打开路径（不含 `.`、`..` 和 `root` 本身），顺序依系统返回而定。为防符号链接或挂载点成环，深度限制为 64 层，超限抛 10051（`directory nesting is deeper than 64 levels`） |
+| `file.remove_tree(root)` | 没有 | 10041、10043、10051 | 递归删除目录树（先删文件，再逆序删空目录，最后删 `root`）。删除失败抛 10041，根不存在或非目录抛 10043；超过 64 层抛 10051（已删除部分不会回滚） |
 
 ## FileReader
 
-`file.open_lines(path)` 返回 `FileReader` 句柄，适合大文件逐行处理；每轮 `read_line()` 只把当前行带回语言堆，首行自动剥离 UTF-8 BOM，兼容 `\n` 与 `\r\n`、空行、跨 4 KiB 缓冲的多字节 UTF-8 以及末行无换行的情况。
+`file.open_lines(path)` 返回 `FileReader` 句柄，适合逐行处理大文件。
+
+每次调用 `read_line()` 仅将当前行加载到语言堆中，并自动剥离首行 UTF-8 BOM；它兼容 `\n` 与 `\r\n` 行尾、空行、跨 4 KiB 缓冲的多字节 UTF-8 字符以及末尾无换行的情况。
 
 | 写法 | 返回 | 抛出的错误码 | 说明 |
 | --- | --- | --- | --- |
 | `FileReader.read_line()` | `string` | 10041、10044、10124 | 读取下一行并去掉行尾 `\n` 或 `\r\n`；空行返回 `""`，到达文件末尾返回 `null`。非合法 UTF-8 抛 10044；已关闭或无效句柄抛 10124 |
-| `FileReader.close()` | 没有 | 不抛 | 立即关闭底层文件句柄并释放读缓冲；重复调用是空操作，后续再调 `read_line()` 抛 10124。未显式关闭时也会在作用域正常结束、提前退出或异常展开时自动关闭 |
+| `FileReader.close()` | 没有 | 不抛 | 立即关闭底层文件句柄并释放读缓冲；重复调用无副作用，后续再调用 `read_line()` 会抛 10124。未显式关闭时也会在作用域结束或异常展开时自动关闭 |
 
-前六个是整个文件的读写、逐行打开与删除。
+上述 23 个函数按用途分为几组：前 6 个负责整文件读写、逐行打开与删除；中间 7 个负责属性查询、目录列出与按偏移读写；接着 2 个负责原始字节读写；最后 8 个负责目录操作、文件复制与目录树遍历/删除。
 
-中间七个询问属性、列出目录、按位置读写。
-
-接着两个按字节处理非文本内容。
-
-后面六个操作目录与复制，最后两个遍历与删除目录树。
-
-写出的字节就是所写文本的 UTF-8，一个字节不多，一个字节不少。
-
-写入之前不创建目录：上一级目录不存在，`file.write` 就抛 10042 号。
-
-要先把缺失的各级目录创建出来，调用 `file.ensure_directories`，它一次创建到底；`file.make_directory` 只创建最后一级。
+写入文件时不会自动创建父目录；如果父目录不存在，`file.write` 会抛出 10042。如需先创建缺失的目录层级，请调用 `file.ensure_directories`（递归创建）或 `file.make_directory`（仅创建最后一级）。
 
 ```nf
 let dir:string = "报告/一月"
@@ -82,11 +68,9 @@ true
 一月汇总 true
 ```
 
-`file.ensure_directories` 返回真表示“这条路径上的目录齐全了”，本来就齐全的也算真。
+注意区分两个目录创建函数的返回值：`file.ensure_directories` 返回 `true` 表示目标路径的目录现已齐全（原本已存在也返回 `true`）；而 `file.make_directory` 返回 `true` 仅表示本次调用新建了目录（已存在则返回 `false`）。
 
-`file.make_directory` 返回真表示“这一次新建出了一个目录”，已经存在时算假。这两个函数确认的不是同一件事，所以两个返回值的含义要分开看。
-
-`file.exists` 与 `path.exists` 的询问内容与返回值完全相同：除路径本身非法时抛 10051 外，仅返回 `true` 或 `false`。
+`file.exists` 与 `path.exists` 语义完全一致，除路径本身非法时抛 10051 外仅返回 `true` 或 `false`。
 
 ```nf
 let name:string = "笔记.txt"
@@ -102,15 +86,11 @@ if (file.exists(name)) {
 file.append(name, "第二行\n")
 ```
 
-`file.write` 是覆盖而不是追加，`file.append` 才在文件末尾接着写。
-
-打开时使用追加模式，写入位置由操作系统定位到文件末尾；单次小块写入不会覆盖已有内容。
-
-`file.remove` 只删除文件。传入一个目录时，操作系统的删除调用会失败，于是抛 10041 号；它也不提供“删除一个空目录”的用法。
+`file.write` 会覆盖原文件，而 `file.append` 则以追加模式在文件末尾写入，不会覆盖已有内容。`file.remove` 仅用于删除文件；如果传入目录，系统调用会失败并抛出 10041，删除空目录请使用 `file.remove_directory`。
 
 ## 属性、目录、分块
 
-询问文件大小、修改时间与只读标记的三个函数都只针对一个文件。传入一个目录时抛 10043 号；路径不存在时抛 10045 号。
+`file.size`、`file.modified` 和 `file.is_readonly` 仅适用于文件：传入目录抛 10043，路径不存在抛 10045。由于 `file.modified` 与 `time.now()` 使用同一秒级基准，两者可以直接比较；如需换算为天数，除以 `86400` 即可。
 
 ```nf
 let p:string = "分块.txt"
@@ -121,9 +101,7 @@ console.print(file.is_readonly(p))                   // false
 console.print(file.modified(p) <= time.now())     // true
 ```
 
-`file.modified` 与 `time.now()` 用的是同一个基准上的秒数，所以两个数值可以直接比较。要按天计算就自己相除：一天 86400 秒。
-
-列出目录的两个函数是同一次查找的两种结果：`file.list_names` 返回名字，`file.list_names_paths` 返回带上目录的完整路径。只查看这个目录本身，不进入子目录；`.` 与 `..` 不在返回列表里，顺序也不保证。
+`file.list_names` 返回目录下的条目名，`file.list_names_paths` 返回带目录前缀的路径；两者都只查看当前目录而不递归子目录，结果不含 `.` 与 `..` 且不保证顺序。
 
 ```nf
 for (n:string in file.list_names(environment.current_directory())) {
@@ -131,7 +109,7 @@ for (n:string in file.list_names(environment.current_directory())) {
 }
 ```
 
-分块读写的位置按**字节**计数，不按码点：`file.read_bytes_from(p, 0, 9)` 读取的是前九个字节。末尾不足一个码点的几个字节不计入返回值，所以返回的永远是完整的码点序列，长度可能比请求的少一两个字节。
+分块读写函数的偏移和长度均按**字节**而非码点计算。例如 `file.read_bytes_from(p, 0, 9)` 读取前 9 个字节；如果末尾截断了多字节 UTF-8 字符，该不完整字节会被舍弃，因此返回长度可能略小于请求值。
 
 ```nf
 let p:string = "分块.txt"
@@ -144,15 +122,11 @@ console.print(file.read_bytes_from(p, 0, 6))            // 甲二
 console.print(file.size(p))                       // 30
 ```
 
-`file.write_at` 只覆盖中间的一段：从第 0 个字节写入三个字节，原来第四个字节往后的内容还在，文件也不会被截短。要整个替换用 `file.write`，要在末尾追加用 `file.append`。
-
-分块读取是为了逐段处理大文件：`file.read` 会把整个文件读入内存。
+`file.write_at` 仅覆盖指定偏移处的字节，不会截断文件；如需整体替换请用 `file.write`，末尾追加请用 `file.append`。相比会一次性载入整个文件的 `file.read`，分块读取更适合逐段处理大文件。
 
 ## 字节读写
 
-`file.read` 返回的是文本，所以它要先校验一遍 UTF-8：以 `FF FE`（UTF-16 LE BOM）开头的字节会让它抛 10044 号，`file.read` 不自动识别编码。
-
-要读取的是图片、构建产物这类不是文本的内容，就用 `file.read_bytes`：每个位置一个字节，不校验编码，也不丢弃开头的 BOM。
+`file.read` 会校验 UTF-8 合法性，因此遇到 `FF FE`（UTF-16 LE BOM）等非 UTF-8 字节时会抛出 10044。读取图片、构建产物等二进制文件时，请使用 `file.read_bytes`；它返回 `Bytes`，既不校验编码也不丢弃 BOM。
 
 ```nf
 let p:string = "字节.bin"
@@ -167,21 +141,19 @@ let back:Bytes = file.read_bytes(p)
 console.print(length(back), back[0], back[3])      // 4 0 3
 ```
 
-这一块字节属于 `Bytes` 类型，用 `bytes.allocate(size)` 创建，成员表与越界规则的说明写在[字节块](/stdlib/047_bytes)一页。向某个位置写入 `i as byte` 要显式转换：`i` 是一个整数，类型之间不自动转换。
+`Bytes` 的成员与越界规则见[字节块](/stdlib/047_bytes)。由于不做隐式类型转换，写入 `buf[i]` 时需使用 `i as byte`。
 
-`file.write_bytes` 与 `file.write` 的处理方式相同：文件已存在就清空重写，不存在就新建，未能写满时抛 10042 号。
-
-要处理的字节较多时，先算一下开销：每个位置一个字节，读取多大的文件就占用多大的内存，不像容器那样每个位置占 8 字节。要逐段处理大文件，`file.read_bytes_from` 更省内存。
+`file.write_bytes` 与 `file.write` 行为一致：文件存在则覆盖，不存在则新建，写入失败抛 10042。由于 `Bytes` 每元素仅占 1 字节，内存占用与文件大小基本一致；如需分批处理超大文件，可改用 `file.read_bytes_from`。
 
 ## 编码与换行
 
 | 事项 | 规则 |
 | --- | --- |
-| 读取 | 按 UTF-8 解析，开头的 BOM（`U+FEFF`）丢弃 |
-| 不是合法 UTF-8 | 抛 10044 号 |
-| 写出 | 一律写成不带 BOM 的 UTF-8 |
-| 行尾 | 文件里的 `\r\n` 原样保留，不转换成 `\n`。按行处理时要自己调用 `split("\n")`，再去掉行尾的回车符 |
-| 按字节的两个函数 | `file.read_bytes`、`file.write_bytes` 不参与这套规则：不校验 UTF-8、不丢弃 BOM、不修改行尾，字节原样读入、原样写出 |
+| 读取 | 按 UTF-8 解析，丢弃开头的 BOM（`U+FEFF`） |
+| 不是合法 UTF-8 | 抛 10044 |
+| 写出 | 统一输出不带 BOM 的 UTF-8 |
+| 行尾 | 原样保留 `\r\n`，不自动转换为 `\n`；按行处理时需用 `split("\n")` 并去除行尾回车符 |
+| 按字节的两个函数 | `file.read_bytes`、`file.write_bytes` 不校验 UTF-8、不丢弃 BOM、不修改行尾，按原始字节读写 |
 
 ```nf
 method lines_of(body:string):list<string> {
@@ -196,19 +168,17 @@ method lines_of(body:string):list<string> {
 console.print(length(lines_of("甲\u000D\n乙")))   // 2
 ```
 
-`trim()` 会把行尾那个回车符当作空白去掉，所以大多数情况下不需要单独处理它。文本以换行符结尾时，`split("\n")` 会在最后多返回一个空串。
+由于 `trim()` 会将行尾的回车符作为空白移除，大多数场景无需单独处理 `\r`；另需注意，如果文本以换行符结尾，`split("\n")` 会在末尾多出一个空字符串。
 
 ## 未提供的写法
 
-`file.list_names` 与 `file.list_names_paths` 只查看指定的目录本身。
+`file.list_names` 与 `file.list_names_paths` 仅列出当前目录。如需递归遍历或删除整个目录树，请使用 `file.list_names_tree` 与 `file.remove_tree`；两者在嵌套深度超过 64 层时都会抛出 10051 而不会静默跳过。
 
-目录内各级的路径列表由 `file.list_names_tree` 一次性返回，删除整棵树用 `file.remove_tree`：这两个函数在超过第 64 层时抛 10051，不会静默跳过。
-
-没有权限位：这门语言不处理文件权限，也没有八进制模式的规定。本页文件属性说明以 Windows 为准，`file.is_readonly` 询问的是 Windows 的只读标记。
+此外，标准库不提供 POSIX 文件权限位或八进制模式操作；本页属性说明以 Windows 为准，`file.is_readonly` 查询的是 Windows 的只读标记。
 
 ## 练习
 
-把[应用与入口](/learn/022_start)那课的 `hello.nf` 改成：读取命令行给出的路径，输出它的文件名、扩展名和文件里的行数；路径不存在时输出一句提示，不要把错误抛出去。
+将[应用与入口](/learn/022_start)一课中的 `hello.nf` 改写为读取命令行传入的路径，并输出其文件名、扩展名和行数；如果路径不存在，请输出提示信息而非抛出未捕获错误。
 
 ## 参见
 

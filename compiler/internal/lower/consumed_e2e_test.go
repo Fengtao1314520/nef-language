@@ -185,7 +185,7 @@ func TestKeptArgNotFreedByCaller(t *testing.T) {
 		{"写进容器那一个位置", `
 let acc:list<int> = [9]
 let outer:list<list<int>> = []
-outer.add(acc)
+outer.add(take acc)
 console.print(length(outer[0]))
 `, "@0", []string{"@1"}, "1\n"},
 		{"写进 class 字段那一个位置", `
@@ -194,18 +194,18 @@ class Box {
 }
 let box:Box = new Box(held: [])
 let acc:list<int> = [3, 4, 5]
-box.held = acc
+box.held = take acc
 console.print(length(box.held))
 `, "@1", []string{"@0"}, "3\n"},
 		{"交进另一条线程的入口", `
 class Row {
     kids:list<int>
 }
-method work(row:Row):int {
+method work(take row:Row):int {
     return length(row.kids)
 }
 let r:Row = new Row(kids: [1, 2])
-let t:Thread<int> = thread.start(work, r)
+let t:Thread<int> = thread.start(work, take r)
 console.print(t.wait())
 `, "@0", nil, "2\n"},
 		{"装进盒子", `
@@ -213,7 +213,7 @@ class Bag {
     n:int
 }
 let acc:Bag = new Bag(n: 1)
-let o:object = acc as object
+let o:object = (take acc) as object
 console.print((o as Bag).n)
 `, "@0", nil, "1\n"},
 	}
@@ -264,9 +264,9 @@ for (i:int from 0 until 3000) {
     total = total + length(f)
     grow(f)
     let box:Box = new Box(held: [])
-    box.held = b
+    box.held = take b
     let bag:list<list<int>> = []
-    bag.add(c)
+    bag.add(take c)
     let got:list<int> = bag.remove_at(0)
     total = total + length(got) + length(box.held)
     try {

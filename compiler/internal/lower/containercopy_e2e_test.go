@@ -276,7 +276,7 @@ func TestContainerCopySweep(t *testing.T) {
 `, 0},
 		{"名字交给 list.add（那一路不记交出）", `    let one:Rec = Rec { n: i }
     let xs:list<Rec> = [Rec { n: 0 }]
-    xs.add(one)
+    xs.add(take one)
     total = total + length(xs)
 `, 0},
 		{"名字交给另一个名字（声明的拷贝）", `    let one:Rec = Rec { n: i }

@@ -4,7 +4,8 @@ export const step:int = 7
 export shared bag:list<int> = []
 
 export method put(n:int) {
-    bag.add(n)
+    let v:int = n
+    bag.add(take v)
 }
 
 export method count():int {

@@ -41,7 +41,8 @@ for (i:int from 0 until 20) {
 many.sort()
 let back:list<int> = []
 for (i:int from 0 until 20) {
-    back.add(i)
+    let v:int = i
+    back.add(take v)
 }
 back.sort()
 console.print(many[0], many[19], back[0], back[19])

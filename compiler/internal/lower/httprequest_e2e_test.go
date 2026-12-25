@@ -380,7 +380,7 @@ func TestHttpRequestRedirectCredentials(t *testing.T) {
 	defer from.Close()
 
 	got, code := run(t, `
-let hs:list<string> = ["Authorization: Bearer 甲"]
+let hs:list<string> = ["Authorization: Bearer token-alpha"]
 let r:Response = http.request("GET", "`+urlOf(from)+`/start", null, hs, 5000)
 console.print(r.status)
 `)

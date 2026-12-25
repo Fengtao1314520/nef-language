@@ -129,7 +129,7 @@ method f():int {
     let xs:list<int> = [1, 2]
     let parts:list<string> = "甲,乙".split(",")
     let p:Pair = Pair { a: 1, b: 2 }
-    let b2:Bag = a
+    let b2:Bag = take a
     let q:Bag = mk()
     return length(xs) + length(parts) + p.a + b2.n + q.n
 }

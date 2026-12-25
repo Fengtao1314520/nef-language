@@ -22,8 +22,8 @@ func TestParamKeepsAndModifiesInPlace(t *testing.T) {
     return total
 }
 
-method push(xs:list<string>, one:string) {
-    xs.add(one)
+method push(xs:list<string>, take one:string) {
+    xs.add(take one)
 }
 
 let items:list<string> = ["甲", "乙"]

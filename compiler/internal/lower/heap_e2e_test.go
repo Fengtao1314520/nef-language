@@ -231,7 +231,7 @@ func TestHeapKeptGrows(t *testing.T) {
 	decls := `let keepA:list<list<int>> = []
 let keepD:list<dict<string, int>> = []
 let keepR:list<Row> = []`
-	keeps := "    keepA.add(acc)\n    keepD.add(d)\n    keepR.add(r)"
+	keeps := "    keepA.add(take acc)\n    keepD.add(take d)\n    keepR.add(take r)"
 	out, used := runHeap(t, heapSrc(decls, keeps))
 	if strings.TrimSpace(out) != "199990000" {
 		t.Fatalf("数不对：%q", out)
@@ -346,7 +346,7 @@ let total:int = 0
 for (i:int from 0 until @N@) {
     let acc:list<int> = [i]
     let h:Holder = new Holder(data: [])
-    h.data = acc
+    h.data = take acc
     total = total + length(h.data)
 }
 console.print(total)

@@ -582,6 +582,8 @@ func (g *tvGen) buildTaggedEnum(node, path ir.Val, t check.Type) (ir.Val, error)
 	done := g.c.f.Fresh()
 	for i, v := range te.Variants {
 		g.c.f.Emit(&ir.Lbl{At: varLabels[i]})
+		// tagPath is no longer needed once a valid variant matches; free it before any field throw.
+		g.freeStr(tagPath)
 		// Write discriminant tag before decoding payload fields so any partial failure destroys
 		// already-decoded fields under the active variant tag.
 		g.c.f.Emit(&ir.Store{Base: d, Off: 0, S: ir.K(v.Tag), T: ir.TInt})
@@ -605,7 +607,6 @@ func (g *tvGen) buildTaggedEnum(node, path ir.Val, t check.Type) (ir.Val, error)
 		g.c.f.Emit(&ir.Jump{To: done})
 	}
 	g.c.f.Emit(&ir.Lbl{At: done})
-	g.freeStr(tagPath)
 	return d, nil
 }
 

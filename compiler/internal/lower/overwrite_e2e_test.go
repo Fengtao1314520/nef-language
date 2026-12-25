@@ -145,7 +145,7 @@ one.n = 7
 let two:Box = new Box()
 two.n = 8
 console.print(one.get(), two.get())
-one = two
+one = take two
 console.print(one.get())
 `)
 	want := "9 3 1 2\n甲 乙 2\n4\n7 8\n8\n"
@@ -229,7 +229,7 @@ func TestUnboxMovedObjectNoLeak(t *testing.T) {
 for (i:int from 0 until @N@) {
     let xs:list<object> = [new Box(v: i) as object]
     let own:object = xs.remove_at(0)
-    let back:Box = own as Box
+    let back:Box = (take own) as Box
     let _:int = back.v
 }
 console.print("ok")

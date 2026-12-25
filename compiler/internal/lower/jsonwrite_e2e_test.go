@@ -70,7 +70,7 @@ console.print(body.to_json(), length(body))
 let row:Json = json.empty_array()
 let one:Json = json.empty_object()
 one.set("k", true)
-row.add(one)
+row.add(take one)
 console.print(row.to_json())
 `, "[{\"k\":true}]\n"},
 	}
@@ -152,7 +152,7 @@ func TestJSONWriteOwnership(t *testing.T) {
 let inner:Json = json.empty_array()
 inner.add(1)
 let outer:Json = json.empty_object()
-outer.set("list", inner)
+outer.set("list", take inner)
 console.print(inner.to_json())
 `); err == nil || !strings.Contains(err.Error(), "inner has already been handed out, this name cannot be written again") {
 		t.Errorf("交进树的那一个名字应当当场作废，实际得到：%v", err)

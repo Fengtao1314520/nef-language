@@ -37,7 +37,7 @@ class Hold {
     leaf:Leaf
 }
 let h:Hold = new Hold(leaf: new Leaf(v: 7))
-let b:Leaf = h.leaf
+let b:Leaf = take h.leaf
 console.print(b.v, h.leaf == null)
 `)
 	if want := "7 true\n"; got != want || code != 0 {
@@ -162,7 +162,7 @@ console.print(b.inner.n, length(b.tag))
 // code is emitted; before that, the position and the value read out each kept a copy.
 func TestFieldSelfAssignKeepsOneHolder(t *testing.T) {
 	const pre = "class Row {\n    n:int\n}\nclass Box {\n    inner:Row\n}\nlet b:Box = new Box(inner: new Row(n: 4))\n"
-	got, code := run(t, pre+"b.inner = b.inner\nconsole.print(b.inner.n)\n")
+	got, code := run(t, pre+"b.inner = take b.inner\nconsole.print(b.inner.n)\n")
 	if got != "4\n" || code != 0 {
 		t.Fatalf("自赋值之后再读不对：\n got %q 码 %d\nwant %q", got, code, "4\n")
 	}
@@ -175,7 +175,7 @@ class Box {
 let total:int = 0
 for (i:int from 0 until @N@) {
     let b:Box = new Box(inner: new Row(n: i))
-    b.inner = b.inner
+    b.inner = take b.inner
     total = total + b.inner.n
 }
 console.print(total)

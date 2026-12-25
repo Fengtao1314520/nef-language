@@ -365,9 +365,9 @@ console.print(total)
 // conversion runs between two instances - TestIsAndAsPerInstanceRun pins that side.
 func TestGenericInstanceBoxAndUnbox(t *testing.T) {
 	src := boxHead + `let a:Box<int> = new Box<int>(v: 3)
-let o:object = a as object
+let o:object = (take a) as object
 console.print(o)
-let back:Box<int> = o as Box<int>
+let back:Box<int> = (take o) as Box<int>
 console.print(back.v)
 `
 	got, code := run(t, src)
@@ -498,9 +498,9 @@ func TestIsAndAsPerInstanceRun(t *testing.T) {
 }
 
 let a:Box<int> = new Box<int>(v: 3)
-let o:object = a as object
+let o:object = (take a) as object
 console.print(o is Box<int>, o is Box<string>)
-let back:Box<string> = o as Box<string>
+let back:Box<string> = (take o) as Box<string>
 console.print(back.get())
 `
 	got, code := run(t, src)

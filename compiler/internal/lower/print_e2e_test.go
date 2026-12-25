@@ -129,12 +129,12 @@ let g:Bag = new Bag(name: "甲")
 let box:object = p as object
 let none:Bag = null
 console.print(box)
-console.print(g as object)
+console.print((take g) as object)
 console.print(7 as object)
 console.print(true as object)
 console.print('甲' as object)
 console.print(1.5 as object)
-console.print(none as object)
+console.print((take none) as object)
 `)
 	want := `Point { x: 1, y: 2 }
 Bag { name: "甲" }
@@ -214,7 +214,7 @@ class Wrap {
     keep:Bag
 }
 let w:Wrap = new Wrap(keep: new Bag(name: "丙", leaves: []))
-let r:Bag = w.keep
+let r:Bag = take w.keep
 r.leaves.add(1)
 console.print(r.name, w.keep == null)
 `
@@ -322,7 +322,7 @@ class Bag {
 }
 let some:Bag = new Bag(name: "甲")
 let none:Bag = null
-let box:list<Bag> = [some, none]
+let box:list<Bag> = [take some, take none]
 console.print(box)
 // A list literal counts as handing over: putting some or none into that slot hands its value over,
 // so to test accessing a field on a null handle we need a separate name initialized to empty.

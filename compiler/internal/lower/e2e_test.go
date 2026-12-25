@@ -223,7 +223,7 @@ c.step = 10
 console.print(c.bump())
 let d:Counter = new Counter()
 console.print(d.n, d.step)
-let e:Counter = c
+let e:Counter = take c
 console.print(e.n)
 `)
 	if got != "1 2\n3\n5\n15\n0 0\n15\n" || code != 0 {
@@ -277,8 +277,8 @@ class Point {
 }
 
 let p:Point = new Point(x: 41)
-let o:object = p as object
-let back:Point = o as Point
+let o:object = (take p) as object
+let back:Point = (take o) as Point
 console.print(back.hello(), back.x)
 `)
 	if got != "42 41\n" {
@@ -314,7 +314,7 @@ class B {
 }
 
 let a:A = new A(v: 1)
-let box:object = a as object
+let box:object = (take a) as object
 console.print(box is A, box is B)
 `)
 	if got != "true false\n" {
@@ -334,8 +334,8 @@ class B {
 }
 
 let a:A = new A(v: 1)
-let box:object = a as object
-let b:B = box as B
+let box:object = (take a) as object
+let b:B = (take box) as B
 console.print(b.v)
 `)
 	if got != "error (10011): type mismatch on unbox (at t.nf:12:15)\n" || code != 1 {

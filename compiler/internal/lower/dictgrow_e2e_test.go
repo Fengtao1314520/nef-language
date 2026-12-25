@@ -30,7 +30,7 @@ let words:list<string> = "a b c d e f g h i j k l m n o p q r s t".split(" ")
 let by:dict<string, int> = {}
 for (w:string in words) {
     let k:string = w.slice(0, length(w))
-    by.set(k, 1)
+    by.set(take k, 1)
 }
 console.print(length(by))
 `)
@@ -52,7 +52,7 @@ for (w:string in words) {
     if (by.contains(k)) {
         by[k] = by[k] + 1
     } else {
-        by.set(k, 1)
+        by.set(take k, 1)
     }
 }
 let total:int = 0
@@ -74,7 +74,8 @@ let by:dict<string, int> = {}
 let i:int = 0
 while (i < 200) {
     let k:string = "k" + number.to_string(i)
-    by.set(k, i)
+    let v:int = i
+    by.set(take k, take v)
     i = i + 1
 }
 let sum:int = 0
@@ -97,7 +98,7 @@ let words:list<string> = "红 橙 黄 绿 青 蓝 紫 红 橙 黄 绿 青 蓝 �
 let seen:hashset<string> = {}
 for (w:string in words) {
     let k:string = w.slice(0, length(w))
-    seen.add(k)
+    seen.add(take k)
 }
 console.print(length(seen), seen.contains("紫"), seen.contains("灰"))
 `)

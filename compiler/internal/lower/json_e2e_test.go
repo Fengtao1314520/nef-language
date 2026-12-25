@@ -234,7 +234,7 @@ for (i:int from 0 until 500) {
 }
 let j:Json = json.parse(deep)
 console.print(j.kind(), length(j))
-let inmost:Json = j
+let inmost:Json = take j
 while (length(inmost) == 1) {
     inmost = inmost.take_at(0)
 }

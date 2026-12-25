@@ -55,7 +55,7 @@ let box:list<object> = []
 box.add(a as object)
 let one:object = box.remove_at(0)
 console.print(one is Size)
-let back:Size = one as Size
+let back:Size = (take one) as Size
 console.print(back.w, back.h)
 
 let sizes:list<Size> = [a, b]
@@ -163,7 +163,7 @@ method body_of(n:int):Json {
     let p:Pad = Pad { on: true, n: n, off: false, s: "v" }
     let tree:Json = json.from_value(p)
     let box:Json = json.empty_object()
-    box.set("body", tree)
+    box.set("body", take tree)
     box.set("seq", n)
     return box
 }

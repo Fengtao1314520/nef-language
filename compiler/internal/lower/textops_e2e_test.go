@@ -55,7 +55,7 @@ func TestTextActionsThrow(t *testing.T) {
 		{"slice 止越界", "let s:string = \"中文abc\"\nconsole.print(s.slice(0, 99))\n", "error (10031)", 1},
 		{"slice 起是负的", "let s:string = \"中文abc\"\nconsole.print(s.slice(0 - 1, 2))\n", "error (10031)", 1},
 		{"点空文本的东西", "let z:string = null\nconsole.print(z.trim())\n", "error (10092)", 1},
-		{"join 里有空句柄", "let z:string = null\nlet xs:list<string> = []\nxs.add(z)\nconsole.print(text.join(xs, \",\"))\n", "error (10092)", 1},
+		{"join 里有空句柄", "let z:string = null\nlet xs:list<string> = []\nxs.add(take z)\nconsole.print(text.join(xs, \",\"))\n", "error (10092)", 1},
 	}
 	for _, one := range cases {
 		got, c := run(t, one.src)

@@ -64,17 +64,17 @@ class Row {
 }
 let d:dict<string, Row> = {}
 let first:string = "头".slice(0, 1)
-d.set(first, new Row(n: 1, kids: [1, 2]))
+d.set(take first, new Row(n: 1, kids: [1, 2]))
 let total:int = 0
 for (i:int from 0 until 8000) {
     let k:string = "头".slice(0, 1)
-    d.set(k, new Row(n: i, kids: [i]))       // hit: the key not handed in is dismantled on the spot, and so is the old value
+    d.set(take k, new Row(n: i, kids: [i]))       // hit: the key not handed in is dismantled on the spot, and so is the old value
     total = total + d["头"].n + length(d["头"].kids)   // read the same slot twice; the second read still finds the value
     let k2:string = "头".slice(0, 1)
-    d.set(k2, new Row(n: 1, kids: [1, 2, 3]))
+    d.set(take k2, new Row(n: 1, kids: [1, 2, 3]))
     total = total + length(d["头"].kids)
     let k3:string = "尾".slice(0, 1)
-    d.set(k3, new Row(n: 3, kids: []))
+    d.set(take k3, new Row(n: 3, kids: []))
     d.remove("尾")
 }
 console.print(total, length(d), d["头"].n)
@@ -136,7 +136,7 @@ let total:int = 0
 for (i:int from 0 until 3000) {
     let ns:list<Node> = [new Node(n: i), new Node(n: i + 1)]
     let a:Node = ns.remove_at(0)
-    let h:Hold = new Hold(item: a)
+    let h:Hold = new Hold(item: take a)
     total = total + peek(ns[0]) + h.item.n
 }
 console.print(total)
@@ -235,7 +235,7 @@ class Note {
     n:int
 }
 method stash(cs:list<Note>, n:Note) {
-    cs.add(n)
+    cs.add(take n)
 }
 console.print(1)
 `); err == nil || !strings.Contains(err.Error(), "parameter n is a read-only borrow and cannot be passed to a parameter that takes ownership") {

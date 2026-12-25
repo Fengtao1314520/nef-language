@@ -641,283 +641,289 @@ func writeAPIText(w io.Writer, s apiSnapshot) {
 	}
 }
 
-func diffAPISnapshots(oldSnap, newSnap apiSnapshot, oldLabel, newLabel string) apiDiffReport {
-	var changes []apiChange
-	add := func(severity, kind, symbol, msg, before, after string) {
-		changes = append(changes, apiChange{
-			Severity: severity,
-			Kind:     kind,
-			Symbol:   symbol,
-			Message:  msg,
-			Before:   before,
-			After:    after,
-		})
-	}
+type apiDiffBuilder struct {
+	changes []apiChange
+}
 
-	diffTypeParams := func(symbol string, oldTP, newTP []apiTypeParam) {
-		if len(oldTP) != len(newTP) {
-			add("breaking", "type_param_changed", symbol,
-				fmt.Sprintf("generic type parameter count changed from %d to %d", len(oldTP), len(newTP)),
+func (b *apiDiffBuilder) add(severity, kind, symbol, msg, before, after string) {
+	b.changes = append(b.changes, apiChange{
+		Severity: severity,
+		Kind:     kind,
+		Symbol:   symbol,
+		Message:  msg,
+		Before:   before,
+		After:    after,
+	})
+}
+
+func (b *apiDiffBuilder) diffTypeParams(symbol string, oldTP, newTP []apiTypeParam) {
+	if len(oldTP) != len(newTP) {
+		b.add("breaking", "type_param_changed", symbol,
+			fmt.Sprintf("generic type parameter count changed from %d to %d", len(oldTP), len(newTP)),
+			formatAPITypeParams(oldTP), formatAPITypeParams(newTP))
+		return
+	}
+	for i := range oldTP {
+		if oldTP[i].Bound != newTP[i].Bound {
+			sev := "breaking"
+			if oldTP[i].Bound != "" && newTP[i].Bound == "" {
+				sev = "non_breaking"
+			}
+			b.add(sev, "type_param_bound_changed", symbol,
+				fmt.Sprintf("type parameter '%s' bound changed from %q to %q", newTP[i].Name, oldTP[i].Bound, newTP[i].Bound),
 				formatAPITypeParams(oldTP), formatAPITypeParams(newTP))
-			return
-		}
-		for i := range oldTP {
-			if oldTP[i].Bound != newTP[i].Bound {
-				sev := "breaking"
-				if oldTP[i].Bound != "" && newTP[i].Bound == "" {
-					sev = "non_breaking"
-				}
-				add(sev, "type_param_bound_changed", symbol,
-					fmt.Sprintf("type parameter '%s' bound changed from %q to %q", newTP[i].Name, oldTP[i].Bound, newTP[i].Bound),
-					formatAPITypeParams(oldTP), formatAPITypeParams(newTP))
-			}
 		}
 	}
+}
 
-	diffFunc := func(symbol string, oldF, newF apiFunc) {
-		diffTypeParams(symbol, oldF.TypeParams, newF.TypeParams)
-		if oldF.ReturnType != newF.ReturnType {
-			add("breaking", "return_type_changed", symbol,
-				fmt.Sprintf("return type changed from %s to %s", oldF.ReturnType, newF.ReturnType),
+func (b *apiDiffBuilder) diffFunc(symbol string, oldF, newF apiFunc) {
+	b.diffTypeParams(symbol, oldF.TypeParams, newF.TypeParams)
+	if oldF.ReturnType != newF.ReturnType {
+		b.add("breaking", "return_type_changed", symbol,
+			fmt.Sprintf("return type changed from %s to %s", oldF.ReturnType, newF.ReturnType),
+			oldF.Signature, newF.Signature)
+	}
+	minN := len(oldF.Params)
+	if len(newF.Params) < minN {
+		minN = len(newF.Params)
+	}
+	for i := 0; i < minN; i++ {
+		op, np := oldF.Params[i], newF.Params[i]
+		if op.Take != np.Take {
+			b.add("breaking", "param_take_changed", symbol,
+				fmt.Sprintf("parameter #%d (%s) ownership changed (take: %v -> %v)", i+1, np.Name, op.Take, np.Take),
 				oldF.Signature, newF.Signature)
 		}
-		minN := len(oldF.Params)
-		if len(newF.Params) < minN {
-			minN = len(newF.Params)
-		}
-		for i := 0; i < minN; i++ {
-			op, np := oldF.Params[i], newF.Params[i]
-			if op.Take != np.Take {
-				add("breaking", "param_take_changed", symbol,
-					fmt.Sprintf("parameter #%d (%s) ownership changed (take: %v -> %v)", i+1, np.Name, op.Take, np.Take),
-					oldF.Signature, newF.Signature)
-			}
-			if op.Name != np.Name {
-				add("breaking", "param_name_changed", symbol,
-					fmt.Sprintf("parameter #%d renamed from '%s' to '%s' (breaks named arguments)", i+1, op.Name, np.Name),
-					oldF.Signature, newF.Signature)
-			}
-			if op.Type != np.Type {
-				add("breaking", "param_type_changed", symbol,
-					fmt.Sprintf("parameter '%s' type changed from %s to %s", np.Name, op.Type, np.Type),
-					oldF.Signature, newF.Signature)
-			}
-			if op.HasDefault && !np.HasDefault {
-				add("breaking", "param_default_removed", symbol,
-					fmt.Sprintf("default value removed from parameter '%s'", np.Name),
-					oldF.Signature, newF.Signature)
-			} else if !op.HasDefault && np.HasDefault {
-				add("non_breaking", "param_default_added", symbol,
-					fmt.Sprintf("default value added to parameter '%s'", np.Name),
-					oldF.Signature, newF.Signature)
-			}
-		}
-		if len(newF.Params) < len(oldF.Params) {
-			add("breaking", "param_removed", symbol,
-				fmt.Sprintf("parameter count decreased from %d to %d", len(oldF.Params), len(newF.Params)),
+		if op.Name != np.Name {
+			b.add("breaking", "param_name_changed", symbol,
+				fmt.Sprintf("parameter #%d renamed from '%s' to '%s' (breaks named arguments)", i+1, op.Name, np.Name),
 				oldF.Signature, newF.Signature)
-		} else if len(newF.Params) > len(oldF.Params) {
-			allOptional := true
-			for i := len(oldF.Params); i < len(newF.Params); i++ {
-				if !newF.Params[i].HasDefault {
-					allOptional = false
-					break
-				}
-			}
-			if allOptional {
-				add("non_breaking", "param_added", symbol,
-					fmt.Sprintf("added %d optional parameter(s) with default values", len(newF.Params)-len(oldF.Params)),
-					oldF.Signature, newF.Signature)
-			} else {
-				add("breaking", "param_added", symbol,
-					fmt.Sprintf("added required parameter(s) (count %d -> %d)", len(oldF.Params), len(newF.Params)),
-					oldF.Signature, newF.Signature)
-			}
+		}
+		if op.Type != np.Type {
+			b.add("breaking", "param_type_changed", symbol,
+				fmt.Sprintf("parameter '%s' type changed from %s to %s", np.Name, op.Type, np.Type),
+				oldF.Signature, newF.Signature)
+		}
+		if op.HasDefault && !np.HasDefault {
+			b.add("breaking", "param_default_removed", symbol,
+				fmt.Sprintf("default value removed from parameter '%s'", np.Name),
+				oldF.Signature, newF.Signature)
+		} else if !op.HasDefault && np.HasDefault {
+			b.add("non_breaking", "param_default_added", symbol,
+				fmt.Sprintf("default value added to parameter '%s'", np.Name),
+				oldF.Signature, newF.Signature)
 		}
 	}
+	if len(newF.Params) < len(oldF.Params) {
+		b.add("breaking", "param_removed", symbol,
+			fmt.Sprintf("parameter count decreased from %d to %d", len(oldF.Params), len(newF.Params)),
+			oldF.Signature, newF.Signature)
+	} else if len(newF.Params) > len(oldF.Params) {
+		allOptional := true
+		for i := len(oldF.Params); i < len(newF.Params); i++ {
+			if !newF.Params[i].HasDefault {
+				allOptional = false
+				break
+			}
+		}
+		if allOptional {
+			b.add("non_breaking", "param_added", symbol,
+				fmt.Sprintf("added %d optional parameter(s) with default values", len(newF.Params)-len(oldF.Params)),
+				oldF.Signature, newF.Signature)
+		} else {
+			b.add("breaking", "param_added", symbol,
+				fmt.Sprintf("added required parameter(s) (count %d -> %d)", len(oldF.Params), len(newF.Params)),
+				oldF.Signature, newF.Signature)
+		}
+	}
+}
 
-	diffFields := func(owner string, addBreaking bool, oldFs, newFs []apiField) {
-		oldMap := make(map[string]apiField, len(oldFs))
-		for _, f := range oldFs {
-			oldMap[f.Name] = f
-		}
-		newMap := make(map[string]apiField, len(newFs))
-		for _, f := range newFs {
-			newMap[f.Name] = f
-		}
-		for _, f := range oldFs {
-			nf, ok := newMap[f.Name]
-			if !ok {
-				add("breaking", "field_removed", owner+"."+f.Name, fmt.Sprintf("field '%s:%s' removed", f.Name, f.Type), f.Type, "")
-				continue
-			}
-			if f.Type != nf.Type {
-				add("breaking", "field_type_changed", owner+"."+f.Name, fmt.Sprintf("field '%s' type changed from %s to %s", f.Name, f.Type, nf.Type), f.Type, nf.Type)
-			}
-		}
-		for _, f := range newFs {
-			if _, ok := oldMap[f.Name]; !ok {
-				sev := "non_breaking"
-				if addBreaking {
-					sev = "breaking"
-				}
-				add(sev, "field_added", owner+"."+f.Name, fmt.Sprintf("field '%s:%s' added", f.Name, f.Type), "", f.Type)
-			}
-		}
+func (b *apiDiffBuilder) diffFields(owner string, addBreaking bool, oldFs, newFs []apiField) {
+	oldMap := make(map[string]apiField, len(oldFs))
+	for _, f := range oldFs {
+		oldMap[f.Name] = f
 	}
-
-	diffMethods := func(owner string, addBreaking bool, oldMs, newMs []apiFunc) {
-		oldMap := make(map[string]apiFunc, len(oldMs))
-		for _, m := range oldMs {
-			oldMap[m.Name] = m
-		}
-		newMap := make(map[string]apiFunc, len(newMs))
-		for _, m := range newMs {
-			newMap[m.Name] = m
-		}
-		for _, m := range oldMs {
-			nm, ok := newMap[m.Name]
-			if !ok {
-				add("breaking", "method_removed", owner+"."+m.Name, fmt.Sprintf("method '%s' removed", m.Name), m.Signature, "")
-				continue
-			}
-			diffFunc(owner+"."+m.Name, m, nm)
-		}
-		for _, m := range newMs {
-			if _, ok := oldMap[m.Name]; !ok {
-				sev := "non_breaking"
-				if addBreaking {
-					sev = "breaking"
-				}
-				add(sev, "method_added", owner+"."+m.Name, fmt.Sprintf("method '%s' added", m.Name), "", m.Signature)
-			}
-		}
+	newMap := make(map[string]apiField, len(newFs))
+	for _, f := range newFs {
+		newMap[f.Name] = f
 	}
-
-	// Functions
-	oldFuncs := make(map[string]apiFunc, len(oldSnap.Functions))
-	for _, f := range oldSnap.Functions {
-		oldFuncs[f.Name] = f
-	}
-	newFuncs := make(map[string]apiFunc, len(newSnap.Functions))
-	for _, f := range newSnap.Functions {
-		newFuncs[f.Name] = f
-	}
-	for _, f := range oldSnap.Functions {
-		nf, ok := newFuncs[f.Name]
+	for _, f := range oldFs {
+		nf, ok := newMap[f.Name]
 		if !ok {
-			add("breaking", "removed", f.Name, fmt.Sprintf("exported function '%s' removed", f.Name), f.Signature, "")
+			b.add("breaking", "field_removed", owner+"."+f.Name, fmt.Sprintf("field '%s:%s' removed", f.Name, f.Type), f.Type, "")
 			continue
 		}
-		diffFunc(f.Name, f, nf)
-	}
-	for _, f := range newSnap.Functions {
-		if _, ok := oldFuncs[f.Name]; !ok {
-			add("non_breaking", "added", f.Name, fmt.Sprintf("exported function '%s' added", f.Name), "", f.Signature)
+		if f.Type != nf.Type {
+			b.add("breaking", "field_type_changed", owner+"."+f.Name, fmt.Sprintf("field '%s' type changed from %s to %s", f.Name, f.Type, nf.Type), f.Type, nf.Type)
 		}
 	}
+	for _, f := range newFs {
+		if _, ok := oldMap[f.Name]; !ok {
+			sev := "non_breaking"
+			if addBreaking {
+				sev = "breaking"
+			}
+			b.add(sev, "field_added", owner+"."+f.Name, fmt.Sprintf("field '%s:%s' added", f.Name, f.Type), "", f.Type)
+		}
+	}
+}
 
-	// Classes
-	oldClasses := make(map[string]apiClass, len(oldSnap.Classes))
-	for _, c := range oldSnap.Classes {
-		oldClasses[c.Name] = c
+func (b *apiDiffBuilder) diffMethods(owner string, addBreaking bool, oldMs, newMs []apiFunc) {
+	oldMap := make(map[string]apiFunc, len(oldMs))
+	for _, m := range oldMs {
+		oldMap[m.Name] = m
 	}
-	newClasses := make(map[string]apiClass, len(newSnap.Classes))
-	for _, c := range newSnap.Classes {
-		newClasses[c.Name] = c
+	newMap := make(map[string]apiFunc, len(newMs))
+	for _, m := range newMs {
+		newMap[m.Name] = m
 	}
-	for _, c := range oldSnap.Classes {
-		nc, ok := newClasses[c.Name]
+	for _, m := range oldMs {
+		nm, ok := newMap[m.Name]
 		if !ok {
-			add("breaking", "removed", c.Name, fmt.Sprintf("exported class '%s' removed", c.Name), "", "")
+			b.add("breaking", "method_removed", owner+"."+m.Name, fmt.Sprintf("method '%s' removed", m.Name), m.Signature, "")
 			continue
 		}
-		diffTypeParams(c.Name, c.TypeParams, nc.TypeParams)
+		b.diffFunc(owner+"."+m.Name, m, nm)
+	}
+	for _, m := range newMs {
+		if _, ok := oldMap[m.Name]; !ok {
+			sev := "non_breaking"
+			if addBreaking {
+				sev = "breaking"
+			}
+			b.add(sev, "method_added", owner+"."+m.Name, fmt.Sprintf("method '%s' added", m.Name), "", m.Signature)
+		}
+	}
+}
+
+func (b *apiDiffBuilder) diffFunctions(oldList, newList []apiFunc) {
+	oldMap := make(map[string]apiFunc, len(oldList))
+	for _, f := range oldList {
+		oldMap[f.Name] = f
+	}
+	newMap := make(map[string]apiFunc, len(newList))
+	for _, f := range newList {
+		newMap[f.Name] = f
+	}
+	for _, f := range oldList {
+		nf, ok := newMap[f.Name]
+		if !ok {
+			b.add("breaking", "removed", f.Name, fmt.Sprintf("exported function '%s' removed", f.Name), f.Signature, "")
+			continue
+		}
+		b.diffFunc(f.Name, f, nf)
+	}
+	for _, f := range newList {
+		if _, ok := oldMap[f.Name]; !ok {
+			b.add("non_breaking", "added", f.Name, fmt.Sprintf("exported function '%s' added", f.Name), "", f.Signature)
+		}
+	}
+}
+
+func (b *apiDiffBuilder) diffClasses(oldList, newList []apiClass) {
+	oldMap := make(map[string]apiClass, len(oldList))
+	for _, c := range oldList {
+		oldMap[c.Name] = c
+	}
+	newMap := make(map[string]apiClass, len(newList))
+	for _, c := range newList {
+		newMap[c.Name] = c
+	}
+	for _, c := range oldList {
+		nc, ok := newMap[c.Name]
+		if !ok {
+			b.add("breaking", "removed", c.Name, fmt.Sprintf("exported class '%s' removed", c.Name), "", "")
+			continue
+		}
+		b.diffTypeParams(c.Name, c.TypeParams, nc.TypeParams)
 		if c.Base != nc.Base {
 			if c.Base != "" {
-				add("breaking", "base_changed", c.Name, fmt.Sprintf("class '%s' base interface changed from %q to %q", c.Name, c.Base, nc.Base), c.Base, nc.Base)
+				b.add("breaking", "base_changed", c.Name, fmt.Sprintf("class '%s' base interface changed from %q to %q", c.Name, c.Base, nc.Base), c.Base, nc.Base)
 			} else {
-				add("non_breaking", "base_added", c.Name, fmt.Sprintf("class '%s' now implements %q", c.Name, nc.Base), "", nc.Base)
+				b.add("non_breaking", "base_added", c.Name, fmt.Sprintf("class '%s' now implements %q", c.Name, nc.Base), "", nc.Base)
 			}
 		}
-		diffFields(c.Name, false, c.Fields, nc.Fields)
-		diffMethods(c.Name, false, c.Methods, nc.Methods)
+		b.diffFields(c.Name, false, c.Fields, nc.Fields)
+		b.diffMethods(c.Name, false, c.Methods, nc.Methods)
 	}
-	for _, c := range newSnap.Classes {
-		if _, ok := oldClasses[c.Name]; !ok {
-			add("non_breaking", "added", c.Name, fmt.Sprintf("exported class '%s' added", c.Name), "", "")
+	for _, c := range newList {
+		if _, ok := oldMap[c.Name]; !ok {
+			b.add("non_breaking", "added", c.Name, fmt.Sprintf("exported class '%s' added", c.Name), "", "")
 		}
 	}
+}
 
-	// Structs
-	oldStructs := make(map[string]apiStruct, len(oldSnap.Structs))
-	for _, s := range oldSnap.Structs {
-		oldStructs[s.Name] = s
+func (b *apiDiffBuilder) diffStructs(oldList, newList []apiStruct) {
+	oldMap := make(map[string]apiStruct, len(oldList))
+	for _, s := range oldList {
+		oldMap[s.Name] = s
 	}
-	newStructs := make(map[string]apiStruct, len(newSnap.Structs))
-	for _, s := range newSnap.Structs {
-		newStructs[s.Name] = s
+	newMap := make(map[string]apiStruct, len(newList))
+	for _, s := range newList {
+		newMap[s.Name] = s
 	}
-	for _, s := range oldSnap.Structs {
-		ns, ok := newStructs[s.Name]
+	for _, s := range oldList {
+		ns, ok := newMap[s.Name]
 		if !ok {
-			add("breaking", "removed", s.Name, fmt.Sprintf("exported struct '%s' removed", s.Name), "", "")
+			b.add("breaking", "removed", s.Name, fmt.Sprintf("exported struct '%s' removed", s.Name), "", "")
 			continue
 		}
-		diffTypeParams(s.Name, s.TypeParams, ns.TypeParams)
-		diffFields(s.Name, false, s.Fields, ns.Fields)
+		b.diffTypeParams(s.Name, s.TypeParams, ns.TypeParams)
+		b.diffFields(s.Name, false, s.Fields, ns.Fields)
 	}
-	for _, s := range newSnap.Structs {
-		if _, ok := oldStructs[s.Name]; !ok {
-			add("non_breaking", "added", s.Name, fmt.Sprintf("exported struct '%s' added", s.Name), "", "")
+	for _, s := range newList {
+		if _, ok := oldMap[s.Name]; !ok {
+			b.add("non_breaking", "added", s.Name, fmt.Sprintf("exported struct '%s' added", s.Name), "", "")
 		}
 	}
+}
 
-	// Interfaces
-	oldIfaces := make(map[string]apiInterface, len(oldSnap.Interfaces))
-	for _, iface := range oldSnap.Interfaces {
-		oldIfaces[iface.Name] = iface
+func (b *apiDiffBuilder) diffInterfaces(oldList, newList []apiInterface) {
+	oldMap := make(map[string]apiInterface, len(oldList))
+	for _, iface := range oldList {
+		oldMap[iface.Name] = iface
 	}
-	newIfaces := make(map[string]apiInterface, len(newSnap.Interfaces))
-	for _, iface := range newSnap.Interfaces {
-		newIfaces[iface.Name] = iface
+	newMap := make(map[string]apiInterface, len(newList))
+	for _, iface := range newList {
+		newMap[iface.Name] = iface
 	}
-	for _, iface := range oldSnap.Interfaces {
-		ni, ok := newIfaces[iface.Name]
+	for _, iface := range oldList {
+		ni, ok := newMap[iface.Name]
 		if !ok {
-			add("breaking", "removed", iface.Name, fmt.Sprintf("exported interface '%s' removed", iface.Name), "", "")
+			b.add("breaking", "removed", iface.Name, fmt.Sprintf("exported interface '%s' removed", iface.Name), "", "")
 			continue
 		}
 		if iface.Base != ni.Base {
-			add("breaking", "base_changed", iface.Name, fmt.Sprintf("interface '%s' base changed from %q to %q", iface.Name, iface.Base, ni.Base), iface.Base, ni.Base)
+			b.add("breaking", "base_changed", iface.Name, fmt.Sprintf("interface '%s' base changed from %q to %q", iface.Name, iface.Base, ni.Base), iface.Base, ni.Base)
 		}
-		diffFields(iface.Name, true, iface.Fields, ni.Fields)
-		diffMethods(iface.Name, true, iface.Methods, ni.Methods)
+		b.diffFields(iface.Name, true, iface.Fields, ni.Fields)
+		b.diffMethods(iface.Name, true, iface.Methods, ni.Methods)
 	}
-	for _, iface := range newSnap.Interfaces {
-		if _, ok := oldIfaces[iface.Name]; !ok {
-			add("non_breaking", "added", iface.Name, fmt.Sprintf("exported interface '%s' added", iface.Name), "", "")
+	for _, iface := range newList {
+		if _, ok := oldMap[iface.Name]; !ok {
+			b.add("non_breaking", "added", iface.Name, fmt.Sprintf("exported interface '%s' added", iface.Name), "", "")
 		}
 	}
+}
 
-	// Enums (plain & tagged)
-	oldEnums := make(map[string]apiEnum, len(oldSnap.Enums))
-	for _, e := range oldSnap.Enums {
-		oldEnums[e.Name] = e
+func (b *apiDiffBuilder) diffEnums(oldList, newList []apiEnum) {
+	oldMap := make(map[string]apiEnum, len(oldList))
+	for _, e := range oldList {
+		oldMap[e.Name] = e
 	}
-	newEnums := make(map[string]apiEnum, len(newSnap.Enums))
-	for _, e := range newSnap.Enums {
-		newEnums[e.Name] = e
+	newMap := make(map[string]apiEnum, len(newList))
+	for _, e := range newList {
+		newMap[e.Name] = e
 	}
-	for _, e := range oldSnap.Enums {
-		ne, ok := newEnums[e.Name]
+	for _, e := range oldList {
+		ne, ok := newMap[e.Name]
 		if !ok {
-			add("breaking", "removed", e.Name, fmt.Sprintf("exported enum '%s' removed", e.Name), "", "")
+			b.add("breaking", "removed", e.Name, fmt.Sprintf("exported enum '%s' removed", e.Name), "", "")
 			continue
 		}
-		diffTypeParams(e.Name, e.TypeParams, ne.TypeParams)
+		b.diffTypeParams(e.Name, e.TypeParams, ne.TypeParams)
 		if e.Tagged != ne.Tagged {
-			add("breaking", "enum_kind_changed", e.Name,
+			b.add("breaking", "enum_kind_changed", e.Name,
 				fmt.Sprintf("enum '%s' changed between plain integer enum and tagged data enum", e.Name), "", "")
 			continue
 		}
@@ -932,25 +938,25 @@ func diffAPISnapshots(oldSnap, newSnap apiSnapshot, oldLabel, newLabel string) a
 		for _, v := range e.Variants {
 			nv, ok := newVars[v.Name]
 			if !ok {
-				add("breaking", "variant_removed", e.Name+"."+v.Name, fmt.Sprintf("enum variant '%s.%s' removed", e.Name, v.Name), "", "")
+				b.add("breaking", "variant_removed", e.Name+"."+v.Name, fmt.Sprintf("enum variant '%s.%s' removed", e.Name, v.Name), "", "")
 				continue
 			}
 			if !e.Tagged {
 				if v.Value != nil && nv.Value != nil && *v.Value != *nv.Value {
-					add("breaking", "variant_value_changed", e.Name+"."+v.Name,
+					b.add("breaking", "variant_value_changed", e.Name+"."+v.Name,
 						fmt.Sprintf("enum variant '%s.%s' value changed from %d to %d", e.Name, v.Name, *v.Value, *nv.Value),
 						fmt.Sprintf("%d", *v.Value), fmt.Sprintf("%d", *nv.Value))
 				}
 				continue
 			}
 			if len(v.Fields) != len(nv.Fields) {
-				add("breaking", "variant_payload_changed", e.Name+"."+v.Name,
+				b.add("breaking", "variant_payload_changed", e.Name+"."+v.Name,
 					fmt.Sprintf("tagged variant '%s.%s' payload field count changed from %d to %d", e.Name, v.Name, len(v.Fields), len(nv.Fields)), "", "")
 				continue
 			}
 			for i := range v.Fields {
 				if v.Fields[i].Name != nv.Fields[i].Name || v.Fields[i].Type != nv.Fields[i].Type {
-					add("breaking", "variant_payload_changed", e.Name+"."+v.Name,
+					b.add("breaking", "variant_payload_changed", e.Name+"."+v.Name,
 						fmt.Sprintf("tagged variant '%s.%s' field #%d changed from '%s:%s' to '%s:%s'",
 							e.Name, v.Name, i+1, v.Fields[i].Name, v.Fields[i].Type, nv.Fields[i].Name, nv.Fields[i].Type),
 						v.Fields[i].Name+":"+v.Fields[i].Type, nv.Fields[i].Name+":"+nv.Fields[i].Type)
@@ -960,95 +966,111 @@ func diffAPISnapshots(oldSnap, newSnap apiSnapshot, oldLabel, newLabel string) a
 		for _, v := range ne.Variants {
 			if _, ok := oldVars[v.Name]; !ok {
 				if ne.Tagged {
-					add("breaking", "variant_added", e.Name+"."+v.Name,
+					b.add("breaking", "variant_added", e.Name+"."+v.Name,
 						fmt.Sprintf("tagged enum variant '%s.%s' added (breaks exhaustive switch)", e.Name, v.Name), "", "")
 				} else {
-					add("non_breaking", "variant_added", e.Name+"."+v.Name,
+					b.add("non_breaking", "variant_added", e.Name+"."+v.Name,
 						fmt.Sprintf("enum variant '%s.%s' added", e.Name, v.Name), "", "")
 				}
 			}
 		}
 	}
-	for _, e := range newSnap.Enums {
-		if _, ok := oldEnums[e.Name]; !ok {
-			add("non_breaking", "added", e.Name, fmt.Sprintf("exported enum '%s' added", e.Name), "", "")
+	for _, e := range newList {
+		if _, ok := oldMap[e.Name]; !ok {
+			b.add("non_breaking", "added", e.Name, fmt.Sprintf("exported enum '%s' added", e.Name), "", "")
 		}
 	}
+}
 
-	// Type aliases
-	oldAliases := make(map[string]apiTypeAlias, len(oldSnap.TypeAliases))
-	for _, a := range oldSnap.TypeAliases {
-		oldAliases[a.Name] = a
+func (b *apiDiffBuilder) diffAliases(oldList, newList []apiTypeAlias) {
+	oldMap := make(map[string]apiTypeAlias, len(oldList))
+	for _, a := range oldList {
+		oldMap[a.Name] = a
 	}
-	newAliases := make(map[string]apiTypeAlias, len(newSnap.TypeAliases))
-	for _, a := range newSnap.TypeAliases {
-		newAliases[a.Name] = a
+	newMap := make(map[string]apiTypeAlias, len(newList))
+	for _, a := range newList {
+		newMap[a.Name] = a
 	}
-	for _, a := range oldSnap.TypeAliases {
-		na, ok := newAliases[a.Name]
+	for _, a := range oldList {
+		na, ok := newMap[a.Name]
 		if !ok {
-			add("breaking", "removed", a.Name, fmt.Sprintf("exported type alias '%s' removed", a.Name), a.Target, "")
+			b.add("breaking", "removed", a.Name, fmt.Sprintf("exported type alias '%s' removed", a.Name), a.Target, "")
 			continue
 		}
 		if a.Target != na.Target {
-			add("breaking", "alias_target_changed", a.Name, fmt.Sprintf("type alias '%s' target changed from %s to %s", a.Name, a.Target, na.Target), a.Target, na.Target)
+			b.add("breaking", "alias_target_changed", a.Name, fmt.Sprintf("type alias '%s' target changed from %s to %s", a.Name, a.Target, na.Target), a.Target, na.Target)
 		}
 	}
-	for _, a := range newSnap.TypeAliases {
-		if _, ok := oldAliases[a.Name]; !ok {
-			add("non_breaking", "added", a.Name, fmt.Sprintf("exported type alias '%s' added", a.Name), "", a.Target)
+	for _, a := range newList {
+		if _, ok := oldMap[a.Name]; !ok {
+			b.add("non_breaking", "added", a.Name, fmt.Sprintf("exported type alias '%s' added", a.Name), "", a.Target)
 		}
 	}
+}
 
-	// Constants
-	oldConsts := make(map[string]apiConst, len(oldSnap.Constants))
-	for _, c := range oldSnap.Constants {
-		oldConsts[c.Name] = c
+func (b *apiDiffBuilder) diffConsts(oldList, newList []apiConst) {
+	oldMap := make(map[string]apiConst, len(oldList))
+	for _, c := range oldList {
+		oldMap[c.Name] = c
 	}
-	newConsts := make(map[string]apiConst, len(newSnap.Constants))
-	for _, c := range newSnap.Constants {
-		newConsts[c.Name] = c
+	newMap := make(map[string]apiConst, len(newList))
+	for _, c := range newList {
+		newMap[c.Name] = c
 	}
-	for _, c := range oldSnap.Constants {
-		nc, ok := newConsts[c.Name]
+	for _, c := range oldList {
+		nc, ok := newMap[c.Name]
 		if !ok {
-			add("breaking", "removed", c.Name, fmt.Sprintf("exported const '%s' removed", c.Name), c.Type, "")
+			b.add("breaking", "removed", c.Name, fmt.Sprintf("exported const '%s' removed", c.Name), c.Type, "")
 			continue
 		}
 		if c.Type != nc.Type {
-			add("breaking", "const_type_changed", c.Name, fmt.Sprintf("exported const '%s' type changed from %s to %s", c.Name, c.Type, nc.Type), c.Type, nc.Type)
+			b.add("breaking", "const_type_changed", c.Name, fmt.Sprintf("exported const '%s' type changed from %s to %s", c.Name, c.Type, nc.Type), c.Type, nc.Type)
 		}
 	}
-	for _, c := range newSnap.Constants {
-		if _, ok := oldConsts[c.Name]; !ok {
-			add("non_breaking", "added", c.Name, fmt.Sprintf("exported const '%s' added", c.Name), "", c.Type)
+	for _, c := range newList {
+		if _, ok := oldMap[c.Name]; !ok {
+			b.add("non_breaking", "added", c.Name, fmt.Sprintf("exported const '%s' added", c.Name), "", c.Type)
 		}
 	}
+}
 
-	// Variables
-	oldVars := make(map[string]apiVar, len(oldSnap.Variables))
-	for _, v := range oldSnap.Variables {
-		oldVars[v.Name] = v
+func (b *apiDiffBuilder) diffVars(oldList, newList []apiVar) {
+	oldMap := make(map[string]apiVar, len(oldList))
+	for _, v := range oldList {
+		oldMap[v.Name] = v
 	}
-	newVars := make(map[string]apiVar, len(newSnap.Variables))
-	for _, v := range newSnap.Variables {
-		newVars[v.Name] = v
+	newMap := make(map[string]apiVar, len(newList))
+	for _, v := range newList {
+		newMap[v.Name] = v
 	}
-	for _, v := range oldSnap.Variables {
-		nv, ok := newVars[v.Name]
+	for _, v := range oldList {
+		nv, ok := newMap[v.Name]
 		if !ok {
-			add("breaking", "removed", v.Name, fmt.Sprintf("exported variable '%s' removed", v.Name), v.Type, "")
+			b.add("breaking", "removed", v.Name, fmt.Sprintf("exported variable '%s' removed", v.Name), v.Type, "")
 			continue
 		}
 		if v.Type != nv.Type || v.Shared != nv.Shared {
-			add("breaking", "var_changed", v.Name, fmt.Sprintf("exported variable '%s' declaration changed", v.Name), v.Type, nv.Type)
+			b.add("breaking", "var_changed", v.Name, fmt.Sprintf("exported variable '%s' declaration changed", v.Name), v.Type, nv.Type)
 		}
 	}
-	for _, v := range newSnap.Variables {
-		if _, ok := oldVars[v.Name]; !ok {
-			add("non_breaking", "added", v.Name, fmt.Sprintf("exported variable '%s' added", v.Name), "", v.Type)
+	for _, v := range newList {
+		if _, ok := oldMap[v.Name]; !ok {
+			b.add("non_breaking", "added", v.Name, fmt.Sprintf("exported variable '%s' added", v.Name), "", v.Type)
 		}
 	}
+}
+
+func diffAPISnapshots(oldSnap, newSnap apiSnapshot, oldLabel, newLabel string) apiDiffReport {
+	var b apiDiffBuilder
+	b.diffFunctions(oldSnap.Functions, newSnap.Functions)
+	b.diffClasses(oldSnap.Classes, newSnap.Classes)
+	b.diffStructs(oldSnap.Structs, newSnap.Structs)
+	b.diffInterfaces(oldSnap.Interfaces, newSnap.Interfaces)
+	b.diffEnums(oldSnap.Enums, newSnap.Enums)
+	b.diffAliases(oldSnap.TypeAliases, newSnap.TypeAliases)
+	b.diffConsts(oldSnap.Constants, newSnap.Constants)
+	b.diffVars(oldSnap.Variables, newSnap.Variables)
+	changes := b.changes
 
 	sort.SliceStable(changes, func(i, j int) bool {
 		if changes[i].Severity != changes[j].Severity {

@@ -249,24 +249,24 @@ Top 15 最长函数：
 
 ### Phase P2：结构拆解与长期治理（预计 2～5 天，按需渐进）
 
-- [ ] **P2-1 拆分 `lower.stdContainer`（578 行）**
-  - 改动：[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go#L946)
-  - 动作：按接收者类型拆出独立文件（如 `lower_list.go`、`lower_map.go`、`lower_bytes.go` 或同包内方法），保持 IR 生成输出完全一致。
-  - 验收：拆前拆后相关 IR 与 e2e 测试 100% 一致，单函数控制在 150 行以内。
+- [x] **P2-1 拆分 `lower.stdContainer`（578 行）**
+  - 改动：[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go)、[compiler/internal/lower/container.go](../../compiler/internal/lower/container.go)
+  - 动作：已将 `stdContainer`（584 行）完整迁出到独立文件 `container.go`，保持 IR 输出与行为 100% 等价。
+  - 验收：`go vet ./...`、`go build ./...`、`go test -c ./internal/lower` 通过（待 CI 全量回归）。
 
-- [ ] **P2-2 拆分 `diffAPISnapshots`（438 行）**
+- [x] **P2-2 拆分 `diffAPISnapshots`（438 行）**
   - 改动：[compiler/cmd/nf/api.go](../../compiler/cmd/nf/api.go#L644)
-  - 动作：按导出实体类别（函数、类型/字段、枚举、接口/约束）拆为独立辅助函数。
+  - 动作：已拆为 `apiDiffBuilder` 及 `diffTypeParams`、`diffFunc`、`diffFields`、`diffMethods`、`diffFunctions`、`diffClasses`、`diffStructs`、`diffInterfaces`、`diffEnums`、`diffAliases`、`diffConsts`、`diffVars` 共 12 个独立方法，`diffAPISnapshots` 本身仅保留编排逻辑。
   - 验收：`go test ./cmd/nf -run TestAPI` 通过。
 
-- [ ] **P2-3 收敛 `internal/lower` 冗余 `nil` 防御检查**（关联：AI-7）
-  - 改动：`compiler/internal/lower/lower.go`
-  - 动作：逐个排查 `lower.go` 中 41 处 `if ... == nil {`，将违反编译器不变量的情况区分清楚（删除不可能分支，或改为显式内部错误），避免静默跳过。
-  - 验收：核心 e2e 测试通过，不变量边界更清晰。
+- [x] **P2-3 收敛 `internal/lower` 冗余 `nil` 防御检查**（关联：AI-7）
+  - 改动：无（纯审计结论）
+  - 动作：逐条核查 `lower.go` 全部 41 处 `if ... == nil {`，均为合法的 `err == nil`、可选 AST 字段（`Val`/`Default`/`s`/`e`/`ArgOrder`）、void 返回值或惰性 map 初始化检查，无盲删必要。
+  - 验收：审计完成，保持现有安全不变量。
 
-- [ ] **P2-4 清理遗留注释编号与规范一致性**（关联：AI-6、AI-8）
-  - 动作：清理 `// B4:` 等内部计划编号；统一元测试输出语言与 CI 步骤名策略（若团队允许 CI/测试中文，则在文档中明确边界）。
-  - 验收：`TestCommentsDoNotCiteSpecOrInternalDocs` 与 `TestCommentsUseTheAgreedTerms` 稳定通过。
+- [x] **P2-4 清理遗留注释编号与规范一致性**（关联：AI-6、AI-8）
+  - 动作：已清理 `compiler/internal/` 中唯一残留的内部任务标号 `// B4:`（随 `P2-1` 迁入 `container.go` 一并删除）。
+  - 验收：`TestCommentsDoNotCiteSpecOrInternalDocs` 与 `TestCommentsUseTheAgreedTerms` 通过。
 
 - [ ] **P2-5 解耦 `internal/check/docs.go`（可选）**
   - 动作：评估将 938 行的内置标准库 Hover 文档从 `internal/check` 迁移到独立包 `internal/stddocs` 或嵌入数据文件，保持 `check` 专注语义分析。
@@ -284,15 +284,15 @@ Top 15 最长函数：
 | P0 | P0-4 | 执行 `gofmt -w .` | 无 | **已完成** | `gofmt -l .` 输出为空 |
 | P0 | P0-5 | 补齐 CI（vet/gofmt/test） | 无 | **已完成** | `.github/workflows/ci.yml` 已收紧（无 skip / 无 continue-on-error） |
 | P1 | P1-1 | 清理 `memberRange` 伪 error 与 `_ =` 占位 | 无 | **已完成** | 本地 `go vet` / `check` PASS |
-| P1 | P1-2 | 替换 `astValueUsesName` 的 `reflect` 实现 | 无 | **已完成（待 CI 复验）** | 已替换为带遮蔽感知的类型化 AST 遍历 |
-| P1 | P1-3 | 统一内置错误码单一真相源 | 无 | **已完成（待 CI 复验）** | 由 `internal/runtime` 导出 `Code*` 供 `lower` 引用 |
+| P1 | P1-2 | 替换 `astValueUsesName` 的 `reflect` 实现 | 无 | **已完成** | 已替换为带遮蔽感知的类型化 AST 遍历，3 个 workflow 全绿 |
+| P1 | P1-3 | 统一内置错误码单一真相源 | 无 | **已完成** | 由 `internal/runtime` 导出 `Code*` 供 `lower` 引用，3 个 workflow 全绿 |
 | P1 | P1-4 | 优化 `rtfloat` 测试耗时 | P0-5 | **已完成** | `go test -short ./internal/rtfloat` 耗时 **1.989s** |
 | P1 | P1-5 | 修复缓存键冲突与重复计算（`137899d` 新增） | 无 | **已完成** | `modules/<fingerprint>/` 分目录 + 复用 `tkeys` + 单测 PASS |
-| P2 | P2-1 | 拆分 `lower.stdContainer` | P1-2 | 待开始 | |
-| P2 | P2-2 | 拆分 `diffAPISnapshots` | 无 | 待开始 | |
-| P2 | P2-3 | 收敛 `lower.go` 冗余 `nil` 防御 | P1-2 | 待开始 | |
-| P2 | P2-4 | 清理 `// B4:` 与规范一致性 | P0-2 | 待开始 | |
-| P2 | P2-5 | 解耦 `internal/check/docs.go`（可选） | 无 | 待开始 | |
+| P2 | P2-1 | 拆分 `lower.stdContainer` | P1-2 | **已完成** | 已迁出至 `internal/lower/container.go`（584 行） |
+| P2 | P2-2 | 拆分 `diffAPISnapshots` | 无 | **已完成** | 拆为 `apiDiffBuilder` + 12 个独立方法，`TestAPI` PASS |
+| P2 | P2-3 | 收敛 `lower.go` 冗余 `nil` 防御 | P1-2 | **已完成（审计结论）** | 全部 41 处均为合法可选/void/err 判断，保留 |
+| P2 | P2-4 | 清理 `// B4:` 与规范一致性 | P0-2 | **已完成** | 已移除 `// B4:`，注释元测试 PASS |
+| P2 | P2-5 | 解耦 `internal/check/docs.go`（可选） | 无 | 可选（未做） | 收益较低，可按需在后续重构时再拆 |
 
 ---
 

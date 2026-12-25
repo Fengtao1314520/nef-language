@@ -222,9 +222,23 @@ console.print(((take o) as Bag).n)
 		if strings.TrimSpace(got) != strings.TrimSpace(one.want) || code != 0 {
 			t.Errorf("%s：跑出来 %q 码 %d，要 %q", one.name, got, code, one.want)
 		}
-		slots := destroyedSlots(findFn(progOf(t, one.src), releaseName))
+		fn := findFn(progOf(t, one.src), releaseName)
+		slots := destroyedSlots(fn)
 		if slots[one.denied] {
-			t.Errorf("%s：那一块已经交出去了，源位置 %s 一笔都不许还，实际那份记录是 %v", one.name, one.denied, keys(slots))
+			// Under Phase 2 #7 single `take`, the source slot may remain in the cleanup block as
+			// long as it is explicitly zeroed right after the hand-over (making nef.destroy a no-op).
+			zeroed := false
+			for _, in := range fn.Body {
+				if mv, ok := in.(*ir.Mov); ok && mv.D.String() == one.denied {
+					if k, isK := mv.S.(ir.K); isK && int64(k) == 0 {
+						zeroed = true
+						break
+					}
+				}
+			}
+			if !zeroed {
+				t.Errorf("%s：那一块已经交出去了，源位置 %s 既在析构列表里又没有置零，实际记录是 %v", one.name, one.denied, keys(slots))
+			}
 		}
 		for _, s := range one.extra {
 			if !slots[s] {

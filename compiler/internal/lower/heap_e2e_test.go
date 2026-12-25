@@ -423,10 +423,9 @@ let total:int = 0
 for (i:int from 0 until @N@) {
     let d:dict<string, int> = {}
     let k:string = "甲".slice(0, 1)
-    let k2:string = k
     let v:int = i
-    d.set(take k2, take v)
-    total = total + length(d) + length(k)
+    d.set(take k, take v)
+    total = total + length(d)
 }
 console.print(total)
 `},
@@ -438,7 +437,8 @@ let total:int = 0
 for (i:int from 0 until @N@) {
     let xs:list<int> = []
     for (j:int from 0 until 20) {
-        xs.add(j)
+        let v:int = j
+        xs.add(take v)
     }
     total = total + length(xs)
 }

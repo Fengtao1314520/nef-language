@@ -149,8 +149,9 @@ roundTrip()
 		lines[2] != "P" || lines[3] != "500 timeout" || lines[4] != "5" {
 		t.Fatalf("unexpected flat JSON output:\n%s", out)
 	}
-	// The first throw lazily allocates a persistent 512-byte StTraceRows buffer (64 * 8 bytes).
-	if cols[2] != 0 && !(cols[2] == 1 && cols[3] == 512) {
+	// Persistent lazy runtime buffers: StTraceRows (512 bytes, allocated on first throw)
+	// and borrowTable (256 bytes = 16 * 16B, allocated on first container iteration).
+	if cols[2] != 0 && !(cols[2] == 1 && cols[3] == 512) && !(cols[2] == 2 && cols[3] == 768) {
 		t.Fatalf("flat JSON round-trip/rejection leaked heap blocks: live=%d bytes=%d (cols=%v)", cols[2], cols[3], cols)
 	}
 }

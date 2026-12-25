@@ -560,7 +560,7 @@ console.print(bytes.join(xs))`)
 	// and last blocks respectively.
 	var many strings.Builder
 	many.WriteString("let parts:list<Bytes> = []\n")
-	many.WriteString("for (i:int from 0 until 250) {\n    let one:Bytes = bytes.allocate(3)\n    one[0] = 7\n    one[2] = i as byte\n    parts.add(one)\n}\n")
+	many.WriteString("for (i:int from 0 until 250) {\n    let one:Bytes = bytes.allocate(3)\n    one[0] = 7\n    one[2] = i as byte\n    parts.add(take one)\n}\n")
 	many.WriteString("let all:Bytes = bytes.join(parts)\nconsole.print(length(parts), length(all), all[0], all[747], all[749])\n")
 	got, code = run(t, many.String())
 	if got != "250 750 7 7 249\n" || code != 0 {

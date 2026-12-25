@@ -88,7 +88,7 @@ class Hold {
 let total:int = 0
 for (i:int from 0 until @N@) {
     let h:Hold = new Hold(leaf: new Leaf(v: i))
-    let b:Leaf = h.leaf
+    let b:Leaf = take h.leaf
     total = total + b.v
 }
 console.print(total)

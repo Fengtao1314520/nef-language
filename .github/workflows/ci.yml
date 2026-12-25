@@ -57,10 +57,5 @@ jobs:
       - name: Run full test suite (#V CI/E2E verification)
         working-directory: compiler
         # Temporarily skip two pre-existing doc/comment tests tracked in P0-1/P0-2.
+        # Heap-balance tests enable NEF_HEAP=1 individually via t.Setenv.
         run: go test -skip '^(TestSpecCodeBlocks|TestCommentsUseTheAgreedTerms)$' ./...
-
-      - name: Run NEF_HEAP=1 heap-balance regression on internal/lower
-        working-directory: compiler
-        env:
-          NEF_HEAP: "1"
-        run: go test ./internal/lower

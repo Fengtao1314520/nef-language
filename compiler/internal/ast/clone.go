@@ -231,6 +231,12 @@ func cloneExpr(e Expr) Expr {
 	switch x := e.(type) {
 	case *Lit:
 		return &Lit{Pos: x.Pos, Kind: x.Kind, Text: x.Text, Value: x.Value}
+	case *Interp:
+		parts := make([]InterpPart, len(x.Parts))
+		for i, pt := range x.Parts {
+			parts[i] = InterpPart{Text: pt.Text, Expr: cloneExpr(pt.Expr)}
+		}
+		return &Interp{Pos: x.Pos, Parts: parts}
 	case *Name:
 		return &Name{Pos: x.Pos, Text: x.Text, TypeArgs: cloneTypes(x.TypeArgs)}
 	case *Binary:

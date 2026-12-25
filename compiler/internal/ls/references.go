@@ -1227,6 +1227,12 @@ func (w *refWalk) walkExpr(e ast.Expr) {
 		for _, it := range n.Items {
 			w.walkExpr(it)
 		}
+	case *ast.Interp:
+		for _, pt := range n.Parts {
+			if pt.Expr != nil {
+				w.walkExpr(pt.Expr)
+			}
+		}
 	case *ast.MapLit:
 		for _, p := range n.Pairs {
 			w.walkExpr(p.Key)

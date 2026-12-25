@@ -116,6 +116,12 @@ func walkExprCalls(e ast.Expr, visit func(*ast.Call)) {
 		for _, it := range x.Items {
 			walkExprCalls(it, visit)
 		}
+	case *ast.Interp:
+		for _, pt := range x.Parts {
+			if pt.Expr != nil {
+				walkExprCalls(pt.Expr, visit)
+			}
+		}
 	case *ast.MapLit:
 		for _, p := range x.Pairs {
 			walkExprCalls(p.Key, visit)

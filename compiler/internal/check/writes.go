@@ -459,6 +459,13 @@ func pureReadExpr(e ast.Expr) bool {
 			}
 		}
 		return true
+	case *ast.Interp:
+		for _, pt := range x.Parts {
+			if pt.Expr != nil && !pureReadExpr(pt.Expr) {
+				return false
+			}
+		}
+		return true
 	case *ast.SetLit:
 		for _, it := range x.Items {
 			if !pureReadExpr(it) {
@@ -723,6 +730,12 @@ func scanExpr(e ast.Expr, sc *writeScan) {
 	case *ast.ListLit:
 		for _, it := range x.Items {
 			scanExpr(it, sc)
+		}
+	case *ast.Interp:
+		for _, pt := range x.Parts {
+			if pt.Expr != nil {
+				scanExpr(pt.Expr, sc)
+			}
 		}
 	case *ast.SetLit:
 		for _, it := range x.Items {

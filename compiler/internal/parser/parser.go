@@ -1697,6 +1697,135 @@ func (p *parser) parseArgs() ([]ast.Expr, []string, []ast.Pos, error) {
 	return args, names, namePos, nil
 }
 
+// parseInterp splits a raw lexer.Interp token into literal segments and parsed `{expr}` nodes.
+func (p *parser) parseInterp(t lexer.Tok) (*ast.Interp, error) {
+	raw := t.Text
+	out := &ast.Interp{Pos: posOf(t)}
+	var lit strings.Builder
+	flushLit := func() {
+		if lit.Len() > 0 {
+			out.Parts = append(out.Parts, ast.InterpPart{Text: lit.String()})
+			lit.Reset()
+		}
+	}
+	for i := 0; i < len(raw); {
+		c := raw[i]
+		if c == '\\' {
+			if i+1 >= len(raw) {
+				return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: "unterminated escape sequence"}
+			}
+			switch raw[i+1] {
+			case 'n':
+				lit.WriteByte('\n')
+			case 'r':
+				lit.WriteByte('\r')
+			case 't':
+				lit.WriteByte('\t')
+			case '"':
+				lit.WriteByte('"')
+			case '\\':
+				lit.WriteByte('\\')
+			case 'u':
+				if i+6 > len(raw) {
+					return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: "expected four hexadecimal digits after '\\u'"}
+				}
+				v := 0
+				for k := 0; k < 4; k++ {
+					h := raw[i+2+k]
+					switch {
+					case h >= '0' && h <= '9':
+						v = v*16 + int(h-'0')
+					case h >= 'a' && h <= 'f':
+						v = v*16 + int(h-'a'+10)
+					case h >= 'A' && h <= 'F':
+						v = v*16 + int(h-'A'+10)
+					default:
+						return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: "expected four hexadecimal digits after '\\u'"}
+					}
+				}
+				lit.WriteRune(rune(v))
+				i += 6
+				continue
+			default:
+				return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: fmt.Sprintf("unknown escape sequence '\\%c'", raw[i+1])}
+			}
+			i += 2
+			continue
+		}
+		if c == '{' {
+			if i+1 < len(raw) && raw[i+1] == '{' {
+				lit.WriteByte('{')
+				i += 2
+				continue
+			}
+			flushLit()
+			start := i + 1
+			depth := 1
+			j := start
+			for j < len(raw) && depth > 0 {
+				sc := raw[j]
+				if sc == '"' || sc == '\'' {
+					q := sc
+					j++
+					for j < len(raw) {
+						if raw[j] == '\\' {
+							j += 2
+							continue
+						}
+						if raw[j] == q {
+							j++
+							break
+						}
+						j++
+					}
+					continue
+				}
+				if sc == '{' {
+					depth++
+				} else if sc == '}' {
+					depth--
+				}
+				j++
+			}
+			if depth != 0 {
+				return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: "unterminated '{' in interpolated string literal"}
+			}
+			exprSrc := strings.TrimSpace(raw[start : j-1])
+			if exprSrc == "" {
+				return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: "empty '{}' in interpolated string literal"}
+			}
+			toks, err := lexer.Lex(exprSrc)
+			if err != nil {
+				return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: err.Error()}
+			}
+			sub := &parser{file: p.file, toks: toks}
+			e, err := sub.parseExpr()
+			if err != nil {
+				return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: err.Error()}
+			}
+			sub.skipLines()
+			if sub.cur().Kind != lexer.EOF {
+				return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: fmt.Sprintf("unexpected token %s in interpolated expression", sub.describe(sub.cur()))}
+			}
+			out.Parts = append(out.Parts, ast.InterpPart{Expr: e})
+			i = j
+			continue
+		}
+		if c == '}' {
+			if i+1 < len(raw) && raw[i+1] == '}' {
+				lit.WriteByte('}')
+				i += 2
+				continue
+			}
+			return nil, &Error{File: p.file, Line: t.Line, Col: t.Col, Msg: "unmatched '}' in interpolated string literal; write '}}' for a literal brace"}
+		}
+		lit.WriteByte(c)
+		i++
+	}
+	flushLit()
+	return out, nil
+}
+
 func (p *parser) parsePrimary() (ast.Expr, error) {
 	t := p.cur()
 	switch t.Kind {
@@ -1714,6 +1843,9 @@ func (p *parser) parsePrimary() (ast.Expr, error) {
 	case lexer.Str:
 		p.advance()
 		return &ast.Lit{Pos: posOf(t), Kind: "string", Text: t.Text}, nil
+	case lexer.Interp:
+		p.advance()
+		return p.parseInterp(t)
 	case lexer.Char:
 		p.advance()
 		return &ast.Lit{Pos: posOf(t), Kind: "char", Text: t.Text}, nil

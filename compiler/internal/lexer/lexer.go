@@ -35,6 +35,7 @@ const (
 	Name
 	Num
 	Str
+	Interp
 	Char
 	Op
 	EOF
@@ -50,6 +51,8 @@ func (k Kind) String() string {
 		return "num"
 	case Str:
 		return "str"
+	case Interp:
+		return "interp"
 	case Char:
 		return "char"
 	case Op:
@@ -238,6 +241,14 @@ func (l *Lexer) next() (Tok, error) {
 		}
 	}
 
+	if c == '$' && l.at(1) == '"' {
+		s, err := l.interpString()
+		if err != nil {
+			return Tok{}, err
+		}
+		return Tok{Kind: Interp, Text: s, Line: line, Col: col}, nil
+	}
+
 	if isNameStart(c) {
 		var b strings.Builder
 		for l.pos < len(l.src) && isNamePart(l.src[l.pos]) {
@@ -358,6 +369,86 @@ func (l *Lexer) number(line, col int) (Tok, error) {
 		return Tok{}, l.err("invalid identifier suffix on numeric literal %s", digits+string(r))
 	}
 	return Tok{Kind: Num, Text: digits, Digits: digits, IsFloat: isFloat, Line: line, Col: col}, nil
+}
+
+// interpString scans a raw `$"..."` interpolated string literal, preserving literal escapes
+// and nested `{...}` expressions (including quoted strings inside `{...}`).
+func (l *Lexer) interpString() (string, error) {
+	l.advance() // '$'
+	l.advance() // opening '"'
+	var b strings.Builder
+	depth := 0
+	for {
+		if l.pos >= len(l.src) {
+			return "", l.err("unterminated interpolated string literal")
+		}
+		c := l.advance()
+		if depth == 0 {
+			if c == '\n' {
+				return "", l.err("unterminated interpolated string literal")
+			}
+			if c == '"' {
+				return b.String(), nil
+			}
+			if c == '\\' {
+				b.WriteByte(c)
+				if l.pos >= len(l.src) {
+					return "", l.err("unterminated escape sequence")
+				}
+				b.WriteByte(l.advance())
+				continue
+			}
+			if c == '{' {
+				if l.pos < len(l.src) && l.src[l.pos] == '{' {
+					b.WriteByte('{')
+					b.WriteByte(l.advance())
+					continue
+				}
+				depth = 1
+				b.WriteByte('{')
+				continue
+			}
+			if c == '}' {
+				if l.pos < len(l.src) && l.src[l.pos] == '}' {
+					b.WriteByte('}')
+					b.WriteByte(l.advance())
+					continue
+				}
+				return "", l.err("unmatched '}' in interpolated string literal; write '}}' for a literal brace")
+			}
+			b.WriteByte(c)
+			continue
+		}
+		// Inside `{...}` expression: track nested braces and string/char literals.
+		if c == '"' || c == '\'' {
+			q := c
+			b.WriteByte(c)
+			for {
+				if l.pos >= len(l.src) || l.src[l.pos] == '\n' {
+					return "", l.err("unterminated string literal inside interpolated expression")
+				}
+				sc := l.advance()
+				b.WriteByte(sc)
+				if sc == '\\' {
+					if l.pos >= len(l.src) {
+						return "", l.err("unterminated escape sequence")
+					}
+					b.WriteByte(l.advance())
+					continue
+				}
+				if sc == q {
+					break
+				}
+			}
+			continue
+		}
+		if c == '{' {
+			depth++
+		} else if c == '}' {
+			depth--
+		}
+		b.WriteByte(c)
+	}
 }
 
 // quoted scans a string or character literal and decodes the supported escape sequences.

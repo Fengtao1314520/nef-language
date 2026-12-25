@@ -153,6 +153,22 @@ func (c *Checker) inferRaw(e ast.Expr, want Type) Type {
 	switch x := e.(type) {
 	case *ast.Lit:
 		return c.lit(x)
+	case *ast.Interp:
+		for _, pt := range x.Parts {
+			if pt.Expr == nil {
+				continue
+			}
+			et := c.expr(pt.Expr)
+			if et.Kind == ErrT {
+				continue
+			}
+			switch et.Kind {
+			case Str, Int, Float, Bool, Byte, Unicode, Enum:
+			default:
+				c.fail(pt.Expr.Where(), "cannot interpolate value of type %s; only string, basic types, and plain enum are supported", et)
+			}
+		}
+		return typeStr
 	case *ast.Name:
 		return c.nameExpr(x, want)
 	case *ast.Binary:

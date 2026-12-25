@@ -2224,6 +2224,8 @@ func freshValue(e ast.Expr, ref bool, t check.Type) bool {
 		return ref
 	case *ast.Binary:
 		return x.Op == "+" && t.Kind == check.Str
+	case *ast.Interp:
+		return len(x.Parts) > 1
 	}
 	return false
 }
@@ -2358,6 +2360,8 @@ func (c *fc) exprAt(e ast.Expr) (ir.Val, check.Type, error) {
 		return c.structLit(x, t)
 	case *ast.ListLit:
 		return c.listLit(x, t)
+	case *ast.Interp:
+		return c.interpExpr(x, t)
 	case *ast.MapLit:
 		return c.mapLit(x, t)
 	case *ast.SetLit:
@@ -3747,7 +3751,80 @@ func printRoutine(t check.Type) (string, string) {
 // numToString lowers `number.to_string(value)`: the basic types take the four
 // value-to-text routines, while struct/class/container/box go to the printer (print.go). It
 // uses the same algorithms as console.print (intChars, putFloat, and the same cat path), so
-// "what gets printed" and "what gets converted to text" are the same characters - a float still
+// interpExpr lowers `$"..."` by converting each segment to string and concatenating
+// left-to-right with `@str_cat`, releasing every temporary intermediate string immediately.
+func (c *fc) interpExpr(x *ast.Interp, t check.Type) (ir.Val, check.Type, error) {
+	if len(x.Parts) == 0 {
+		return c.l.msg(""), t, nil
+	}
+	var acc ir.Val
+	accFresh := false
+	for _, pt := range x.Parts {
+		var seg ir.Val
+		segFresh := false
+		if pt.Expr == nil {
+			seg = c.l.msg(pt.Text)
+		} else {
+			outer, from := c.openWindow()
+			v, vt, err := c.expr(pt.Expr)
+			if err != nil {
+				return nil, t, err
+			}
+			switch vt.Kind {
+			case check.Str:
+				seg = v
+				c.closeWindow(outer, from, seg)
+			case check.Int, check.Byte, check.Enum:
+				d := c.f.Temp()
+				c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@int_str", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}, RT: ir.TInt})
+				seg = d
+				segFresh = true
+				c.closeWindow(outer, from)
+			case check.Bool:
+				d := c.f.Temp()
+				c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@bool_str", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}, RT: ir.TInt})
+				seg = d
+				segFresh = true
+				c.closeWindow(outer, from)
+			case check.Unicode:
+				d := c.f.Temp()
+				c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@char_str", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}, RT: ir.TInt})
+				seg = d
+				segFresh = true
+				c.closeWindow(outer, from)
+			case check.Float:
+				tmp := c.f.Temp()
+				c.f.Emit(&ir.Mov{D: tmp, S: v, T: ir.TInt})
+				d := c.f.Temp()
+				c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@float_str", Args: []ir.Val{tmp}, FT: []ir.T{ir.TInt}, RT: ir.TInt})
+				seg = d
+				segFresh = true
+				c.closeWindow(outer, from)
+			default:
+				c.closeWindow(outer, from)
+				return nil, t, fmt.Errorf("internal compiler error: unsupported interpolation type %s", vt)
+			}
+		}
+		if acc == nil {
+			acc = seg
+			accFresh = segFresh
+			continue
+		}
+		next := c.f.Temp()
+		c.f.Emit(&ir.Call{D: next, HasD: true, Fn: "@str_cat", Args: []ir.Val{acc, seg}, FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+		if accFresh {
+			c.f.Emit(&ir.Call{Fn: "@free", Args: []ir.Val{acc}, FT: []ir.T{ir.TInt}})
+		}
+		if segFresh {
+			c.f.Emit(&ir.Call{Fn: "@free", Args: []ir.Val{seg}, FT: []ir.T{ir.TInt}})
+		}
+		acc = next
+		accFresh = true
+	}
+	return acc, t, nil
+}
+
+// numToString lowers number.to_string.
 // takes shortest roundtrip and still always carries a decimal point, and a list or box prints
 // the same shape on both sides. The float travels as its bit pattern: those 64 bits are what
 // lie in the slot, moved as an integer, never touching xmm. Text does not accept it (
@@ -5139,6 +5216,13 @@ func exprUsesName(e ast.Expr, name string) bool {
 			}
 		}
 		return false
+	case *ast.Interp:
+		for _, pt := range x.Parts {
+			if pt.Expr != nil && exprUsesName(pt.Expr, name) {
+				return true
+			}
+		}
+		return false
 	case *ast.MapLit:
 		for _, pair := range x.Pairs {
 			if exprUsesName(pair.Key, name) || exprUsesName(pair.Value, name) {
@@ -5893,6 +5977,8 @@ func describe(e ast.Expr) string {
 		return x.Type + " {…}"
 	case *ast.ListLit:
 		return "list literal"
+	case *ast.Interp:
+		return "interpolated string"
 	case *ast.MapLit:
 		return "dict literal"
 	case *ast.SetLit:

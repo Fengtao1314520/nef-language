@@ -400,6 +400,22 @@ type Lit struct {
 func (e *Lit) exprNode()  {}
 func (e *Lit) Where() Pos { return e.Pos }
 
+// InterpPart represents one segment of an interpolated string literal `$"..."`.
+// When Expr is non-nil it is an interpolated expression `{expr}`; otherwise Text is a literal segment.
+type InterpPart struct {
+	Text string
+	Expr Expr
+}
+
+// Interp represents an interpolated string literal `$"hello {name}"`.
+type Interp struct {
+	Pos   Pos
+	Parts []InterpPart
+}
+
+func (e *Interp) exprNode()  {}
+func (e *Interp) Where() Pos { return e.Pos }
+
 type Name struct {
 	Pos      Pos
 	Text     string

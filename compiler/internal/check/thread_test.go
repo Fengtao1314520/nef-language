@@ -73,13 +73,20 @@ func TestThreadCrossTypes(t *testing.T) {
 let t:Thread<`+one.ret+`> = thread.start(w, `+one.arg+`)
 `)
 	}
-	// Containers, bytes, boxes, and function values cannot cross threads.
-	expectErr(t, `method w(take xs:list<int>):int { return length(xs) }
-let t:Thread<int> = thread.start(w, [1, 2])`,
-		"type list<int> cannot be sent across threads")
-	expectErr(t, `method w(take b:Bytes):int { return length(b) }
-let t:Thread<int> = thread.start(w, bytes.allocate(4))`,
-		"type Bytes cannot be sent across threads")
+	// Composite uniquely-owned types can now cross threads safely under single `take` ownership.
+	for _, one := range []struct{ decl, arg, ret string }{
+		{"method w(take xs:list<int>):list<int> { return xs }", "[1, 2]", "list<int>"},
+		{"method w(take d:dict<string, int>):dict<string, int> { return d }", `{"a": 1}`, "dict<string, int>"},
+		{"method w(take s:hashset<int>):hashset<int> { return s }", "{1, 2}", "hashset<int>"},
+		{"method w(take b:Bytes):Bytes { return b }", "bytes.allocate(4)", "Bytes"},
+		{"method w(take j:Json):Json { return j }", `json.parse("[1]")`, "Json"},
+		{"enum Opt { None\n Some(v:int) }\nmethod w(take o:Opt):Opt { return o }", "Opt.Some(v: 1)", "Opt"},
+	} {
+		expectOK(t, one.decl+`
+let t:Thread<`+one.ret+`> = thread.start(w, `+one.arg+`)
+`)
+	}
+	// Boxed `object` and function values still cannot cross threads.
 	expectErr(t, `method w(take o:object):int { return 1 }
 let t:Thread<int> = thread.start(w, 7 as object)`,
 		"type object cannot be sent across threads")
@@ -87,10 +94,10 @@ let t:Thread<int> = thread.start(w, 7 as object)`,
 	expectOK(t, `class Node { kids:list<int> }
 method w(take arg:Node):int { return length(arg.kids) }
 let t:Thread<int> = thread.start(w, new Node(kids: [1, 2]))`)
-	// Same criterion on the return side.
-	expectErr(t, `method w(take n:int):list<int> { return [n] }
-let t:Thread<int> = thread.start(w, 1)`,
-		"type list<int> cannot be sent across threads")
+	// A list containing a non-cross-thread element (object) is still rejected recursively.
+	expectErr(t, `method w(take xs:list<object>):int { return length(xs) }
+let t:Thread<int> = thread.start(w, [])`,
+		"type list<object> cannot be sent across threads")
 	// A function value as an ordinary argument is still rejected.
 	expectErr(t, `method q(n:int):int { return n }
 method w(take f:fn(int):int):int { return 1 }

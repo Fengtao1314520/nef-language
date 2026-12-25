@@ -1628,6 +1628,8 @@ func stdMember(base Type, name string) member {
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Ret: ret}}
 		case "number":
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Ret: typeInt}}
+		case "wait_timeout":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeInt}}, Ret: typeBool}}
 		}
 	}
 	return member{}

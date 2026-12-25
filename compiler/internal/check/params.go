@@ -258,8 +258,9 @@ var stdParamNames = map[string][]string{
 	"filereader.read_line": {},
 	"filereader.close":     {},
 
-	"thread.wait":   {},
-	"thread.number": {},
+	"thread.wait":         {},
+	"thread.number":       {},
+	"thread.wait_timeout": {"timeout_ms"},
 }
 
 // stdParamName returns the i-th display parameter name for dotName, or "" if unregistered.

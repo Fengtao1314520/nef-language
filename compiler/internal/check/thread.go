@@ -16,9 +16,17 @@ import (
 )
 
 // crossThreadOK reports whether values of type t may be transferred across a thread boundary.
+// Under single `take` ownership, uniquely owned heap types (containers, tagged enums, Json,
+// Bytes, class handles) move safely across threads without shared mutable aliasing.
+// Function values, boxed `object`, and OS/runtime handles remain rejected.
 func crossThreadOK(t Type) bool {
-	if t.Kind == Str || t.Kind == Class {
+	switch t.Kind {
+	case Str, Class, TaggedEnum, Json, Bytes:
 		return true
+	case List, Set:
+		return len(t.Args) == 1 && crossThreadOK(t.Args[0])
+	case Dict:
+		return len(t.Args) == 2 && crossThreadOK(t.Args[0]) && crossThreadOK(t.Args[1])
 	}
 	return t.ByValue() && t.Kind != FuncVal
 }

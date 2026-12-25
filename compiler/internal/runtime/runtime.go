@@ -562,6 +562,7 @@ func Build() Blob {
 	b.routine("@thread_wait", threadWait)
 	b.routine("@thread_join", threadJoin)
 	b.routine("@thread_number", threadNumber)
+	b.routine("@thread_wait_timeout", threadWaitTimeout)
 	code, refs := b.finish()
 
 	data, at := dataBytes()

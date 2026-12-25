@@ -475,3 +475,57 @@ func threadWaitBoth(b *rt, throwOnErr bool) {
 	a.Xor(x64.RAX, x64.RAX) // the automatic join: if that name no longer counts, do nothing
 	b.epilogue()
 }
+
+// @thread_wait_timeout(rcx = handle, rdx = timeout_ms) -> rax = 1 if finished, 0 if timed out.
+// Does NOT release the thread slot or return value; caller must still call wait() (or let
+// scope exit join it). Throws 10092 when the handle is null or already waited.
+func threadWaitTimeout(b *rt) {
+	const (
+		wtHandle = 0
+		wtMs     = 1
+	)
+	a := b.a
+	b.prologue()
+	b.put(wtHandle, x64.RCX)
+	b.put(wtMs, x64.RDX)
+
+	bad := b.label()
+	a.Test(x64.RCX, x64.RCX)
+	a.Jcc(x64.LE, bad)
+
+	b.srwTake("threadLock")
+	badLocked := b.label()
+	threadIndex(b, badLocked)
+	a.MovLoad(x64.RDX, x64.RSI, thHandle)
+	b.put(wtHandle, x64.RDX) // save across ReleaseSRWLockExclusive, which clobbers RDX
+	b.srwGive("threadLock")
+
+	b.get(x64.RDX, wtHandle)
+	a.Test(x64.RDX, x64.RDX)
+	a.Jcc(x64.E, bad)
+	// Move OS thread handle into RCX for WaitForSingleObject; clamp negative timeout to 0.
+	a.Mov(x64.RCX, x64.RDX)
+	b.get(x64.RDX, wtMs)
+	a.Test(x64.RDX, x64.RDX)
+	nonNeg := b.label()
+	a.Jcc(x64.GE, nonNeg)
+	a.Xor(x64.RDX, x64.RDX)
+	a.Mark(nonNeg)
+	b.impCall("WaitForSingleObject")
+
+	// WAIT_OBJECT_0 is 0; any other result (e.g. WAIT_TIMEOUT = 258) reports false.
+	a.Test(x64.RAX, x64.RAX)
+	doneLbl := b.label()
+	a.Jcc(x64.E, doneLbl)
+	a.Xor(x64.RAX, x64.RAX)
+	b.epilogue()
+	a.Mark(doneLbl)
+	a.MovImm(x64.RAX, 1)
+	b.epilogue()
+
+	a.Mark(badLocked)
+	b.srwGive("threadLock")
+	a.Mark(bad)
+	b.throwWith(codeNullRef, "sNullRef")
+	b.epilogue()
+}

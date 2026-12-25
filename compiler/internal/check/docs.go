@@ -598,6 +598,10 @@ var stdDocs = map[string]StdDoc{
 		En: "Returns this thread's position in the thread table. It is a number for people to read (debugging, printing), not something to wait with - waiting goes through wait().",
 		Eg: "method worker(take n:int):int {\n    return n\n}\nlet t: Thread<int> = thread.start(worker, 1)\nconsole.print(t.number())",
 	},
+	"thread.wait_timeout": {
+		En: "Waits up to timeout_ms milliseconds for the thread to finish, returning true if finished or false on timeout. Negative timeouts are treated as 0 (non-blocking poll). Does not consume the handle: call wait() afterwards to retrieve the result and release the slot. Throws 10092 if the handle is null or already waited.",
+		Eg: "method worker(take n:int):int {\n    return n\n}\nlet t: Thread<int> = thread.start(worker, 1)\nlet done: boolean = t.wait_timeout(1000)",
+	},
 
 	// ---- list: lists
 	"list.add": {

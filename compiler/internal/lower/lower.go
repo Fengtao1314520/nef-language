@@ -909,7 +909,7 @@ func containerAction(name string) bool {
 		"httpstream.read", "httpstream.header", "httpstream.header_all", "httpstream.close",
 		"filereader.read_line", "filereader.close",
 		"response.header", "response.header_all",
-		"thread.wait", "thread.number":
+		"thread.wait", "thread.number", "thread.wait_timeout":
 		return true
 	}
 	return false

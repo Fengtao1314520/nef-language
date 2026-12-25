@@ -497,6 +497,15 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 			FT: []ir.T{ir.TInt}, RT: ir.TInt})
 		c.f.Emit(&ir.Mov{D: recv, S: ir.K(0), T: ir.TInt})
 		return d, t, nil
+	case "thread.wait_timeout":
+		ms, _, err := c.expr(x.Args[0])
+		if err != nil {
+			return nil, t, err
+		}
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@thread_wait_timeout", Args: []ir.Val{recv, ms},
+			FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+		return d, t, nil
 	case "process.wait":
 		d := c.f.Temp()
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@proc_wait", Args: []ir.Val{recv},

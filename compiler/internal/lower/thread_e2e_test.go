@@ -560,3 +560,90 @@ console.print(g, g.v)
 		t.Fatalf("尖括号里写一只实例的那一路：\n got %q 码 %d\nwant \"Box<int> { v: 7 } 7\n\"", got, code)
 	}
 }
+
+// TestThreadCompositeTransferE2E verifies moving list, dict, Bytes, Json, and tagged enum
+// values across threads under single `take` ownership with zero live heap/thread leaks.
+func TestThreadCompositeTransferE2E(t *testing.T) {
+	t.Setenv("NEF_LEAK_REPORT", "1")
+	out, code := run(t, `
+enum JobResult {
+    Empty
+    Ready(total:int, label:string)
+}
+method sumList(take xs:list<int>):list<int> {
+    let extra:int = xs[0] + xs[1]
+    xs.add(take extra)
+    return xs
+}
+method bumpDict(take d:dict<string, int>):int {
+    return d["k"] + 1
+}
+method wrapBytes(take b:Bytes):int {
+    return length(b)
+}
+method readJson(take j:Json):string {
+    return j.to_json()
+}
+method echoEnum(take r:JobResult):JobResult {
+    return r
+}
+method runAll() {
+    let xs:list<int> = [10, 20]
+    let t1:Thread<list<int>> = thread.start(sumList, take xs)
+    let ys:list<int> = t1.wait()
+
+    let d:dict<string, int> = {"k": 41}
+    let t2:Thread<int> = thread.start(bumpDict, take d)
+
+    let b:Bytes = bytes.allocate(5)
+    let t3:Thread<int> = thread.start(wrapBytes, take b)
+
+    let j:Json = json.parse("[1,2]")
+    let t4:Thread<string> = thread.start(readJson, take j)
+
+    let r:JobResult = JobResult.Ready(total: 9, label: "ok")
+    let t5:Thread<JobResult> = thread.start(echoEnum, take r)
+    let r2:JobResult = t5.wait()
+
+    let label:string = ""
+    switch (r2) {
+        case Empty:
+            label = "empty"
+        case Ready(tot, lbl):
+            label = $"{lbl}:{tot}"
+    }
+    console.print(ys[2], t2.wait(), t3.wait(), t4.wait(), label)
+}
+runAll()
+`)
+	if code != 0 || !strings.HasPrefix(out, "30 42 5 [1,2] ok:9\n") {
+		t.Fatalf("composite cross-thread transfer failed:\n got %q code %d", out, code)
+	}
+	if !strings.Contains(out, "live_blocks=0") || !strings.Contains(out, "threads=0") {
+		t.Fatalf("expected zero live heap blocks and threads after composite transfer:\n%s", out)
+	}
+}
+
+// TestThreadWaitTimeoutE2E verifies non-destructive timeout waiting: wait_timeout returns
+// true once the worker completes without releasing the handle, so wait() still returns the result
+// and NEF_LEAK_REPORT=1 reports zero live heap blocks and threads.
+func TestThreadWaitTimeoutE2E(t *testing.T) {
+	t.Setenv("NEF_LEAK_REPORT", "1")
+	out, code := run(t, `
+method slow(take n:int):int {
+    time.sleep(60)
+    return n * 3
+}
+let t:Thread<int> = thread.start(slow, 14)
+let early:boolean = t.wait_timeout(0)
+let ready:boolean = t.wait_timeout(5000)
+let res:int = t.wait()
+console.print(early, ready, res)
+`)
+	if code != 0 || !strings.HasPrefix(out, "false true 42\n") {
+		t.Fatalf("thread.wait_timeout E2E failed:\n got %q code %d", out, code)
+	}
+	if !strings.Contains(out, "live_blocks=0") || !strings.Contains(out, "threads=0") {
+		t.Fatalf("expected zero live heap blocks and threads after wait_timeout:\n%s", out)
+	}
+}

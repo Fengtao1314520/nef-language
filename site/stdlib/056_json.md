@@ -1,9 +1,10 @@
 # 读写 JSON
 
-`json` 组提供了 6 个组函数：
+`json` 组提供了 7 个组函数：
 
 - **解析与诊断**：`json.parse` 将字符串解析为 JSON 树，`json.explain` 定位解析错误的行列与原因
 - **转换与创建**：`json.to_value<T>` 按显式类型反序列化，`json.from_value` 将程序值转换为 JSON 树，`json.empty_object` 和 `json.empty_array` 创建空树
+- **Schema 导出**：`json.schema<T>` 在编译期生成类型 `T` 的 JSON Schema 并折叠为常量字符串
 
 对 JSON 节点的读写方法均挂载在 `Json` 类型上，与容器一致。
 
@@ -26,10 +27,11 @@
 | `j.to_float(fallback)` | `float` | 10092 | 整数或浮点数形态均返回 `float`（`3` 返回 `3.0`），否则返回默认值 |
 | `j.to_boolean(fallback)` | `boolean` | 10092 | 仅 `true` 与 `false` 返回对应布尔值，否则返回默认值 |
 | `j.to_json()` | `string` | 10092 | 将整棵树序列化为紧凑 JSON 字符串（与 `console.print` 输出一致）；已被 `take` 取走的位置输出为 `null` |
-| `json.to_value<T>(doc)` | `T` | 10115 | 按类型参数 `T` 反序列化 `doc`。支持 `int`、`byte`、`float`、`boolean`、`string`、纯整数/带数据 `enum`、`list`、以 `string` 为键的 `dict`、`struct` 和 `class`，严格校验类型不做隐式转换。带数据枚举按扁平对象 `{"tag":"Variant", ...}` 严格校验；未知 `tag`、缺必填字段、类型不匹配、非对象根值或多余字段均抛 10115，且已构造部分立即释放 |
+| `json.to_value<T>(doc)` | `T` | 10115 | 按类型参数 `T` 反序列化 `doc`。支持 `int`、`byte`、`float`、`boolean`、`string`、纯整数/带数据 `enum`、`list`、以 `string` 为键的 `dict`、`struct` 和 `class`，严格校验类型不做隐式转换。支持 `@json("wire_name")`、`@json(skip)`、`@json(allow_extra)`；`Option<T>` 与 `string` 等可空/可选字段缺失或为 `null` 时分别解码为 `Option.None` / `null`，必填字段缺失抛 10115；纯整数枚举严格校验成员值集合；带数据枚举按扁平对象 `{"tag":"Variant", ...}` 严格校验；未知 `tag`、类型不匹配、非对象根值或未声明多余字段均抛 10115，且已构造部分立即释放 |
+| `json.schema<T>()` | `string` | 不抛 | 编译期生成类型 `T` 的 JSON Schema（Draft 2020-12）并折叠为常量字符串，零运行期反射；与 `nf schema <入口.nf> [类型名]` 共用同一套编译期生成器 |
 | `json.empty_object()` | `Json` | 不抛 | 创建一个空 JSON 对象，可通过 `set(key, value)` 或 `tree[key] = value` 添加成员 |
 | `json.empty_array()` | `Json` | 不抛 | 创建一个空 JSON 数组，可通过 `add(value)` 或 `insert_at(index, value)` 添加元素 |
-| `json.from_value(value)` | `Json` | 不抛 | 只读转换程序值为新 JSON 树：基本类型与纯整数枚举成标量节点，带数据枚举成 `{"tag":"Variant", ...}`，`list` 成数组，`dict`/`struct`/`class` 成对象。`Bytes`、句柄和 `hashset` 无法直接序列化，编译期会报错 |
+| `json.from_value(value)` | `Json` | 不抛 | 只读转换程序值为新 JSON 树：基本类型与纯整数枚举成标量节点，带数据枚举成 `{"tag":"Variant", ...}`，`list` 成数组，`dict`/`struct`/`class` 成对象，并遵循 `@json("wire_name")` 与 `@json(skip)`。`Bytes`、句柄和 `hashset` 无法直接序列化，编译期会报错 |
 | `j.set(key, value)` | 没有 | 10092、10114 | 设置对象键值对：键已存在时覆盖并释放旧子树，不存在时新增。键与字符串值会拷贝，原变量仍可用；传入 `Json` 时转移所有权，原变量失效 |
 | `j.add(value)` | 没有 | 10092、10114 | 向数组末尾追加元素；对非数组调用时抛 10114 |
 | `j.insert_at(index, value)` | 没有 | 10092、10114 | 在数组指定索引前插入元素（索引等于长度时追加到末尾）；越界时抛 10031 |
@@ -211,6 +213,51 @@ body.set("tags", ["语言", "编译器"])
 let r:Response = http.post("http://127.0.0.1:8080/api", body)
 console.print(r.status)
 ```
+
+## 字段映射、可选字段、严格枚举与 Schema 导出
+
+NEF 提供纯编译期 `@json` 注解，零运行期反射，用于控制 `json.from_value`、`json.to_value<T>` 与 JSON Schema 的键名、跳过策略与多余字段开关：
+
+| 作用域 | 写法 | 说明 |
+| --- | --- | --- |
+| 字段 | `@json("wire_name")` | 序列化、反序列化与 Schema 均使用 `"wire_name"` 作为 JSON 键名，代码内仍用原字段名 |
+| 字段 | `@json(skip)` | 序列化、反序列化与 Schema 均跳过该字段；仅允许用在 `Option<T>`、`string` 等有空/可选语义的字段上 |
+| 类型 | `@json(allow_extra)` | 该 `struct` / `class` 在 `json.to_value<T>` 时忽略 JSON 中未声明的多余键（默认严格校验，多余键抛 10115） |
+
+```nf
+enum Option<T> {
+    None
+    Some(value:T)
+}
+
+@json(allow_extra)
+class User {
+    @json("user_id")
+    id:int
+
+    @json("display_name")
+    name:string
+
+    age:Option<int>
+
+    @json(skip)
+    temp_cache:string
+}
+
+let s:string = json.schema<User>()
+console.print(length(s) > 0)
+```
+
+```text
+true
+```
+
+反序列化规则：
+
+- **缺字段与 `null`**：`Option<T>` 字段缺失或值为 `null` 时解码为 `Option.None`；`string`、`list`、`dict`、`class` 等引用类型字段缺失或值为 `null` 时解码为 `null`；`int`、`byte`、`float`、`boolean`、纯整数 `enum`、`struct` 等必填值类型缺失时抛 `10115`。
+- **多余字段**：默认严格 1 对 1 校验，未声明的多余键抛 `10115`；在类型上声明 `@json(allow_extra)` 后忽略多余键。
+- **纯整数枚举**：保持默认整数表示以确保来回无损，反序列化时严格校验整数值是否属于该枚举已声明的成员值，未知整数抛 `10115`。
+- **Schema 双入口**：除代码内编译期折叠的 `json.schema<T>()` 外，也可在命令行运行 `nf schema <入口.nf> [类型名]` 导出 Draft 2020-12 JSON Schema（省略类型名时输出包含入口文件所有具体类型的 `$defs` 集合）。
 
 ## 接受哪些写法
 

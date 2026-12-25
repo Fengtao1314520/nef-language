@@ -1,0 +1,262 @@
+# Nef 工程与代码质量深度评估及改进实施计划
+
+> **日期**：2026-12-25  
+> **基线提交**：`6c53e34` (`add doc review file`)  
+> **评估范围**：`compiler/`（Go 源码与测试）、`.github/workflows/`、`site/tools-site/`、`vscode/`  
+> **性质**：独立静态审查 + 实测基线验证（未修改任何业务代码）
+
+---
+
+## 1. 总体结论
+
+从工程完成度来看，这是一个**完成度很高、架构目标清晰的编译器项目**，远超常见 AI 一次性生成的原型代码：
+
+- **依赖控制极佳**：[compiler/go.mod](../../compiler/go.mod) 使用 Go 1.27，**零第三方依赖**，直接生成 Windows x64 PE 可执行文件。
+- **测试与防回归意识强**：拥有 lexer / parser / checker / rtjson / inflate 的 fuzzing、大量端到端测试、站点文档代码校验，以及防止注释引用内部文档和 AI 翻译腔的元测试。
+- **无明显“虚构 API / 编造标准库”型幻觉**：所有关键不变量有编译器类型检查与 e2e 测试支撑，生产代码中的 `panic("...")` 仅约 10 处，全部用于内部不变量违规（ICE）与汇编编码约束，未见滥用 `panic` 替代业务错误处理。
+
+**主要风险集中在 AI 长期多轮迭代后累积的工程债务**：
+
+1. **CI 存在严重盲区**：PR/Push 仅执行 `go build ./...` 和 10s fuzz 冒烟，未跑 `go test ./...`、`go vet ./...`、`gofmt` 检查与站点 `npm run verify`，导致当前主干存在 **2 个失败测试**和 **2 个未格式化文件**。
+2. **局部补丁与重构残留**：`var _ = pkg.Func` 强行保活未使用导入、完全无用的死函数 `filepath_`/`cleanParts`、永不返回非空的 `error` 返回值 + `_ = err` 吞错、遗留任务编号注释（`// B4:`）。
+3. **非典型实现**：在编译器 lowering 阶段使用 `reflect` 递归遍历 AST（`astValueUsesName`）。
+4. **结构膨胀与单一真相源缺失**：出现 6,103 行单文件（`lower.go`）与 4 个 >500 行函数；内置错误码常量分散在 14 个文件中，存在同码重复定义。
+
+---
+
+## 2. 量化基线与验证状态
+
+### 2.1 代码规模统计（`compiler/`）
+
+| 包路径 | 生产文件 | 生产代码行数 | 测试文件 | 测试代码行数 |
+| --- | ---: | ---: | ---: | ---: |
+| `internal\runtime` | 25 | 24,227 | 8 | 2,225 |
+| `internal\check` | 14 | 11,311 | 39 | 6,047 |
+| `internal\lower` | 10 | 10,159 | 85 | 17,213 |
+| `internal\ls` | 17 | 6,050 | 20 | 3,244 |
+| `cmd\nf` | 13 | 4,528 | 24 | 5,000 |
+| `internal\parser` | 1 | 1,893 | 4 | 1,024 |
+| `internal\codegen` | 4 | 1,554 | 4 | 738 |
+| `internal\debug` | 4 | 1,294 | 5 | 691 |
+| `internal\rtjson` | 4 | 979 | 2 | 283 |
+| `internal\pe` | 2 | 824 | 4 | 659 |
+| `internal\pkgfmt` | 4 | 805 | 1 | 22 |
+| `internal\ast` | 2 | 792 | 1 | 363 |
+| `internal\x64` | 1 | 637 | 1 | 145 |
+| `internal\rtre` | 2 | 587 | 1 | 208 |
+| `internal\dap` | 1 | 561 | 1 | 198 |
+| `internal\rtfloat` | 2 | 543 | 2 | 251 |
+| `internal\ir` | 1 | 524 | 0 | 0 |
+| `internal\pkgload` | 1 | 513 | 2 | 93 |
+| `internal\lexer` | 1 | 416 | 2 | 263 |
+| `internal\tools\winres` | 1 | 136 | 0 | 0 |
+| `internal\exetest` | 1 | 95 | 0 | 0 |
+
+说明：
+- 仓库内**无被 git 跟踪的二进制产物**（`nf.exe` 等未入库）。
+- 共扫描 **2,075** 个 Go 生产函数，其中 **>200 行有 27 个，>500 行有 4 个**。
+
+### 2.2 实测验证结果
+
+| 检查命令 | 状态 | 结果摘要 |
+| --- | --- | --- |
+| `cd compiler && go vet ./...` | 通过 | `EXIT:0`，无静态告警 |
+| `cd compiler && gofmt -l .` | **需修复** | `cmd\nf\explain.go`、`internal\check\check.go` |
+| `go test ./internal/ast ./internal/lexer ./internal/ir ./internal/x64 ./internal/pe ./internal/rtjson ./internal/rtre ./internal/pkgfmt ./internal/pkgload ./internal/check ./internal/codegen ./internal/ls ./internal/dap` | 通过 | 全部 PASS（均 < 4s） |
+| `go test ./internal/rtfloat` | 通过（**慢**） | 耗时 **75.319s**，建议评估是否放入 `testing.Short()` 或拆分基准测试 |
+| `go test ./internal/parser` | **失败** | `TestSpecCodeBlocks` 试图读取 `..\..\..\internaldocs\001_SPEC.md` 失败 |
+| `go test ./cmd/nf -run 'TestCommentsDoNotCiteSpecOrInternalDocs\|TestCommentsUseTheAgreedTerms\|TestPublicDocs'` | **部分失败** | `TestCommentsUseTheAgreedTerms` 命中 `site/tools-site/rhythm.mjs:16` 未加引号中文示例词；其余两项 PASS |
+
+---
+
+## 3. 核心问题清单（按维度归类）
+
+### 3.1 验证与 CI 盲区
+
+| ID | 级别 | 位置 | 问题说明 |
+| --- | --- | --- | --- |
+| CI-1 | P0 | [.github/workflows/fuzz.yml](../../.github/workflows/fuzz.yml) | 只跑了 `go build ./...` 和 5 个 10s fuzz 目标；缺少 `go test ./...`、`go vet ./...`、`gofmt` 检查。 |
+| CI-2 | P0 | [compiler/internal/parser/spec_test.go](../../compiler/internal/parser/spec_test.go:25) | skip 逻辑仅判断 `internaldocs/` 目录是否存在，未判断 `001_SPEC.md` 本身是否存在；因目录内有 `review/` 与 `历史审查/`，测试直接 FAIL。 |
+| CI-3 | P0 | [site/tools-site/rhythm.mjs](../../site/tools-site/rhythm.mjs:16) | 英文注释内直接写了 `(你, 我们, 不仅, 无论是, 注意事项, 规范, etc.)`，无引号包裹，导致 `TestCommentsUseTheAgreedTerms` FAIL。 |
+| CI-4 | P0 | `compiler/cmd/nf/explain.go`、`compiler/internal/check/check.go` | 未通过 `gofmt`。 |
+| CI-5 | P1 | `compiler/internal/rtfloat` | 单个纯算法包单元测试耗时 75.3s，影响日常回归体验。 |
+
+### 3.2 AI 编写代码典型残留与风险
+
+| ID | 级别 | 位置 | 问题说明与风险 |
+| --- | --- | --- | --- |
+| AI-1 | P0 | [compiler/internal/check/check.go](../../compiler/internal/check/check.go:2171)<br>[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:3601) | 使用 `var _ = math.Abs`、`var _ = strconv.FormatInt`、`var _ = strings.HasPrefix`、`var _ = fmt.Sprintf` 屏蔽未使用导入报错，属于典型的 AI 绕过编译器检查残留。 |
+| AI-2 | P0 | [compiler/internal/parser/spec_test.go](../../compiler/internal/parser/spec_test.go:57) | 死函数 `filepath_` 与 `cleanParts`（仅原样拷贝切片）未被任何代码调用，属于废稿残留。 |
+| AI-3 | P1 | [compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:1840)<br>[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:2256) | `memberRange` 返回 `error`，但所有错误均通过 `c.fail(...)` 上报，函数结尾固定 `return nil`。调用处却写着 `if err := c.memberRange(...); err != nil { _ = err }`。 |
+| AI-4 | P1 | [compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go:5579)<br>[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go:5588) | `astUsesName` / `astValueUsesName` 使用 `reflect.ValueOf` 递归扫描 AST 判断 catch 变量是否被使用：<br>1. 热路径引入反射开销，遇到未导出字段会 panic；<br>2. 按名字字符串盲匹配所有 `*ast.Name`，不区分作用域遮蔽（shadowing），可能产生保守误判。 |
+| AI-5 | P1 | [compiler/internal/check/check.go](../../compiler/internal/check/check.go:1214)<br>[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:2483)<br>[compiler/internal/check/stmt.go](../../compiler/internal/check/stmt.go:499) | 存在多处无意义占位语句：`_ = at`（`badName` 的未使用参数）、`_ = calleeName`、`_ = lt`。 |
+| AI-6 | P2 | [compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go:991)<br>[compiler/internal/runtime/runtime.go](../../compiler/internal/runtime/runtime.go:58) | 残留内部任务编号注释 `// B4:`；以及已废弃但未清理的兼容常量 `codeBorrowFull = 10098 // retained for message compatibility; the table now grows instead of filling`。 |
+| AI-7 | P2 | 全仓 `if ... == nil {` 共 **225 处** | 分布：`check/` 76 处、`ls/` 45 处、`lower/` 44 处（仅 `lower.go` 41 处）、`cmd/nf/` 20 处、`ast/` 12 处。LSP/容错场景需要部分保护，但 `lower` 消费已检查 AST 与 `check.Facts`，过度判空可能掩盖真正的语义检查缺漏。 |
+| AI-8 | P2 | [comment_citations_test.go](../../compiler/cmd/nf/comment_citations_test.go:177)<br>[.github/workflows/](../../.github/workflows) | 注释规范要求全英文，但部分测试日志、CI 步骤名仍为中文；`internal/check/docs.go` 为英文说明配中文字符串示例。 |
+
+### 3.3 架构与可维护性问题
+
+#### A. 内置错误码无单一真相源（P1）
+内置错误码（`10011..10125`）分散在 **14 个文件**中以未导出常量重复定义：
+- `lower/lower.go`、`lower/jsonread.go`
+- `runtime/runtime.go`、`runtime/file.go`、`runtime/fileops.go`、`runtime/http.go`、`runtime/httpstream.go`、`runtime/linereader.go`、`runtime/os.go`、`runtime/proc.go`、`runtime/regex.go`、`runtime/text.go`、`runtime/thread.go`、`runtime/write.go`
+
+已证实存在**同码重复定义且命名不统一**：
+| 错误码 | `lower` 侧 | `runtime` 侧 |
+| --- | --- | --- |
+| `10013` | `codeRange` (`lower/lower.go:56`) | `codeRange` (`runtime/text.go:40`) |
+| `10021` | `codeOverflow` (`lower/lower.go:57`) | `codeOverflow` (`runtime/runtime.go:49`) |
+| `10031` | `codeIndex` (`lower/lower.go:59`) | `codeIndex` (`runtime/runtime.go:52`) |
+| `10032` | `codeKey` (`lower/lower.go:60`) | `codeNoKey` (`runtime/runtime.go:53`) |
+| `10092` | `codeNull` (`lower/lower.go:62`) | `codeNullRef` (`runtime/text.go:41`) |
+
+#### B. 巨石文件与超长函数（P2）
+Top 10 最大生产文件：
+1. `internal/lower/lower.go` — 6,103 行
+2. `internal/runtime/runtime.go` — 4,642 行
+3. `internal/check/expr.go` — 3,533 行
+4. `internal/check/check.go` — 2,049 行
+5. `internal/parser/parser.go` — 1,893 行
+6. `internal/runtime/regex.go` — 1,647 行
+7. `internal/runtime/textops.go` — 1,619 行
+8. `internal/runtime/http.go` — 1,473 行
+9. `internal/runtime/proc.go` — 1,444 行
+10. `internal/runtime/float.go` — 1,383 行
+
+Top 15 最长函数：
+| 行数 | 位置 | 函数 | 拆分优先级 |
+| ---: | --- | --- | --- |
+| 804 | `internal/runtime/inflate.go:136` | `httpInflate` | 低（手写 x64 汇编状态机，按需拆） |
+| 720 | `internal/runtime/http.go:312` | `httpBegin` | 中 |
+| 622 | `internal/runtime/deflate.go:166` | `emitDeflate` | 低（同上） |
+| 578 | `internal/lower/lower.go:946` | `stdContainer` | **高**（按 list/dict/set/bytes/string 分发拆分） |
+| 438 | `cmd/nf/api.go:644` | `diffAPISnapshots` | **高**（按类型/函数/枚举/接口 diff 拆分） |
+| 365 | `internal/runtime/runtime.go:199` | `Build` | 低（注册表函数） |
+| 340 | `internal/rtjson/json.go:214` | `value` | 低 |
+| 326 | `internal/runtime/linereader.go:268` | `fileReaderLine` | 低 |
+| 302 | `cmd/nf/dap_windows.go:85` | `cmdDebuggee` | 中 |
+| 298 | `internal/runtime/net.go:297` | `netConnect` | 低 |
+| 292 | `internal/runtime/runtime.go:3260` | `alloc` | 低 |
+| 287 | `internal/runtime/proc.go:978` | `procQuoteCmd` | 低 |
+| 286 | `internal/runtime/text.go:652` | `strToFloat` | 低 |
+| 283 | `internal/runtime/file.go:778` | `args` | 低 |
+| 281 | `internal/ls/server.go:105` | `handle` | 中 |
+
+#### C. 职责边界混杂（P2）
+- [compiler/internal/check/docs.go](../../compiler/internal/check/docs.go)（938 行）将 IDE Hover 英文文档与示例代码直接放入语义检查器 `internal/check`。未来可考虑移至独立子包（如 `internal/stddocs`）或数据文件。
+
+---
+
+## 4. 实时跟踪计划（分阶段执行清单）
+
+> 使用方式：每完成一项将 `[ ]` 改为 `[x]`，并在第 5 节更新状态与验证结果。建议**一次 PR/提交只做一个小阶段**，避免大面积重构引入回归。
+
+### Phase P0：修复红灯与建立 CI 底线（预计 0.5 天）
+
+- [ ] **P0-1 修复 `TestSpecCodeBlocks` 并清理死函数**（关联：CI-2、AI-2）
+  - 改动：[compiler/internal/parser/spec_test.go](../../compiler/internal/parser/spec_test.go)
+  - 动作：将 skip 守卫改为检查 `001_SPEC.md` 文件本身是否存在（`os.IsNotExist(err)` 时 skip 并给出清晰说明）；删除未使用的 `filepath_` 与 `cleanParts`。
+  - 验收：`cd compiler && go test ./internal/parser` 通过（`TestSpecCodeBlocks` 正常 skip）。
+
+- [ ] **P0-2 修复 `TestCommentsUseTheAgreedTerms`**（关联：CI-3）
+  - 改动：[site/tools-site/rhythm.mjs](../../site/tools-site/rhythm.mjs:16)
+  - 动作：将第 16 行注释中的中文示例词加上引号（或改为英文描述），符合元测试豁免规则。
+  - 验收：`cd compiler && go test ./cmd/nf -run TestCommentsUseTheAgreedTerms` 通过。
+
+- [ ] **P0-3 清理 `var _ =` 残留与未使用导入**（关联：AI-1）
+  - 改动：[compiler/internal/check/check.go](../../compiler/internal/check/check.go:2171)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:3601)
+  - 动作：删除 4 行 `var _ = ...` 以及对应的未使用 import（`math`、`strconv`、`strings`、`fmt`，以编译器实际提示为准）。
+  - 验收：`cd compiler && go build ./... && go test ./internal/check` 通过。
+
+- [ ] **P0-4 修复 `gofmt`**（关联：CI-4）
+  - 改动：`compiler/cmd/nf/explain.go`、`compiler/internal/check/check.go`
+  - 动作：运行 `cd compiler && gofmt -w .`。
+  - 验收：`cd compiler && gofmt -l .` 输出为空。
+
+- [ ] **P0-5 补齐 CI 质量门禁**（关联：CI-1）
+  - 改动：[.github/workflows/fuzz.yml](../../.github/workflows/fuzz.yml) 或新增 `.github/workflows/ci.yml`
+  - 动作：在 `windows-latest` 上增加 `gofmt -l .` 检查、`go vet ./...`、`go test ./...`（若 `rtfloat`/e2e 过慢，可拆为快速 job + 完整 job，但 PR 必须至少覆盖 `go test -short ./...` 或全部核心包）；可选增加 `site` 的 `npm run verify`。
+  - 验收：GitHub Actions 运行通过且能拦截格式/单测/元测试回归。
+
+---
+
+### Phase P1：消除设计瑕疵与收敛真相源（预计 1～2 天）
+
+- [ ] **P1-1 清理永不失败的 `error` 返回值与无意义占位**（关联：AI-3、AI-5）
+  - 改动：[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:1840)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:2256)、[compiler/internal/check/check.go](../../compiler/internal/check/check.go:1214)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go:2483)、[compiler/internal/check/stmt.go](../../compiler/internal/check/stmt.go:499)
+  - 动作：
+    1. 将 `memberRange` 改为无返回值，移除调用处的 `if err := ... { _ = err }`；
+    2. 移除 `badName` 中未使用的 `at ast.Pos` 参数（更新其调用点），清理 `_ = calleeName` 与 `_ = lt`。
+  - 验收：`cd compiler && go vet ./... && go test ./internal/check ./internal/lower`（或对应子集）通过。
+
+- [ ] **P1-2 用类型化 AST 遍历替换 `reflect` 遍历**（关联：AI-4）
+  - 改动：[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go:5579)（`astUsesName`、`astValueUsesName`）
+  - 动作：移除 `"reflect"` 导入；优先改为复用 `check` 阶段记录的引用/绑定信息，若改动面较大则先替换为显式 `switch` 的类型化 AST 遍历并正确处理变量遮蔽，补充针对遮蔽场景的单元测试。
+  - 验收：`lower.go` 不再依赖 `reflect`；`go test ./internal/lower -run 'Test.*Try|Test.*Catch|Test.*Throw'` 与相关 e2e 通过。
+
+- [ ] **P1-3 统一内置错误码常量（Single Source of Truth）**（关联：3.3.A）
+  - 改动：新建或扩展共享包（如 `compiler/internal/errcode/errcode.go`，或直接在 `internal/runtime` 导出 `Code*` 常量并让 `internal/lower` 引用）
+  - 动作：收拢 `10011..10125` 全部错误码，统一命名并附带简短契约说明，消除 `lower` 与 `runtime` 的重复定义（`10013`/`10021`/`10031`/`10032`/`10092`）。可顺带评估 `codeBorrowFull (10098)` 是否仅保留在文档/兼容表中。
+  - 验收：全仓除单一定义处外不再出现重复的 `codeXxx = 10xxx` 字面量定义；`go test ./internal/lower ./internal/runtime` 通过。
+
+- [ ] **P1-4 优化 `internal/rtfloat` 测试耗时**（关联：CI-5）
+  - 改动：[compiler/internal/rtfloat](../../compiler/internal/rtfloat) 下相关 `*_test.go`
+  - 动作：定位耗时 75s 的具体用例（`go test -v ./internal/rtfloat`），区分快速回归用例与穷举/压力用例；压力用例置于 `if testing.Short() { t.Skip(...) }` 下。
+  - 验收：`go test -short ./internal/rtfloat` 耗时 < 5s，完整模式仍保留全量覆盖。
+
+---
+
+### Phase P2：结构拆解与长期治理（预计 2～5 天，按需渐进）
+
+- [ ] **P2-1 拆分 `lower.stdContainer`（578 行）**
+  - 改动：[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go:946)
+  - 动作：按接收者类型拆出独立文件（如 `lower_list.go`、`lower_map.go`、`lower_bytes.go` 或同包内方法），保持 IR 生成输出完全一致。
+  - 验收：拆前拆后相关 IR 与 e2e 测试 100% 一致，单函数控制在 150 行以内。
+
+- [ ] **P2-2 拆分 `diffAPISnapshots`（438 行）**
+  - 改动：[compiler/cmd/nf/api.go](../../compiler/cmd/nf/api.go:644)
+  - 动作：按导出实体类别（函数、类型/字段、枚举、接口/约束）拆为独立辅助函数。
+  - 验收：`go test ./cmd/nf -run TestAPI` 通过。
+
+- [ ] **P2-3 收敛 `internal/lower` 冗余 `nil` 防御检查**（关联：AI-7）
+  - 改动：`compiler/internal/lower/lower.go`
+  - 动作：逐个排查 `lower.go` 中 41 处 `if ... == nil {`，将违反编译器不变量的情况区分清楚（删除不可能分支，或改为显式内部错误），避免静默跳过。
+  - 验收：核心 e2e 测试通过，不变量边界更清晰。
+
+- [ ] **P2-4 清理遗留注释编号与规范一致性**（关联：AI-6、AI-8）
+  - 动作：清理 `// B4:` 等内部计划编号；统一元测试输出语言与 CI 步骤名策略（若团队允许 CI/测试中文，则在文档中明确边界）。
+  - 验收：`TestCommentsDoNotCiteSpecOrInternalDocs` 与 `TestCommentsUseTheAgreedTerms` 稳定通过。
+
+- [ ] **P2-5 解耦 `internal/check/docs.go`（可选）**
+  - 动作：评估将 938 行的内置标准库 Hover 文档从 `internal/check` 迁移到独立包 `internal/stddocs` 或嵌入数据文件，保持 `check` 专注语义分析。
+  - 验收：`go test ./internal/check ./internal/ls ./cmd/nf` 通过。
+
+---
+
+## 5. 执行进度跟踪表
+
+| 阶段 | 任务 ID | 任务名称 | 依赖 | 状态 | 备注 / 提交哈希 |
+| --- | --- | --- | --- | --- | --- |
+| P0 | P0-1 | 修复 `TestSpecCodeBlocks` + 删死函数 | 无 | 待开始 | |
+| P0 | P0-2 | 修复 `TestCommentsUseTheAgreedTerms` | 无 | 待开始 | |
+| P0 | P0-3 | 清理 `var _ =` 与未使用 import | 无 | 待开始 | |
+| P0 | P0-4 | 执行 `gofmt -w .` | 无 | 待开始 | |
+| P0 | P0-5 | 补齐 CI（vet/gofmt/test） | P0-1~4 | 待开始 | 建议 P0-1~4 绿灯后立即开启 |
+| P1 | P1-1 | 清理 `memberRange` 伪 error 与 `_ =` 占位 | 无 | 待开始 | |
+| P1 | P1-2 | 替换 `astValueUsesName` 的 `reflect` 实现 | 无 | 待开始 | |
+| P1 | P1-3 | 统一内置错误码单一真相源 | 无 | 待开始 | |
+| P1 | P1-4 | 优化 `rtfloat` 测试耗时 | P0-5 | 待开始 | |
+| P2 | P2-1 | 拆分 `lower.stdContainer` | P1-2 | 待开始 | |
+| P2 | P2-2 | 拆分 `diffAPISnapshots` | 无 | 待开始 | |
+| P2 | P2-3 | 收敛 `lower.go` 冗余 `nil` 防御 | P1-2 | 待开始 | |
+| P2 | P2-4 | 清理 `// B4:` 与规范一致性 | P0-2 | 待开始 | |
+| P2 | P2-5 | 解耦 `internal/check/docs.go`（可选） | 无 | 待开始 | |
+
+---
+
+## 6. 推荐执行节奏
+
+1. **第 1 次提交（止血）**：完成 **P0-1 ～ P0-4**，让本地 `gofmt`、`go vet`、核心单测和全部元测试回到全绿。
+2. **第 2 次提交（守门）**：完成 **P0-5**，锁住回归基线，防止后续 AI 或人工提交再次引入静默失败。
+3. **第 3～5 次提交（去债）**：独立推进 **P1-1**、**P1-2**、**P1-3**，每项保持单一目的、可独立回滚。
+4. **后续迭代（拆分）**：在修改相关模块时顺手推进 **P2-1 ～ P2-5**，避免为拆分而拆分造成无谓的合并冲突。

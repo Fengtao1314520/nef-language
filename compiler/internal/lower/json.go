@@ -609,7 +609,7 @@ func (c *fc) jsonNodeOf(v ir.Val, t check.Type) (ir.Val, error) {
 	if t.Kind == check.Json {
 		return v, nil
 	}
-	d, err := c.l.descOf(t)
+	d, err := c.l.jsonDescOf(t)
 	if err != nil {
 		return nil, err
 	}
@@ -628,6 +628,16 @@ func (c *fc) jsonNodeOf(v ir.Val, t check.Type) (ir.Val, error) {
 // inserted into a tree (`json.set`, `json.add`, `json.insert_at`) transfer ownership
 // to the target container node. Float defaults/results travel as raw 64-bit bit patterns.
 func (c *fc) jsonCall(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
+	if ref.Std == "json.schema" {
+		if ref.Type.Kind == 0 || ref.Type.Kind == check.ErrT {
+			return nil, t, fmt.Errorf("internal compiler error: json.schema has no target type in the call facts")
+		}
+		schema, err := c.l.f.JsonSchema(ref.Type)
+		if err != nil {
+			return nil, t, err
+		}
+		return c.l.msg(schema), check.Type{Kind: check.Str, Name: "string"}, nil
+	}
 	ensureJSON(c.l)
 	if ref.Std == "json.from_value" {
 		node, err := c.jsonValueOf(x.Args[0])

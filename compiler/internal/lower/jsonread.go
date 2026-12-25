@@ -173,9 +173,21 @@ func (g *tvGen) disown(v ir.Val, zero bool) {
 // path is borrowed from the caller; every extended path created here is freed on normal return.
 func (g *tvGen) build(node, path ir.Val, t check.Type) (ir.Val, error) {
 	switch t.Kind {
-	case check.Int, check.Enum:
+	case check.Int:
 		g.kindIs(node, path, jsonIntKind, "expected an integer number")
 		return g.ld(node, jsonInt), nil
+	case check.Enum:
+		g.kindIs(node, path, jsonIntKind, "expected an integer number")
+		v := g.ld(node, jsonInt)
+		if vals := g.c.l.f.EnumMembers[t.Name]; len(vals) > 0 {
+			ok := g.c.f.Fresh()
+			for _, ev := range vals {
+				g.c.f.Emit(&ir.Br{Op: "==", A: v, B: ir.K(ev), To: ok, T: ir.TInt})
+			}
+			g.throwShape("unknown enum value", path)
+			g.c.f.Emit(&ir.Lbl{At: ok})
+		}
+		return v, nil
 	case check.Byte:
 		g.kindIs(node, path, jsonIntKind, "expected an integer number")
 		v := g.ld(node, jsonInt)
@@ -381,19 +393,100 @@ func (g *tvGen) buildDict(node, path ir.Val, t check.Type) (ir.Val, error) {
 	return d, nil
 }
 
+// allocOptionNone allocates a fresh `Option<T>.None` tagged enum block.
+// No intervening calls occur before the caller stores the handle into its parent object,
+// so the parent assumes ownership immediately.
+func (g *tvGen) allocOptionNone(t check.Type, opt check.OptionShape) (ir.Val, error) {
+	typeTag, hasTag := g.c.l.tagOf(t)
+	if !hasTag {
+		return nil, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+	}
+	v := g.c.f.Temp()
+	g.c.f.Emit(&ir.Call{D: v, HasD: true, Fn: "@alloc", Args: []ir.Val{ir.K(opt.MaxSize), ir.K(typeTag)},
+		FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
+	g.c.f.Emit(&ir.Store{Base: v, Off: 0, S: ir.K(opt.NoneTag), T: ir.TInt})
+	return v, nil
+}
+
+// decodeObjectField reads one declared field (required, optional/nullable, or skipped)
+// from JSON object `node` into `d + off`, incrementing `matched` when the wire key is present.
+func (g *tvGen) decodeObjectField(node, path, d, matched ir.Val, wire string, ft check.Type, off int64, skipped bool) error {
+	if skipped {
+		if opt, isOpt := g.c.l.f.OptionShapeOf(ft); isOpt {
+			nv, err := g.allocOptionNone(ft, opt)
+			if err != nil {
+				return err
+			}
+			g.c.f.Emit(&ir.Store{Base: d, Off: int(off), S: nv, T: g.rt(ft), Size: g.c.l.narrow(ft)})
+		} else {
+			g.c.f.Emit(&ir.Store{Base: d, Off: int(off), S: ir.K(0), T: g.rt(ft), Size: g.c.l.narrow(ft)})
+		}
+		return nil
+	}
+	fp := g.fieldPath(path, wire)
+	child := g.call(fnJSONAt, node, g.str(wire))
+	if check.IsJsonNullable(ft) {
+		opt, isOpt := g.c.l.f.OptionShapeOf(ft)
+		missing := g.c.f.Fresh()
+		present := g.c.f.Fresh()
+		isNull := g.c.f.Fresh()
+		decode := g.c.f.Fresh()
+		fieldDone := g.c.f.Fresh()
+		g.c.f.Emit(&ir.Jz{V: child, To: missing})
+		g.c.f.Emit(&ir.Jump{To: present})
+
+		g.c.f.Emit(&ir.Lbl{At: present})
+		g.c.f.Emit(&ir.Bin{Op: "+", D: matched, A: matched, B: ir.K(1), T: ir.TInt})
+		k := g.ld(child, jsonKind)
+		g.c.f.Emit(&ir.Br{Op: "==", A: k, B: ir.K(jsonNull), To: isNull, T: ir.TInt})
+		g.c.f.Emit(&ir.Jump{To: decode})
+
+		g.c.f.Emit(&ir.Lbl{At: missing})
+		g.c.f.Emit(&ir.Lbl{At: isNull})
+		if isOpt {
+			nv, err := g.allocOptionNone(ft, opt)
+			if err != nil {
+				return err
+			}
+			g.c.f.Emit(&ir.Store{Base: d, Off: int(off), S: nv, T: g.rt(ft), Size: g.c.l.narrow(ft)})
+		} else {
+			g.c.f.Emit(&ir.Store{Base: d, Off: int(off), S: ir.K(0), T: g.rt(ft), Size: g.c.l.narrow(ft)})
+		}
+		g.c.f.Emit(&ir.Jump{To: fieldDone})
+
+		g.c.f.Emit(&ir.Lbl{At: decode})
+		v, err := g.build(child, fp, ft)
+		if err != nil {
+			return err
+		}
+		g.c.f.Emit(&ir.Store{Base: d, Off: int(off), S: v, T: g.rt(ft), Size: g.c.l.narrow(ft)})
+		g.disown(v, true)
+
+		g.c.f.Emit(&ir.Lbl{At: fieldDone})
+		g.freeStr(fp)
+		return nil
+	}
+	bad := g.c.f.Fresh()
+	good := g.c.f.Fresh()
+	g.c.f.Emit(&ir.Jz{V: child, To: bad})
+	g.c.f.Emit(&ir.Jump{To: good})
+	g.c.f.Emit(&ir.Lbl{At: bad})
+	g.throwShape("missing field", fp)
+	g.c.f.Emit(&ir.Lbl{At: good})
+	g.c.f.Emit(&ir.Bin{Op: "+", D: matched, A: matched, B: ir.K(1), T: ir.TInt})
+	v, err := g.build(child, fp, ft)
+	if err != nil {
+		return err
+	}
+	g.c.f.Emit(&ir.Store{Base: d, Off: int(off), S: v, T: g.rt(ft), Size: g.c.l.narrow(ft)})
+	g.disown(v, true)
+	g.freeStr(fp)
+	return nil
+}
+
 func (g *tvGen) buildObject(node, path ir.Val, t check.Type) (ir.Val, error) {
 	g.kindIs(node, path, jsonObjectKind, "expected a JSON object")
 	fields := g.c.l.f.Fields[t.Name]
-	vals := g.ld(node, jsonVals)
-	n := g.ld(vals, runtime.CellLen)
-	// Extra members are a shape error: the target type describes the whole object.
-	extra := g.c.f.Fresh()
-	okCount := g.c.f.Fresh()
-	g.c.f.Emit(&ir.Br{Op: "!=", A: n, B: ir.K(int64(len(fields))), To: extra, T: ir.TInt})
-	g.c.f.Emit(&ir.Jump{To: okCount})
-	g.c.f.Emit(&ir.Lbl{At: extra})
-	g.throwShape("object has an unexpected number of members", path)
-	g.c.f.Emit(&ir.Lbl{At: okCount})
 	tag, hasTag := g.c.l.tagOf(t)
 	if !hasTag {
 		return nil, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
@@ -408,27 +501,30 @@ func (g *tvGen) buildObject(node, path ir.Val, t check.Type) (ir.Val, error) {
 	if err := g.own(d, t); err != nil {
 		return nil, err
 	}
+	matched := g.c.f.Temp()
+	g.c.f.Emit(&ir.Mov{D: matched, S: ir.K(0), T: ir.TInt})
 	for _, f := range fields {
-		fp := g.fieldPath(path, f.Name)
-		child := g.call(fnJSONAt, node, g.str(f.Name))
-		bad := g.c.f.Fresh()
-		good := g.c.f.Fresh()
-		g.c.f.Emit(&ir.Jz{V: child, To: bad})
-		g.c.f.Emit(&ir.Jump{To: good})
-		g.c.f.Emit(&ir.Lbl{At: bad})
-		g.throwShape("missing field", fp)
-		g.c.f.Emit(&ir.Lbl{At: good})
-		v, err := g.build(child, fp, f.Typ)
-		if err != nil {
-			return nil, err
-		}
 		off, found := g.c.l.fieldOff(t.Name, f.Name)
 		if !found {
 			return nil, fmt.Errorf("%s has no field %s: the field table from the front end does not match", t, f.Name)
 		}
-		g.c.f.Emit(&ir.Store{Base: d, Off: int(off), S: v, T: g.rt(f.Typ), Size: g.c.l.narrow(f.Typ)})
-		g.disown(v, true)
-		g.freeStr(fp)
+		wire := g.c.l.f.WireName(t.Name, f.Name)
+		skipped := g.c.l.f.IsFieldSkipped(t.Name, f.Name)
+		if err := g.decodeObjectField(node, path, d, matched, wire, f.Typ, off, skipped); err != nil {
+			return nil, err
+		}
+	}
+	// Unless `@json(allow_extra)` is declared, any key not matched by a declared field is an error.
+	if !g.c.l.f.AllowExtra(t.Name) {
+		vals := g.ld(node, jsonVals)
+		n := g.ld(vals, runtime.CellLen)
+		extra := g.c.f.Fresh()
+		okCount := g.c.f.Fresh()
+		g.c.f.Emit(&ir.Br{Op: "!=", A: n, B: matched, To: extra, T: ir.TInt})
+		g.c.f.Emit(&ir.Jump{To: okCount})
+		g.c.f.Emit(&ir.Lbl{At: extra})
+		g.throwShape("object has an unexpected number of members", path)
+		g.c.f.Emit(&ir.Lbl{At: okCount})
 	}
 	return d, nil
 }
@@ -486,38 +582,26 @@ func (g *tvGen) buildTaggedEnum(node, path ir.Val, t check.Type) (ir.Val, error)
 	done := g.c.f.Fresh()
 	for i, v := range te.Variants {
 		g.c.f.Emit(&ir.Lbl{At: varLabels[i]})
-		// Exact member count check (1 for "tag" + len(v.Fields)): rejects undeclared extra fields.
-		wantCount := int64(1 + len(v.Fields))
+		// Write discriminant tag before decoding payload fields so any partial failure destroys
+		// already-decoded fields under the active variant tag.
+		g.c.f.Emit(&ir.Store{Base: d, Off: 0, S: ir.K(v.Tag), T: ir.TInt})
+		matched := g.c.f.Temp()
+		g.c.f.Emit(&ir.Mov{D: matched, S: ir.K(1), T: ir.TInt}) // 1 for "tag"
+		for _, f := range v.Fields {
+			wire := g.c.l.f.VariantWireName(t.Name, v.Name, f.Name)
+			skipped := g.c.l.f.IsVariantFieldSkipped(t.Name, v.Name, f.Name)
+			if err := g.decodeObjectField(node, path, d, matched, wire, f.Typ, f.Off, skipped); err != nil {
+				return nil, err
+			}
+		}
+		// Reject undeclared extra keys: every key in the JSON object must have been matched.
 		badCount := g.c.f.Fresh()
 		okCount := g.c.f.Fresh()
-		g.c.f.Emit(&ir.Br{Op: "!=", A: memberCount, B: ir.K(wantCount), To: badCount, T: ir.TInt})
+		g.c.f.Emit(&ir.Br{Op: "!=", A: memberCount, B: matched, To: badCount, T: ir.TInt})
 		g.c.f.Emit(&ir.Jump{To: okCount})
 		g.c.f.Emit(&ir.Lbl{At: badCount})
 		g.throwShape("object has an unexpected number of members", path)
 		g.c.f.Emit(&ir.Lbl{At: okCount})
-
-		// Write discriminant tag before decoding payload fields so any partial failure destroys
-		// already-decoded fields under the active variant tag.
-		g.c.f.Emit(&ir.Store{Base: d, Off: 0, S: ir.K(v.Tag), T: ir.TInt})
-		for _, f := range v.Fields {
-			fp := g.fieldPath(path, f.Name)
-			child := g.call(fnJSONAt, node, g.str(f.Name))
-			miss := g.c.f.Fresh()
-			found := g.c.f.Fresh()
-			g.c.f.Emit(&ir.Jz{V: child, To: miss})
-			g.c.f.Emit(&ir.Jump{To: found})
-			g.c.f.Emit(&ir.Lbl{At: miss})
-			g.throwShape("missing field", fp)
-			g.c.f.Emit(&ir.Lbl{At: found})
-
-			fv, err := g.build(child, fp, f.Typ)
-			if err != nil {
-				return nil, err
-			}
-			g.c.f.Emit(&ir.Store{Base: d, Off: int(f.Off), S: fv, T: g.rt(f.Typ), Size: g.c.l.narrow(f.Typ)})
-			g.disown(fv, true)
-			g.freeStr(fp)
-		}
 		g.c.f.Emit(&ir.Jump{To: done})
 	}
 	g.c.f.Emit(&ir.Lbl{At: done})

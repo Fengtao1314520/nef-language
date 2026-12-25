@@ -73,7 +73,9 @@ func cmdRun(args []string) int {
 
 // cmdRunSub handles the explicit `nf run [flags] <file.nf|dir> [--] [script args...]`.
 func cmdRunSub(args []string) int {
-	p, err := parseCLI(args, nil, true)
+	p, err := parseCLI(args, []cliFlag{
+		{Name: "--no-cache"},
+	}, true)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2

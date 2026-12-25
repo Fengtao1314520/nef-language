@@ -218,7 +218,7 @@ func (p *parser) endOfStmt() error {
 // ---- Top-level declarations ----
 
 func (p *parser) atDefStart() bool {
-	if p.isName("export") || p.isName("import") {
+	if p.opIs("@") || p.isName("export") || p.isName("import") {
 		return true
 	}
 	for _, w := range []string{"method", "struct", "class", "interface", "enum", "type", "let", "const", "shared"} {
@@ -227,6 +227,70 @@ func (p *parser) atDefStart() bool {
 		}
 	}
 	return false
+}
+
+// parseAttrs parses zero or more compile-time annotations (`@name` or `@name(args...)`)
+// separated by optional newlines.
+func (p *parser) parseAttrs() ([]*ast.Attr, error) {
+	var attrs []*ast.Attr
+	for p.opIs("@") {
+		a, err := p.parseAttr()
+		if err != nil {
+			return nil, err
+		}
+		attrs = append(attrs, a)
+		p.skipLines()
+	}
+	return attrs, nil
+}
+
+func (p *parser) parseAttr() (*ast.Attr, error) {
+	atTok := p.advance() // @
+	nameTok, err := p.expectName()
+	if err != nil {
+		return nil, err
+	}
+	attr := &ast.Attr{Pos: posOf(atTok), Name: nameTok.Text}
+	if !p.eatOp("(") {
+		return attr, nil
+	}
+	p.skipLines()
+	for !p.opIs(")") {
+		cur := p.cur()
+		switch cur.Kind {
+		case lexer.Str:
+			p.advance()
+			attr.Args = append(attr.Args, ast.AttrArg{Pos: posOf(cur), Value: cur.Text, IsString: true})
+		case lexer.Name:
+			p.advance()
+			if p.eatOp("=") {
+				val := p.cur()
+				switch val.Kind {
+				case lexer.Str:
+					p.advance()
+					attr.Args = append(attr.Args, ast.AttrArg{Pos: posOf(cur), Key: cur.Text, Value: val.Text, IsString: true})
+				case lexer.Name:
+					p.advance()
+					attr.Args = append(attr.Args, ast.AttrArg{Pos: posOf(cur), Key: cur.Text, Value: val.Text, IsString: false})
+				default:
+					return nil, p.err("expected string literal or identifier after '=' in annotation, found %s", p.describe(val))
+				}
+			} else {
+				attr.Args = append(attr.Args, ast.AttrArg{Pos: posOf(cur), Value: cur.Text, IsString: false})
+			}
+		default:
+			return nil, p.err("expected string literal or identifier in annotation, found %s", p.describe(cur))
+		}
+		p.skipLines()
+		if !p.eatOp(",") {
+			break
+		}
+		p.skipLines()
+	}
+	if err := p.expectOp(")"); err != nil {
+		return nil, err
+	}
+	return attr, nil
 }
 
 func (p *parser) parseImport() (*ast.Import, error) {
@@ -280,19 +344,43 @@ func (p *parser) parseImport() (*ast.Import, error) {
 }
 
 func (p *parser) parseDef() (ast.Def, error) {
+	attrs, err := p.parseAttrs()
+	if err != nil {
+		return nil, err
+	}
 	export := false
 	if p.eatName("export") {
 		export = true
+		if p.opIs("@") {
+			more, err := p.parseAttrs()
+			if err != nil {
+				return nil, err
+			}
+			attrs = append(attrs, more...)
+		}
 	}
 	switch {
+	case p.isName("struct"), p.isName("class"):
+		obj, err := p.parseObject(export)
+		if err != nil {
+			return nil, err
+		}
+		obj.Attrs = attrs
+		return obj, nil
+	case p.isName("enum"):
+		e, err := p.parseEnum(export)
+		if err != nil {
+			return nil, err
+		}
+		e.Attrs = attrs
+		return e, nil
+	case len(attrs) > 0:
+		return nil, &Error{File: p.file, Line: attrs[0].Pos.Line, Col: attrs[0].Pos.Col,
+			Msg: "annotations are only allowed on struct, class, enum, and field declarations"}
 	case p.isName("method"):
 		return p.parseFunc(export, false)
-	case p.isName("struct"), p.isName("class"):
-		return p.parseObject(export)
 	case p.isName("interface"):
 		return p.parseInterface(export)
-	case p.isName("enum"):
-		return p.parseEnum(export)
 	case p.isName("type"):
 		return p.parseTypeAlias(export)
 	case p.isName("let"), p.isName("const"), p.isName("shared"):
@@ -419,8 +507,16 @@ func (p *parser) parseObject(export bool) (*ast.Object, error) {
 	}
 	p.skipTerminators()
 	for !p.opIs("}") {
+		attrs, err := p.parseAttrs()
+		if err != nil {
+			return nil, err
+		}
 		switch {
 		case p.isName("method"):
+			if len(attrs) > 0 {
+				return nil, &Error{File: p.file, Line: attrs[0].Pos.Line, Col: attrs[0].Pos.Col,
+					Msg: "annotations are not allowed on method declarations"}
+			}
 			m, err := p.parseFunc(false, true)
 			if err != nil {
 				return nil, err
@@ -431,6 +527,7 @@ func (p *parser) parseObject(export bool) (*ast.Object, error) {
 			if err != nil {
 				return nil, err
 			}
+			f.Attrs = attrs
 			obj.Fields = append(obj.Fields, f)
 		}
 		if err := p.endOfStmt(); err != nil {
@@ -588,10 +685,15 @@ func (p *parser) parseEnum(export bool) (*ast.Enum, error) {
 		if p.eatOp("(") {
 			p.skipLines()
 			for !p.opIs(")") {
+				attrs, err := p.parseAttrs()
+				if err != nil {
+					return nil, err
+				}
 				f, err := p.parseField()
 				if err != nil {
 					return nil, err
 				}
+				f.Attrs = attrs
 				m.Fields = append(m.Fields, f)
 				p.skipLines()
 				if !p.eatOp(",") {

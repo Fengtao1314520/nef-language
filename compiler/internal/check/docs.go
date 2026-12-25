@@ -443,6 +443,10 @@ var stdDocs = map[string]StdDoc{
 		Throws: "10115 if the tree does not match T, including a missing field or a wrong value kind",
 		Eg:     `struct Point { x: int }` + "\n" + `let tree: Json = json.parse("{\"x\":1}")` + "\n" + `let p: Point = json.to_value<Point>(tree)`,
 	},
+	"json.schema": {
+		En: "Returns a compile-time JSON Schema (Draft 2020-12) string describing type T, written json.schema<T>(). Folded to a constant string at compile time with zero runtime reflection, honoring @json wire names, @json(skip), @json(allow_extra), optional/nullable fields, and strict enum member values.",
+		Eg: `struct Point { x: int }` + "\n" + `let s: string = json.schema<Point>()`,
+	},
 	"json.set": {
 		En: "Inserts a key-value pair into an object. An existing key is replaced; a new key is appended. Keys and values are copied or moved into the tree, so the caller keeps ownership except when a Json tree is moved.",
 		Eg: `let body: Json = json.empty_object()` + "\n" + `body.set("name", "nef")`,

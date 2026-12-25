@@ -92,9 +92,27 @@ type TypeParam struct {
 
 func (t *TypeParam) Where() Pos { return t.Pos }
 
+// Attr represents a compile-time annotation attached to a type or field declaration,
+// such as `@json("user_id")` or `@json(allow_extra)`.
+type Attr struct {
+	Pos  Pos
+	Name string
+	Args []AttrArg
+}
+
+// AttrArg represents one argument inside `@name(arg1, arg2, ...)`:
+// a positional string literal, a flag identifier, or `key = value`.
+type AttrArg struct {
+	Pos      Pos
+	Key      string // non-empty for `key = value`
+	Value    string
+	IsString bool
+}
+
 // Object represents a `struct` or `class` declaration, distinguished by Kind.
 type Object struct {
 	Pos        Pos
+	Attrs      []*Attr
 	Kind       string // "struct" or "class"
 	Export     bool
 	NameText   string
@@ -106,6 +124,7 @@ type Object struct {
 
 type Field struct {
 	Pos      Pos
+	Attrs    []*Attr
 	NameText string
 	Typ      Type
 }
@@ -134,6 +153,7 @@ func (i *Interface) Name() string   { return i.NameText }
 // tagged data enum `enum Option<T> { None; Some(value:T) }`.
 type Enum struct {
 	Pos        Pos
+	Attrs      []*Attr
 	Export     bool
 	NameText   string
 	TypeParams []*TypeParam // generic type parameters; nil for non-generic enums

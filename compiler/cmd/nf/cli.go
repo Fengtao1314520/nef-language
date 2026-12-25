@@ -100,8 +100,10 @@ Commands:
   run       Compile in memory and run a .nf file or project (.)
   check     Type-check and ownership-check a .nf file or project (.)
   build     Compile a .nf file or project (.) to a standalone executable
+  clean     Remove the incremental build cache (.nf-cache/)
   test      Discover and run .nf test files in memory
   api       Export public package API signatures or diff two versions
+  schema    Export compile-time JSON Schema for a .nf file or specific type
   explain   Explain ownership creation, handoff, borrow, and invalidation
   doc       Statically check NEF code examples in Markdown documentation
   lock      Generate or verify nf.lock.json dependency hashes
@@ -136,6 +138,22 @@ Run lexing, parsing, type checking, and ownership checking.
 Options:
   --format <text|json>   Output format (default: text)
   --lint                 Run non-blocking lint checks
+  --no-cache             Bypass the incremental cache and run a full check
+  -h, --help             Show this help message
+`,
+	"clean": `usage: nf clean [dir]
+
+Remove the incremental compilation cache (.nf-cache/) from dir (default: .).
+
+Options:
+  -h, --help             Show this help message
+`,
+	"schema": `usage: nf schema <file.nf|dir> [TypeName]
+
+Export a Draft 2020-12 JSON Schema at compile time (zero runtime reflection).
+When TypeName is omitted, exports a $defs bundle for all concrete types in the entry file.
+
+Options:
   -h, --help             Show this help message
 `,
 	"build": `usage: nf build [options] <file.nf|dir>
@@ -144,6 +162,7 @@ Compile a .nf file or project (.) into a standalone native executable.
 
 Options:
   -o <output>   Output executable path (adds .exe if omitted)
+  --no-cache    Bypass the incremental cache and run a full rebuild
   -h, --help    Show this help message
 `,
 	"test": `usage: nf test [path...] [options]

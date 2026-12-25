@@ -421,6 +421,10 @@ type Facts struct {
 	Binds    map[*ast.Name]Bind
 	Calls    map[*ast.Call]CallRef
 	EnumVals map[string]int64   // Canonical "Enum.member" -> integer value.
+	// EnumMembers maps canonical plain integer enum names to their ordered declared member values.
+	EnumMembers map[string][]int64
+	// JsonMeta holds validated compile-time `@json` metadata per canonical type name.
+	JsonMeta map[string]*JsonTypeMeta
 	Tests    map[*ast.Test]Type // Target type T in `x is T`.
 	Funcs    map[string]*ast.Func
 	// Sigs maps canonical function and method keys to their resolved signatures.
@@ -719,7 +723,9 @@ func newFacts() *Facts {
 		Types:      map[ast.Expr]Type{},
 		Binds:      map[*ast.Name]Bind{},
 		Calls:      map[*ast.Call]CallRef{},
-		EnumVals:   map[string]int64{},
+		EnumVals:     map[string]int64{},
+		EnumMembers:  map[string][]int64{},
+		JsonMeta:     map[string]*JsonTypeMeta{},
 		Tests:      map[*ast.Test]Type{},
 		Narrow:     map[*ast.Name]Type{},
 		NonNull:    map[*ast.Name]bool{},
@@ -1800,6 +1806,14 @@ func (c *Checker) layout(name string) *typeInfo {
 		}
 	}
 	info.fields, info.methods = fields, methods
+	if info.obj != nil {
+		prevFile := c.file
+		if info.file != nil && info.file != c.file {
+			c.file = info.file
+		}
+		c.recordObjectJsonMeta(info.name, info.obj, fields)
+		c.file = prevFile
+	}
 	if info.env != nil && info.obj != nil {
 		for i, f := range fields {
 			c.checkInstanceField(info, info.obj.Kind, fields[i].Pos, f)

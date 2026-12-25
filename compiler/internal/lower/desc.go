@@ -206,6 +206,118 @@ func (l *L) descOf(t check.Type) (ir.D, error) {
 	return n, nil
 }
 
+// jsonDescOf returns a runtime type descriptor for JSON serialization (`json.from_value`,
+// `j.set`, `j.add`, `j.insert_at`), honoring `@json("wire_name")` and `@json(skip)` on
+// structs, classes, and tagged enum variants without altering `descOf` used by printing
+// and heap destruction.
+func (l *L) jsonDescOf(t check.Type) (ir.D, error) {
+	switch t.Kind {
+	case check.List:
+		if len(t.Args) == 0 {
+			return 0, fmt.Errorf("internal compiler error: missing element type on %s", t)
+		}
+		jkey := "json:" + t.Key()
+		if d := l.p.DescOf(jkey); d >= 0 {
+			return d, nil
+		}
+		n := l.p.NewDesc(jkey)
+		e, err := l.jsonDescOf(t.Args[0])
+		if err != nil {
+			return 0, err
+		}
+		l.p.Descs[n].Kind = ir.KindList
+		l.p.Descs[n].Elem = e
+		return n, nil
+	case check.Dict:
+		if len(t.Args) < 2 {
+			return 0, fmt.Errorf("internal compiler error: missing key or value type on %s", t)
+		}
+		jkey := "json:" + t.Key()
+		if d := l.p.DescOf(jkey); d >= 0 {
+			return d, nil
+		}
+		n := l.p.NewDesc(jkey)
+		k, err := l.descOf(t.Args[0])
+		if err != nil {
+			return 0, err
+		}
+		v, err := l.jsonDescOf(t.Args[1])
+		if err != nil {
+			return 0, err
+		}
+		l.p.Descs[n].Kind, l.p.Descs[n].Key, l.p.Descs[n].Elem = ir.KindDict, k, v
+		return n, nil
+	case check.Struct, check.Class:
+		jkey := "json:" + t.Key()
+		if d := l.p.DescOf(jkey); d >= 0 {
+			return d, nil
+		}
+		tag, ok := l.tagOf(t)
+		if !ok {
+			return 0, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+		}
+		n := l.p.NewDesc(jkey)
+		d := func() *ir.Desc { return &l.p.Descs[n] }
+		if t.Kind == check.Struct {
+			d().Kind = ir.KindStruct
+		} else {
+			d().Kind = ir.KindClass
+		}
+		d().Tag, d().Name = tag, l.msg(t.String())
+		for _, fi := range l.f.Fields[t.Name] {
+			if l.f.IsFieldSkipped(t.Name, fi.Name) {
+				continue
+			}
+			fd, err := l.jsonDescOf(fi.Typ)
+			if err != nil {
+				return 0, err
+			}
+			wire := l.f.WireName(t.Name, fi.Name)
+			d().Fields = append(d().Fields, ir.Field{Name: l.msg(wire), Off: fi.Off, Type: fd})
+		}
+		return n, nil
+	case check.TaggedEnum:
+		jkey := "json:" + t.Key()
+		if d := l.p.DescOf(jkey); d >= 0 {
+			return d, nil
+		}
+		tag, ok := l.tagOf(t)
+		if !ok {
+			return 0, fmt.Errorf("internal compiler error: missing runtime type tag for %s", t)
+		}
+		te, ok := l.f.TaggedEnums[t.Name]
+		if !ok {
+			return 0, fmt.Errorf("internal compiler error: missing tagged enum layout for %s", t)
+		}
+		n := l.p.NewDesc(jkey)
+		d := func() *ir.Desc { return &l.p.Descs[n] }
+		d().Kind, d().Tag, d().Name = ir.KindTaggedEnum, tag, l.msg(t.String())
+		for _, v := range te.Variants {
+			vkey := jkey + "#" + v.Name
+			vdID := l.p.NewDesc(vkey)
+			vd := func() *ir.Desc { return &l.p.Descs[vdID] }
+			vd().Kind = ir.KindStruct
+			vd().Tag = v.Tag
+			vd().Name = l.msg(v.Name)
+			for _, fi := range v.Fields {
+				if l.f.IsVariantFieldSkipped(t.Name, v.Name, fi.Name) {
+					continue
+				}
+				fd, err := l.jsonDescOf(fi.Typ)
+				if err != nil {
+					return 0, err
+				}
+				wire := l.f.VariantWireName(t.Name, v.Name, fi.Name)
+				vd().Fields = append(vd().Fields, ir.Field{Name: l.msg(wire), Off: fi.Off, Type: fd})
+			}
+			d().Tags = append(d().Tags, ir.TagRef{Tag: v.Tag, Desc: vdID})
+		}
+		return n, nil
+	default:
+		return l.descOf(t)
+	}
+}
+
 // tagTable lazily allocates and returns the program-wide runtime type tag table descriptor.
 func (l *L) tagTable() (ir.D, error) {
 	if l.tagTab >= 0 {

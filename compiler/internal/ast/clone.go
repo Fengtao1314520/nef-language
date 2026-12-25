@@ -57,6 +57,22 @@ func CloneFunc(f *Func) *Func {
 	return out
 }
 
+func cloneAttrs(attrs []*Attr) []*Attr {
+	if attrs == nil {
+		return nil
+	}
+	out := make([]*Attr, len(attrs))
+	for i, a := range attrs {
+		cp := &Attr{Pos: a.Pos, Name: a.Name}
+		if a.Args != nil {
+			cp.Args = make([]AttrArg, len(a.Args))
+			copy(cp.Args, a.Args)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
 // CloneObject returns a deep copy of a struct or class declaration with fresh
 // field and method AST nodes. The Base expression is shared because interfaces
 // are non-generic.
@@ -66,6 +82,7 @@ func CloneObject(o *Object) *Object {
 	}
 	out := &Object{
 		Pos:        o.Pos,
+		Attrs:      cloneAttrs(o.Attrs),
 		Kind:       o.Kind,
 		Export:     o.Export,
 		NameText:   o.NameText,
@@ -75,7 +92,7 @@ func CloneObject(o *Object) *Object {
 	if o.Fields != nil {
 		out.Fields = make([]*Field, 0, len(o.Fields))
 		for _, f := range o.Fields {
-			out.Fields = append(out.Fields, &Field{Pos: f.Pos, NameText: f.NameText, Typ: CloneType(f.Typ)})
+			out.Fields = append(out.Fields, &Field{Pos: f.Pos, Attrs: cloneAttrs(f.Attrs), NameText: f.NameText, Typ: CloneType(f.Typ)})
 		}
 	}
 	if o.Methods != nil {
@@ -95,6 +112,7 @@ func CloneEnum(e *Enum) *Enum {
 	}
 	out := &Enum{
 		Pos:        e.Pos,
+		Attrs:      cloneAttrs(e.Attrs),
 		Export:     e.Export,
 		NameText:   e.NameText,
 		TypeParams: cloneTypeParams(e.TypeParams),
@@ -110,7 +128,7 @@ func CloneEnum(e *Enum) *Enum {
 			if m.Fields != nil {
 				cm.Fields = make([]*Field, 0, len(m.Fields))
 				for _, f := range m.Fields {
-					cm.Fields = append(cm.Fields, &Field{Pos: f.Pos, NameText: f.NameText, Typ: CloneType(f.Typ)})
+					cm.Fields = append(cm.Fields, &Field{Pos: f.Pos, Attrs: cloneAttrs(f.Attrs), NameText: f.NameText, Typ: CloneType(f.Typ)})
 				}
 			}
 			out.Members = append(out.Members, cm)

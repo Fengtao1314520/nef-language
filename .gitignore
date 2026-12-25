@@ -21,6 +21,9 @@ vscode/NOTICE
 # Go 测试与工具链留在本地的残留
 compiler/*.test
 
+# NEF 工程增量编译缓存
+.nf-cache/
+
 # 网站：依赖、生成产物与缓存（npm install / npm run build 重新生成）
 site/node_modules/
 site/.vitepress/dist/

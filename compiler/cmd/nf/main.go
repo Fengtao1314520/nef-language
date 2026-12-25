@@ -38,6 +38,7 @@ import (
 	"sort"
 	"strings"
 
+	"neflang.org/nf/internal/cache"
 	"neflang.org/nf/internal/check"
 	"neflang.org/nf/internal/codegen"
 	"neflang.org/nf/internal/ir"
@@ -86,6 +87,8 @@ func run(args []string) int {
 		return cmdTest(args[1:])
 	case "api":
 		return cmdAPI(args[1:])
+	case "schema":
+		return cmdSchema(args[1:])
 	case "explain":
 		return cmdExplain(args[1:])
 	case "doc":
@@ -112,6 +115,8 @@ func run(args []string) int {
 		return cmdCheck(args[1:])
 	case "build":
 		return cmdBuild(args[1:])
+	case "clean":
+		return cmdClean(args[1:])
 	default:
 		if strings.HasPrefix(args[0], "-") {
 			fmt.Fprintf(os.Stderr, "unknown flag %q\n%s", args[0], topUsage)
@@ -132,6 +137,7 @@ func cmdCheck(args []string) int {
 	p, err := parseCLI(args, []cliFlag{
 		{Name: "--format", TakesVal: true},
 		{Name: "--lint"},
+		{Name: "--no-cache"},
 		{Name: "-o", TakesVal: true},
 	}, false)
 	if err != nil {
@@ -146,6 +152,7 @@ func cmdCheck(args []string) int {
 		format = v
 	}
 	lint := p.Bools["--lint"]
+	noCache := p.Bools["--no-cache"]
 	if format != "text" && format != "json" {
 		fmt.Fprintf(os.Stderr, "unknown format %q (expected text or json)\n", format)
 		return 2
@@ -164,7 +171,7 @@ func cmdCheck(args []string) int {
 		return 2
 	}
 	pk := pkgload.New()
-	entry, _, rerr := resolveEntryTarget(p.Pos[0], pk)
+	entry, projectDir, rerr := resolveEntryTarget(p.Pos[0], pk)
 	if rerr != nil {
 		if format == "json" {
 			report := newCheckReport(p.Pos[0], 1)
@@ -178,37 +185,71 @@ func cmdCheck(args []string) int {
 		fmt.Fprintln(os.Stderr, rerr)
 		return 1
 	}
-	prog := &check.Program{Entry: entry}
-	seen := map[string]bool{}
-	if diag := loadProgram(prog, entry, seen, pk, ""); diag != nil {
-		if format == "json" {
-			report := newCheckReport(entry, 1)
-			report.FilesChecked = len(prog.Files)
-			report.Diagnostics = append(report.Diagnostics, newLoadDiagnostic(diag))
-			report.ErrorCount = 1
-			if err := writeCheckReport(report); err != nil {
-				fmt.Fprintf(os.Stderr, "cannot write JSON report: %v\n", err)
+
+	var store *cache.Store
+	if !noCache && isProjectCacheTarget(p.Pos[0], projectDir) {
+		lintOpt := "lint=0"
+		if lint {
+			lintOpt = "lint=1"
+		}
+		store = cache.New(projectDir, cache.BuildFingerprint(version, targetTriple, "cmd=check", lintOpt))
+	}
+
+	var errs []check.Error
+	var checkWarns []check.Error
+	var warns []*check.Error
+	filesChecked := 0
+	cacheHit := false
+
+	if store != nil {
+		if entries, _, ok := store.FastProbe(entry, fastProbeSource(pk)); ok {
+			if ent := entries[filepath.ToSlash(entry)]; ent != nil {
+				errs = fromCachedDiags(ent.CheckErrors)
+				checkWarns = fromCachedDiags(ent.CheckWarnings)
+				warns = fromCachedPtrDiags(ent.LintWarnings)
+				filesChecked = len(entries)
+				cacheHit = true
 			}
+		}
+	}
+
+	if !cacheHit {
+		prog := &check.Program{Entry: entry}
+		seen := map[string]bool{}
+		if diag := loadProgram(prog, entry, seen, pk, ""); diag != nil {
+			if format == "json" {
+				report := newCheckReport(entry, 1)
+				report.FilesChecked = len(prog.Files)
+				report.Diagnostics = append(report.Diagnostics, newLoadDiagnostic(diag))
+				report.ErrorCount = 1
+				if err := writeCheckReport(report); err != nil {
+					fmt.Fprintf(os.Stderr, "cannot write JSON report: %v\n", err)
+				}
+				return 1
+			}
+			printLoadDiagnostic(diag)
 			return 1
 		}
-		printLoadDiagnostic(diag)
-		return 1
-	}
-	errs, facts := check.RunWithFacts(prog, true)
-	sort.SliceStable(errs, func(i, j int) bool { return errs[i].Error() < errs[j].Error() })
-	var checkWarns []check.Error
-	if facts != nil {
-		checkWarns = append(checkWarns, facts.Warnings...)
-		sort.SliceStable(checkWarns, func(i, j int) bool { return checkWarns[i].Error() < checkWarns[j].Error() })
-	}
-	var warns []*check.Error
-	if lint {
-		warns = check.Lint(prog)
-		sort.SliceStable(warns, func(i, j int) bool { return warns[i].Error() < warns[j].Error() })
+		var facts *check.Facts
+		errs, facts = check.RunWithFacts(prog, true)
+		sort.SliceStable(errs, func(i, j int) bool { return errs[i].Error() < errs[j].Error() })
+		if facts != nil {
+			checkWarns = append(checkWarns, facts.Warnings...)
+			sort.SliceStable(checkWarns, func(i, j int) bool { return checkWarns[i].Error() < checkWarns[j].Error() })
+		}
+		if lint {
+			warns = check.Lint(prog)
+			sort.SliceStable(warns, func(i, j int) bool { return warns[i].Error() < warns[j].Error() })
+		}
+		filesChecked = len(prog.Files)
+		if store != nil {
+			hashes, deps := collectProgramGraph(prog, pk)
+			saveProgramModules(store, entry, hashes, deps, errs, checkWarns, warns)
+		}
 	}
 	if format == "json" {
 		report := newCheckReport(entry, len(errs)+len(checkWarns)+len(warns))
-		report.FilesChecked = len(prog.Files)
+		report.FilesChecked = filesChecked
 		for _, e := range errs {
 			related := make([]checkRelated, 0, len(e.Related))
 			for _, r := range e.Related {
@@ -292,7 +333,7 @@ func cmdCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "found %d error(s)\n", len(errs))
 		return 1
 	}
-	fmt.Printf("checked %d file(s)\n", len(prog.Files))
+	fmt.Printf("checked %d file(s)\n", filesChecked)
 	return 0
 }
 
@@ -451,6 +492,7 @@ func compileAll(prog *check.Program, version, originalFilename string) ([]byte, 
 func cmdBuild(args []string) int {
 	p, err := parseCLI(args, []cliFlag{
 		{Name: "-o", TakesVal: true},
+		{Name: "--no-cache"},
 	}, false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -460,12 +502,13 @@ func cmdBuild(args []string) int {
 		return printSubHelp("build")
 	}
 	out := p.Values["-o"]
+	noCache := p.Bools["--no-cache"]
 	if len(p.Pos) == 0 {
 		fmt.Fprintln(os.Stderr, "expected a .nf file")
 		return 2
 	}
 	pk := pkgload.New()
-	entry, _, rerr := resolveEntryTarget(p.Pos[0], pk)
+	entry, projectDir, rerr := resolveEntryTarget(p.Pos[0], pk)
 	if rerr != nil {
 		fmt.Fprintln(os.Stderr, rerr)
 		return 1
@@ -475,14 +518,37 @@ func cmdBuild(args []string) int {
 	} else if !strings.HasSuffix(strings.ToLower(out), exeSuffix()) {
 		out += exeSuffix()
 	}
-	prog := &check.Program{Entry: entry}
-	seen := map[string]bool{}
-	if !load(prog, entry, seen, pk, "") {
-		return 1
+
+	var store *cache.Store
+	if !noCache && isProjectCacheTarget(p.Pos[0], projectDir) {
+		store = cache.New(projectDir, cache.BuildFingerprint(version, targetTriple, "cmd=build"))
 	}
-	exe, ok := compileAll(prog, version, filepath.Base(out))
-	if !ok {
-		return 1
+
+	var exe []byte
+	if store != nil {
+		if _, entryKey, ok := store.FastProbe(entry, fastProbeSource(pk)); ok {
+			if cachedBin, hit := store.LoadBuild(entryKey, filepath.Base(out)); hit {
+				exe = cachedBin
+			}
+		}
+	}
+
+	if exe == nil {
+		prog := &check.Program{Entry: entry}
+		seen := map[string]bool{}
+		if !load(prog, entry, seen, pk, "") {
+			return 1
+		}
+		var ok bool
+		exe, ok = compileAll(prog, version, filepath.Base(out))
+		if !ok {
+			return 1
+		}
+		if store != nil {
+			hashes, deps := collectProgramGraph(prog, pk)
+			entryKey := saveProgramModules(store, entry, hashes, deps, nil, nil, nil)
+			_ = store.SaveBuild(entryKey, filepath.Base(out), exe)
+		}
 	}
 	if err := os.WriteFile(out, exe, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: cannot write output: %v\n", out, err)

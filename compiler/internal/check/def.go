@@ -229,6 +229,14 @@ func (c *Checker) checkObject(o *ast.Object) {
 		c.fail(o.Methods[0].Where(), "structs cannot declare methods")
 	}
 	if len(o.TypeParams) > 0 {
+		// Validate annotation syntax up front on generic templates; concrete nullable/skip checks
+		// run on each monomorphized instantiation in layout().
+		c.validateTypeAttrs(ownKey, o.Attrs)
+		for _, f := range o.Fields {
+			if len(f.Attrs) > 0 {
+				c.validateFieldAttrs(f.NameText, errType, false, f.Attrs)
+			}
+		}
 		// Generic templates validate member, type-parameter names, and interface bounds up front;
 		// when all type parameters carry interface bounds, non-generic methods are also checked
 		// early against their interface contracts.
@@ -388,8 +396,11 @@ func (c *Checker) checkEnumDef(e *ast.Enum) {
 		c.checkTaggedEnumDef(e)
 		return
 	}
+	ownKey := c.key(e.NameText)
+	c.validateEnumTypeAttrs(ownKey, e.Attrs)
 	seenName := map[string]bool{}
 	seenVal := map[int64]string{}
+	var memberVals []int64
 	next := int64(0)
 	for _, m := range e.Members {
 		c.checkName(m.NameText, m.Pos)
@@ -412,18 +423,23 @@ func (c *Checker) checkEnumDef(e *ast.Enum) {
 			c.fail(m.Pos, "enum member '%s' has the same value as '%s' (%d)", m.NameText, old, v)
 		}
 		seenVal[v] = m.NameText
+		memberVals = append(memberVals, v)
 		next = v + 1
 		if c.facts != nil {
-			c.facts.EnumVals[c.key(e.NameText)+"."+m.NameText] = v
+			c.facts.EnumVals[ownKey+"."+m.NameText] = v
 		}
 		if v > int64(1)<<62 {
 			c.fail(m.Pos, "enum value out of range for int")
 		}
 	}
+	if c.facts != nil {
+		c.facts.EnumMembers[ownKey] = memberVals
+	}
 }
 
 func (c *Checker) checkTaggedEnumDef(e *ast.Enum) {
 	ownKey := c.key(e.NameText)
+	c.validateEnumTypeAttrs(ownKey, e.Attrs)
 	seenName := map[string]bool{}
 	for _, m := range e.Members {
 		c.checkName(m.NameText, m.Pos)
@@ -447,6 +463,13 @@ func (c *Checker) checkTaggedEnumDef(e *ast.Enum) {
 		}
 	}
 	if len(e.TypeParams) > 0 {
+		for _, m := range e.Members {
+			for _, f := range m.Fields {
+				if len(f.Attrs) > 0 {
+					c.validateFieldAttrs(f.NameText, errType, false, f.Attrs)
+				}
+			}
+		}
 		c.checkTypeParamBounds(e.TypeParams)
 		return
 	}
@@ -480,6 +503,7 @@ func (c *Checker) layoutTaggedEnumDef(key string, e *ast.Enum) TaggedEnumInfo {
 			c.facts.EnumVals[key+"."+v.Name] = v.Tag
 		}
 	}
+	c.recordTaggedEnumJsonMeta(key, e, info)
 	return info
 }
 

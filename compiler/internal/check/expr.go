@@ -1706,6 +1706,9 @@ func (c *Checker) canFromJson(t Type, seen map[string]bool) (string, bool) {
 			return "no field table is available", false
 		}
 		for _, f := range lay.fields {
+			if c.facts != nil && c.facts.IsFieldSkipped(t.Name, f.Name) {
+				continue
+			}
 			if why, ok := c.canFromJson(f.Typ, seen); !ok {
 				return fmt.Sprintf("%s field %s cannot be read back: %s", bareName(t.Name), f.Name, why), false
 			}
@@ -1725,6 +1728,9 @@ func (c *Checker) canFromJson(t Type, seen map[string]bool) (string, bool) {
 		}
 		for _, v := range te.Variants {
 			for _, f := range v.Fields {
+				if c.facts != nil && c.facts.IsVariantFieldSkipped(t.Name, v.Name, f.Name) {
+					continue
+				}
 				if why, ok := c.canFromJson(f.Typ, seen); !ok {
 					return fmt.Sprintf("%s.%s field %s cannot be read back: %s", bareName(t.Name), v.Name, f.Name, why), false
 				}
@@ -1792,6 +1798,9 @@ func (c *Checker) canBeJson(t Type, seen map[string]bool, allowJson bool) (strin
 			return "no field table is available", false
 		}
 		for _, f := range lay.fields {
+			if c.facts != nil && c.facts.IsFieldSkipped(t.Name, f.Name) {
+				continue
+			}
 			if why, ok := c.canBeJson(f.Typ, seen, false); !ok {
 				return fmt.Sprintf("%s field %s cannot be written: %s", bareName(t.Name), f.Name, why), false
 			}
@@ -1811,6 +1820,9 @@ func (c *Checker) canBeJson(t Type, seen map[string]bool, allowJson bool) (strin
 		}
 		for _, v := range te.Variants {
 			for _, f := range v.Fields {
+				if c.facts != nil && c.facts.IsVariantFieldSkipped(t.Name, v.Name, f.Name) {
+					continue
+				}
 				if why, ok := c.canBeJson(f.Typ, seen, false); !ok {
 					return fmt.Sprintf("%s.%s field %s cannot be written: %s", bareName(t.Name), v.Name, f.Name, why), false
 				}
@@ -2131,6 +2143,23 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 			}
 			c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, Type: target, ArgOrder: argOrder})
 			return target
+		}
+		if mm.typ.Name == "json.schema" {
+			if len(call.TypeArgs) != 1 {
+				c.fail(call.Where(), "json.schema requires exactly one explicit type argument, got %d", len(call.TypeArgs))
+				return errType
+			}
+			if len(call.Args) != 0 {
+				c.fail(call.Where(), "json.schema takes no arguments, got %d", len(call.Args))
+				return errType
+			}
+			target := c.resolveType(call.TypeArgs[0], call.Where())
+			if why, ok := c.canFromJson(target, nil); !ok {
+				c.fail(call.Where(), "cannot generate JSON schema for %s: %s", target, why)
+				return errType
+			}
+			c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, Type: target})
+			return typeStr
 		}
 		if mm.typ.Name == "dict.take" && mm.sig.Ret.ByValue() {
 			// What is handed over here is the holding at that position. The copying form does not ask: a read puts it straight into your own hands,
@@ -3262,6 +3291,8 @@ var stdFuncs = map[string]stdSig{
 	// The reverse direction: exactly one explicit type argument names the result shape.
 	// The target is validated by canFromJson and carried to the backend on CallRef.Type.
 	"json.to_value": {params: []Param{{Typ: typeJson}}, typeArg: true},
+	// Compile-time JSON Schema (Draft 2020-12) export folded to a constant string.
+	"json.schema": {ret: typeStr, typeArg: true},
 	// The bytes group. Creating it, reading back base64, and joining blocks hang off the group name,
 	// while getting, putting, `length`, `slice` and `to_base64` hang off the value.
 	"bytes.allocate":    {params: []Param{{Typ: typeInt}}, ret: typeBytes},

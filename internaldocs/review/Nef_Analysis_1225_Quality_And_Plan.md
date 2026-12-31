@@ -1,7 +1,8 @@
 # Nef 工程与代码质量深度评估及改进实施计划
 
-> **日期**：2026-12-25（已于 `137899d` 复审更新）  
+> **日期**：2026-12-25（已于 `137899d` 复审更新；2026-12-31 按当前 `main` 全篇口径统一）  
 > **基线提交**：`137899d` (`Implement JSON field mapping/schema export (#14) and incremental compilation (#16)`)  
+> **当前核对基线**：`054d3d6`（第 0–3 节为 `137899d` 基线审查快照；修复与验收状态以第 4、5、7 节为准）  
 > **前次基线**：`6c53e34` (`add doc review file`)  
 > **评估范围**：`compiler/`（Go 源码与测试）、`.github/workflows/`、`site/tools-site/`、`vscode/`  
 > **性质**：独立静态审查 + 实测基线验证（未修改任何业务代码）
@@ -9,20 +10,20 @@
 ### 0. 复审变更摘要（`6c53e34` → `137899d`）
 
 - 新增 32 个文件变更（**+3,445 / -109 行**），实现了 JSON 字段映射/Schema 导出（#14）与增量编译缓存（#16）。
-- **原 P0/P1/P2 问题均尚未修复**（`gofmt` 仍提示 2 个文件、`TestSpecCodeBlocks` 与 `TestCommentsUseTheAgreedTerms` 仍失败、`var _ =` 等残留仍在）。
+- **基线时原 P0/P1/P2 问题均尚未修复**（`gofmt` 提示 2 个文件、`TestSpecCodeBlocks` 与 `TestCommentsUseTheAgreedTerms` 失败、`var _ =` 等残留仍在）；这些问题已在第 4、5 节逐项修复，CI 全绿见第 7 节。
 - **本次新增代码纯内存测试通过**：`internal/cache`、`internal/check`、`internal/ast`、`internal/lexer`、`internal/parser -skip TestSpecCodeBlocks`、`TestExportSchemaSingleTypeAndBundle`、`TestIncrementalCacheProjectVsSingleFileAndParity` 全部 PASS。
-- **新发现问题**：
+- **新发现问题（基线时；第 1 项已由 P0-3 修复，第 2、3 项已由 P1-5 修复）**：
   1. `compiler/internal/check/jsonschema.go:340` **新增第 5 处** `var _ = strconv.Itoa`（甚至带注释 `// Helper to ensure strconv is used if needed; avoid unused import.`）。
   2. `cmd/nf/cache.go` 与 `internal/cache/cache.go` 存在 **缓存键冲突（thrashing）**：`modules/<sha256(path)>.json` 未纳入 `BuildFingerprint`，交替执行 `nf check`、`nf check --lint`、`nf build` 会互相覆盖磁盘缓存。
   3. `saveProgramModules`（`cmd/nf/cache.go:175`）重复计算 `ComputeTransitiveKeys` 并重复从磁盘读取所有模块缓存 JSON；`_ = store.SaveModule` / `_ = store.SaveBuild` 符合 best-effort 回退思路，已降级为可选补注释项（`CACHE-3`）。
 
-#### 核对结论：已确认的有意设计或有意延后项（不列为缺陷）
+#### 核对结论：已确认的有意设计或有意延后项（`137899d` 基线快照，不列为缺陷）
 
 对照 [Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 与 [phase3_14_16_specs.md](./phase3_14_16_specs.md)，以下行为均属规格/环境明确决策，**不应**当作 bug 修复：
 
 | 项目 | 依据 | 说明 |
 | --- | --- | --- |
-| 真 `.exe` 往返 E2E 与大工程耗时基准延后 | `phase3_14_16_specs.md`、`Nef_Analysis_1122_Neon.md` `#V` | 本机无法运行临时 `.exe`，统一留待非受限机 / CI 集中验收 |
+| 真 `.exe` 往返 E2E 与大工程耗时基准 | `phase3_14_16_specs.md`、`Nef_Analysis_1122_Neon.md` `#V` | 基线时本机无法运行临时 `.exe`；现已由 `windows-latest` CI 跑通真 `.exe` 往返 E2E 与增量编译冷热对比（见第 7 节） |
 | FFI 原型剔除 | `phase3_14_16_specs.md` | 明确不在 `#16` 本期范围内 |
 | 首版仅做模块/文件级缓存、单文件模式不落盘、缓存损坏安全回退 | `phase3_14_16_specs.md` §2.2 | `LoadModule` / `LoadBuild` 损坏时返回 `(nil, false)` 回退全量重编符合设计 |
 | 纯整数 `enum` 默认整数表示 + 严格成员值校验 | `phase3_14_16_specs.md` §1.4 | 保持向后兼容与双向无损往返 |
@@ -33,18 +34,20 @@
 
 ## 1. 总体结论
 
+以下第 1–3 节为 `137899d` 基线审查快照，记录当时的问题；实际修复状态以第 4、5、7 节为准。
+
 从工程完成度来看，这是一个**完成度很高、架构目标清晰的编译器项目**，远超常见 AI 一次性生成的原型代码：
 
 - **依赖控制极佳**：[compiler/go.mod](../../compiler/go.mod) 使用 Go 1.27，**零第三方依赖**，直接生成 Windows x64 PE 可执行文件。
 - **测试与防回归意识强**：拥有 lexer / parser / checker / rtjson / inflate 的 fuzzing、大量端到端测试、站点文档代码校验，以及防止注释引用内部文档和 AI 翻译腔的元测试。
 - **无明显“虚构 API / 编造标准库”型幻觉**：所有关键不变量有编译器类型检查与 e2e 测试支撑，生产代码中的 `panic("...")` 仅约 10 处，全部用于内部不变量违规（ICE）与汇编编码约束，未见滥用 `panic` 替代业务错误处理。
 
-**主要风险集中在 AI 长期多轮迭代后累积的工程债务**：
+**基线时主要风险集中在 AI 长期多轮迭代后累积的工程债务**（以下 4 项已按第 4、5 节处理）：
 
-1. **CI 存在严重盲区**：PR/Push 仅执行 `go build ./...` 和 10s fuzz 冒烟，未跑 `go test ./...`、`go vet ./...`、`gofmt` 检查与站点 `npm run verify`，导致当前主干存在 **2 个失败测试**和 **2 个未格式化文件**。
-2. **局部补丁与重构残留**：`var _ = pkg.Func` 强行保活未使用导入、完全无用的死函数 `filepath_`/`cleanParts`、永不返回非空的 `error` 返回值 + `_ = err` 吞错、遗留任务编号注释（`// B4:`）。
-3. **非典型实现**：在编译器 lowering 阶段使用 `reflect` 递归遍历 AST（`astValueUsesName`）。
-4. **结构膨胀与单一真相源缺失**：出现 6,103 行单文件（`lower.go`）与 4 个 >500 行函数；内置错误码常量分散在 14 个文件中，存在同码重复定义。
+1. **CI 存在严重盲区**：基线时 PR/Push 仅执行 `go build ./...` 和 10s fuzz 冒烟，未跑 `go test ./...`、`go vet ./...`、`gofmt` 检查与站点 `npm run verify`，导致基线主干存在 **2 个失败测试**和 **2 个未格式化文件**（已由 P0-1～P0-5 修复并收紧 CI）。
+2. **局部补丁与重构残留**：`var _ = pkg.Func` 强行保活未使用导入、死函数 `filepath_`/`cleanParts`、永不返回非空的 `error` 返回值 + `_ = err` 吞错、遗留任务编号注释（`// B4:`）（已由 P0-3、P1-1、P2-4 清理）。
+3. **非典型实现**：基线时在编译器 lowering 阶段使用 `reflect` 递归遍历 AST（`astValueUsesName`）（已由 P1-2 替换为类型化遍历）。
+4. **结构膨胀与单一真相源缺失**：出现 6,103 行单文件（`lower.go`）与 4 个 >500 行函数；内置错误码常量分散在 14 个文件中，存在同码重复定义（错误码已由 P1-3 统一，`stdContainer` 与 `diffAPISnapshots` 已由 P2-1/P2-2 拆出，其余巨石文件按需渐进）。
 
 ---
 
@@ -80,7 +83,7 @@
 - 仓库内**无被 git 跟踪的二进制产物**（`nf.exe` 等未入库）。
 - 共扫描 **2,075** 个 Go 生产函数，其中 **>200 行有 27 个，>500 行有 4 个**。
 
-### 2.2 实测验证结果
+### 2.2 基线实测验证结果（`137899d`）
 
 | 检查命令 | 状态 | 结果摘要 |
 | --- | --- | --- |
@@ -90,14 +93,18 @@
 | `go test ./cmd/nf -run 'TestExportSchemaSingleTypeAndBundle\|TestIncrementalCacheProjectVsSingleFileAndParity'` | 通过 | 0.548s，全部 PASS |
 | `go test ./internal/parser -skip TestSpecCodeBlocks` | 通过 | 0.115s，新增 `attr_test.go` 全部 PASS |
 | `go test ./internal/rtfloat` | 通过（**慢**） | 前次实测耗时 **75.319s**，建议评估是否放入 `testing.Short()` 或拆分基准测试 |
-| `go test ./internal/parser` | **失败** | `TestSpecCodeBlocks` 试图读取 `..\..\..\internaldocs\001_SPEC.md` 失败（复审仍失败） |
+| `go test ./internal/parser` | **失败** | `TestSpecCodeBlocks` 试图读取 `..\..\..\internaldocs\001_SPEC.md` 失败（基线复审仍失败，已由 P0-1 修复） |
 | `go test ./cmd/nf -run 'TestCommentsDoNotCiteSpecOrInternalDocs\|TestCommentsUseTheAgreedTerms\|TestPublicDocs'` | **部分失败** | `TestCommentsUseTheAgreedTerms` 命中 `site/tools-site/rhythm.mjs:16` 未加引号中文示例词（扫描 368 文件）；其余两项 PASS |
+
+截至当前 `main`，上表失败项均已修复，全量 CI 结果见第 5、7 节。
 
 ---
 
-## 3. 核心问题清单（按维度归类）
+## 3. 基线核心问题清单（按维度归类，`137899d`）
 
 ### 3.1 验证与 CI 盲区
+
+以下清单均为基线快照。当前状态：`CI-1`–`CI-5` 已由 P0-1～P0-5、P1-4 完成；`AI-1`–`AI-5` 已由 P0-3、P1-1、P1-2 清理；`AI-6` 的 `// B4:` 已清理而 `codeBorrowFull` 按兼容有意保留；`AI-7` 为审计结论（保留）；`AI-8` 部分保留；3.3.A/B/C 已由 P1-3、P2-1、P2-2、P1-5 处理，3.3.D 对应 P2-5 可选未做。
 
 | ID | 级别 | 位置 | 问题说明 |
 | --- | --- | --- | --- |
@@ -168,7 +175,7 @@ Top 15 最长函数：
 | 283 | `internal/runtime/file.go:778` | `args` | 低 |
 | 281 | `internal/ls/server.go:105` | `handle` | 中 |
 
-#### C. 增量编译缓存设计与实现问题（`137899d` 新增，P1/P2）
+#### C. 增量编译缓存设计与实现问题（`137899d` 新增，已由 P1-5 修复）
 | ID | 级别 | 位置 | 问题说明与风险 |
 | --- | --- | --- | --- |
 | CACHE-1 | P1 | [compiler/internal/cache/cache.go](../../compiler/internal/cache/cache.go#L131)<br>[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go#L195)<br>[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go#L524) | `moduleFile` 仅以 `sha256(modPath)` 命名，**未纳入 `CompilerFingerprint`**。但 `nf check`、`nf check --lint`、`nf build` 使用不同的指纹（`cmd=check`/`lint=0`/`lint=1`/`cmd=build`），交替运行时会**互相覆盖磁盘上的模块缓存文件**，导致每次切换命令都退化为缓存未命中（cache thrashing）。 |
@@ -176,15 +183,15 @@ Top 15 最长函数：
 | CACHE-3 | 低（可选） | [compiler/cmd/nf/cache.go](../../compiler/cmd/nf/cache.go#L196)<br>[compiler/cmd/nf/main.go](../../compiler/cmd/nf/main.go#L550) | `_ = store.SaveModule(ent)` 与 `_ = store.SaveBuild(...)` 符合缓存 best-effort 不阻断编译的设计思路；仅建议补一句简短注释说明有意忽略写入错误（可选在 `--verbose` 下输出）。 |
 
 #### D. 职责边界混杂（P2）
-- [compiler/internal/check/docs.go](../../compiler/internal/check/docs.go)（938 行）将 IDE Hover 英文文档与示例代码直接放入语义检查器 `internal/check`。未来可考虑移至独立子包（如 `internal/stddocs`）或数据文件。
+- [compiler/internal/check/docs.go](../../compiler/internal/check/docs.go)（979 行）将 IDE Hover 英文文档与示例代码直接放入语义检查器 `internal/check`。对应 P2-5（可选未做）：可按需移至独立子包（如 `internal/stddocs`）或数据文件。
 
 ---
 
-## 4. 实时跟踪计划（分阶段执行清单）
+## 4. 修复实施计划（分阶段执行清单；除 P2-5 外均已完成）
 
-> 使用方式：每完成一项将 `[ ]` 改为 `[x]`，并在第 5 节更新状态与验证结果。建议**一次 PR/提交只做一个小阶段**，避免大面积重构引入回归。
+> 执行记录：除 P2-5 可选外均已勾选，最终状态见第 5 节；建议**一次 PR/提交只做一个小阶段**，避免大面积重构引入回归。
 
-### Phase P0：修复红灯与建立 CI 底线（预计 0.5 天）
+### Phase P0：修复红灯与建立 CI 底线（已完成）
 
 - [x] **P0-1 修复 `TestSpecCodeBlocks` 并清理死函数**（关联：CI-2、AI-2）
   - 改动：[compiler/internal/parser/spec_test.go](../../compiler/internal/parser/spec_test.go)
@@ -213,7 +220,7 @@ Top 15 最长函数：
 
 ---
 
-### Phase P1：消除设计瑕疵与收敛真相源（预计 1～2 天）
+### Phase P1：消除设计瑕疵与收敛真相源（已完成）
 
 - [x] **P1-1 清理永不失败的 `error` 返回值与无意义占位**（关联：AI-3、AI-5）
   - 改动：[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go#L1840)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go#L2256)、[compiler/internal/check/check.go](../../compiler/internal/check/check.go#L1214)、[compiler/internal/check/expr.go](../../compiler/internal/check/expr.go#L2483)、[compiler/internal/check/stmt.go](../../compiler/internal/check/stmt.go#L499)
@@ -225,12 +232,12 @@ Top 15 最长函数：
 - [x] **P1-2 用类型化 AST 遍历替换 `reflect` 遍历**（关联：AI-4）
   - 改动：[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go#L5579)（`astUsesName`、`astValueUsesName`）
   - 动作：移除 `"reflect"` 导入；替换为显式 `switch` 的类型化 AST 遍历（`stmtUsesName` / `exprUsesName` / `stmtsUseNameWithShadow`），并处理 `Decl`/`For`/`Switch`/`Try` 的局部变量遮蔽。
-  - 验收：`lower.go` 不再依赖 `reflect`；待 CI 跑全量 `lower` e2e 复验。
+   - 验收：`lower.go` 不再依赖 `reflect`，`windows-latest` CI 全量 `lower` e2e 复验通过（见第 7 节）。
 
 - [x] **P1-3 统一内置错误码常量（Single Source of Truth）**（关联：3.3.A）
   - 改动：`compiler/internal/runtime/runtime.go`、`compiler/internal/runtime/text.go`、`compiler/internal/lower/lower.go`、`compiler/internal/lower/jsonread.go`
   - 动作：在 `internal/runtime` 导出 `CodeUnbox` / `CodeRange` / `CodeOverflow` / `CodeDivZero` / `CodeIndex` / `CodeNoKey` / `CodeMutate` / `CodeNullRef` / `CodeJsonToValue`，消除 `lower` 与 `runtime` 的重复字面量定义。
-  - 验收：`go build ./... && go test -c ./internal/lower ./internal/runtime` 通过；待 CI 全量复验。
+   - 验收：`go build ./... && go test -c ./internal/lower ./internal/runtime` 通过，已由 `windows-latest` CI 全量复验通过（见第 7 节）。
 
 - [x] **P1-4 优化 `internal/rtfloat` 测试耗时**（关联：CI-5）
   - 改动：[compiler/internal/rtfloat](../../compiler/internal/rtfloat) 下相关 `*_test.go`
@@ -247,12 +254,12 @@ Top 15 最长函数：
 
 ---
 
-### Phase P2：结构拆解与长期治理（预计 2～5 天，按需渐进）
+### Phase P2：结构拆解与长期治理（P2-1～P2-4 已完成，P2-5 可选）
 
 - [x] **P2-1 拆分 `lower.stdContainer`（578 行）**
   - 改动：[compiler/internal/lower/lower.go](../../compiler/internal/lower/lower.go)、[compiler/internal/lower/container.go](../../compiler/internal/lower/container.go)
   - 动作：已将 `stdContainer`（584 行）完整迁出到独立文件 `container.go`，保持 IR 输出与行为 100% 等价。
-  - 验收：`go vet ./...`、`go build ./...`、`go test -c ./internal/lower` 通过（待 CI 全量回归）。
+   - 验收：`go vet ./...`、`go build ./...`、`go test -c ./internal/lower` 通过，已由 `windows-latest` CI 全量回归通过（见第 7 节）。
 
 - [x] **P2-2 拆分 `diffAPISnapshots`（438 行）**
   - 改动：[compiler/cmd/nf/api.go](../../compiler/cmd/nf/api.go#L644)
@@ -269,7 +276,7 @@ Top 15 最长函数：
   - 验收：`TestCommentsDoNotCiteSpecOrInternalDocs` 与 `TestCommentsUseTheAgreedTerms` 通过。
 
 - [ ] **P2-5 解耦 `internal/check/docs.go`（可选）**
-  - 动作：评估将 938 行的内置标准库 Hover 文档从 `internal/check` 迁移到独立包 `internal/stddocs` 或嵌入数据文件，保持 `check` 专注语义分析。
+   - 动作：评估将 979 行的内置标准库 Hover 文档从 `internal/check` 迁移到独立包 `internal/stddocs` 或嵌入数据文件，保持 `check` 专注语义分析。
   - 验收：`go test ./internal/check ./internal/ls ./cmd/nf` 通过。
 
 ---
@@ -296,7 +303,7 @@ Top 15 最长函数：
 
 ---
 
-## 6. 推荐执行节奏
+## 6. 执行节奏（历史计划，已执行完毕；P2-5 可选未做）
 
 1. **第 1 次提交（止血）**：完成 **P0-1 ～ P0-4**，让本地 `gofmt`、`go vet`、核心单测和全部元测试回到全绿。
 2. **第 2 次提交（守门）**：完成 **P0-5**，锁住回归基线，防止后续 AI 或人工提交再次引入静默失败。
@@ -329,7 +336,6 @@ Top 15 最长函数：
   1. `compiler/internal/lower/lower.go:3253`：`flowsHandle(t)` 漏掉 `check.Json`（及 `HttpStream`、`FileReader`），导致返回本地 `Json` 变量总是被提前销毁并返回 `null`（`10092`）。
   2. `compiler/internal/lower/jsonread.go:579`：`buildTaggedEnum` 中 `tagPath` 在匹配到合法变体后若字段解码或多余键校验抛错则泄漏 1 个堆块；已改为在 `varLabels[i]` 入口立即释放。
   3. `compiler/internal/lower/httprequest_e2e_test.go:383`：Windows Server 2025 上 `WinHttpAddRequestHeaders` 对非 ASCII `Authorization` 头返回错误码 `87`（已改 ASCII 并转绿）。
+  4. 共享 `string` 副本做 `take` 传进 `dict.set` 时引用计数多留 1 次（12-25 记录每轮 `40.0 B`）：已由 `e0bd43d`（堆字符串原子引用计数）修复；`TestHeapSlopeByKind`「共用过的文本键」与 `TestStringInContainerAndFieldIsReclaimed` 实测每圈 `0.0` 字节。
 - [ ] **后续可单独跟进的遗留项**（非阻塞）：
-  1. `P0-1 ~ P0-4`、`P1-1 ~ P1-5`、`P2-1 ~ P2-5`（见第 4、5 节；修完 `P0-1/2/4` 后移除 `ci.yml` 的临时 `-skip` 与 `continue-on-error`）。
-  2. 对共享 `string` 副本做 `take` 传进 `dict.set` 时观察到引用计数多保留 1 次（每轮泄漏 `40.0 B`，已记录待后续排查）。
-
+  1. `P2-5`（解耦 `internal/check/docs.go`）为可选未做；`P0-1 ~ P0-4`、`P1-1 ~ P1-5`、`P2-1 ~ P2-4` 已完成，`ci.yml` 的临时 `-skip` 与 `continue-on-error` 已移除（见第 4、5 节）。

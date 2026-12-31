@@ -293,6 +293,9 @@ func Run(prog *check.Program, f *check.Facts) (*ir.Prog, error) {
 	buildDestroy(l)
 	// Normal completion: pop the root exception handler, run top-level teardown, and exit 0.
 	main.Emit(&ir.PopHandler{})
+	// Optional T1 sampling for `nf test --leak-check`, emitted before top-level teardown
+	// so intentionally retained top-level objects remain visible. No-op without NEF_LEAK_SAMPLE.
+	main.Emit(&ir.Call{Fn: "@leak_sample", FT: []ir.T{}})
 	main.Emit(&ir.Call{Fn: releaseTopFn, FT: []ir.T{}})
 	c.close()
 	main.Emit(&ir.Call{Fn: "@exit", Args: []ir.Val{ir.K(0)}, FT: []ir.T{ir.TInt}})

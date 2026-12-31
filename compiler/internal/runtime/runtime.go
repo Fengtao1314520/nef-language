@@ -225,6 +225,7 @@ func Build() Blob {
 	// @exit calls it, so it is placed before @exit; its own dependencies @write/@put_int/@put_nl are all further ahead.
 	b.routine("@heap_report", heapReport)
 	b.routine("@leak_report", leakReport)
+	b.routine("@leak_sample", leakSample)
 	b.routine("@exit", exitProc)
 	// The exit path for fatal errors like stack exhaustion. It only calls @out_flush (placed further ahead),
 	// not @heap_report, and not WSACleanup: those two steps need a stack that cannot be opened on the spot.
@@ -1064,7 +1065,9 @@ func dataBytes() ([]byte, map[string]int) {
 	put("activeThreads", make([]byte, 8))
 	put("activeHttpStreams", make([]byte, 8))
 	put("envLeak", utf16z("NEF_LEAK_REPORT"))
+	put("envLeakSample", utf16z("NEF_LEAK_SAMPLE"))
 	put("sLeakHead", []byte("leak live_blocks="))
+	put("sLeakPreHead", []byte("leak_pre live_blocks="))
 	put("sLeakLiveBytes", []byte(" live_bytes="))
 	put("sLeakOverBlocks", []byte(" oversize_blocks="))
 	put("sLeakOverBytes", []byte(" oversize_bytes="))
@@ -1813,14 +1816,14 @@ func (b *rt) addActive(cell string, delta int64) {
 	a.LockXadd(x64.R8, 0, x64.R9)
 }
 
-// @leak_report writes a single machine-readable resource summary line to stdout when
-// NEF_LEAK_REPORT is set, leaving NEF_HEAP=1 output completely unchanged.
-func leakReport(b *rt) {
+// emitLeakReport writes one machine-readable resource summary line to stdout when
+// the given environment variable is set, leaving NEF_HEAP=1 output unchanged.
+func emitLeakReport(b *rt, envCell, headCell string) {
 	a := b.a
 	b.prologue()
 	a.Xor(x64.RAX, x64.RAX)
 	b.storeState(x64.RAX, StOutErr)
-	b.leaCell(x64.RCX, "envLeak")
+	b.leaCell(x64.RCX, envCell)
 	a.Xor(x64.RDX, x64.RDX)
 	a.Xor(x64.R8, x64.R8)
 	b.impCall("GetEnvironmentVariableW")
@@ -1843,7 +1846,7 @@ func leakReport(b *rt) {
 		b.loadCell(x64.RCX, cell)
 		b.call("@put_int")
 	}
-	emitKV("sLeakHead", "liveBlocks")
+	emitKV(headCell, "liveBlocks")
 	emitKV("sLeakLiveBytes", "liveBytes")
 	emitKV("sLeakOverBlocks", "oversizeBlocks")
 	emitKV("sLeakOverBytes", "oversizeBytes")
@@ -1863,10 +1866,23 @@ func leakReport(b *rt) {
 	b.epilogue()
 }
 
+// @leak_report runs in @exit after nef.release_top: T2 (before ExitProcess).
+func leakReport(b *rt) {
+	emitLeakReport(b, "envLeak", "sLeakHead")
+}
+
+// @leak_sample runs in nef.main just before nef.release_top: T1 (after the workload,
+// before top-level teardown), so intentionally retained top-level objects are visible.
+func leakSample(b *rt) {
+	emitLeakReport(b, "envLeakSample", "sLeakPreHead")
+}
+
 func leakLabelText(name string) string {
 	switch name {
 	case "sLeakHead":
 		return "leak live_blocks="
+	case "sLeakPreHead":
+		return "leak_pre live_blocks="
 	case "sLeakLiveBytes":
 		return " live_bytes="
 	case "sLeakOverBlocks":

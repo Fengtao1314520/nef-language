@@ -169,9 +169,14 @@ Options:
 
 Discover and execute test .nf files (*_test.nf, test_*.nf, *_check.nf) in memory.
 When path is omitted or '.', reads test_dir from nf.json if present.
+Test files may declare '// @case <name>' and '// @external' metadata comments.
 
 Options:
-  --filter <pattern>     Run only tests whose path contains pattern
+  --filter <pattern>     Run only tests whose path or case name contains pattern
+  --offline              Skip tests marked '// @external'
+  --external-only        Run only tests marked '// @external'
+  --leak-check           Three-point resource leak check (T0 vs T1 differential + T2 gate)
+  --leak-rounds <n>      Workload rounds for --leak-check (default: 50, minimum: 2)
   --format <text|json>   Output format (default: text)
   --timeout <ms>         Per-test timeout in milliseconds (default: 30000)
   -h, --help             Show this help message

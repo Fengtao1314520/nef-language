@@ -288,6 +288,10 @@ func procLookup(b *rt, bad x64.Label, hSlot int) {
 	a.MovLoad(x64.R9, x64.RSI, procGen)
 	a.Cmp(x64.R9, x64.R8)
 	a.Jcc(x64.NE, bad)
+	// A zero hProcess marks a slot already reclaimed by @proc_wait or @proc_close.
+	a.MovLoad(x64.R9, x64.RSI, 0)
+	a.Test(x64.R9, x64.R9)
+	a.Jcc(x64.E, bad)
 }
 
 // @proc_start(RCX = cmdLine string) -> RAX = 64-bit `Process` handle.

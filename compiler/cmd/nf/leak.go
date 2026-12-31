@@ -22,8 +22,8 @@ import (
 	"strings"
 )
 
-// leakSnapshot holds one parsed `leak live_blocks=...` line emitted by @leak_report
-// when NEF_LEAK_REPORT=1 is set.
+// leakSnapshot holds one parsed `leak ...` / `leak_pre ...` line emitted by @leak_report
+// or @leak_sample when NEF_LEAK_REPORT=1 / NEF_LEAK_SAMPLE=1 is set.
 type leakSnapshot struct {
 	LiveBlocks     int64 `json:"live_blocks"`
 	LiveBytes      int64 `json:"live_bytes"`
@@ -52,15 +52,40 @@ type leakDelta struct {
 	Passed              bool  `json:"passed"`
 }
 
-// parseLeakLine finds and parses the `leak live_blocks=...` line in program output.
+// leakCheckResult is the `leak` field of a JSON test case when --leak-check is active.
+type leakCheckResult struct {
+	Checked             bool             `json:"checked"`
+	T0                  *leakSnapshot    `json:"t0,omitempty"`
+	T1                  *leakSnapshot    `json:"t1,omitempty"`
+	T2                  *leakSnapshot    `json:"t2,omitempty"`
+	DeltaLiveBlocks     int64            `json:"delta_live_blocks"`
+	DeltaLiveBytes      int64            `json:"delta_live_bytes"`
+	DeltaOversizeBlocks int64            `json:"delta_oversize_blocks"`
+	DeltaOversizeBytes  int64            `json:"delta_oversize_bytes"`
+	DeltaHandles        map[string]int64 `json:"delta_handles"`
+	RetainedAllowances  []string         `json:"retained_allowances"`
+	Passed              bool             `json:"passed"`
+	Error               string           `json:"error,omitempty"`
+}
+
+// parseLeakLine finds and parses the `leak live_blocks=...` line emitted by @leak_report.
 func parseLeakLine(out string) (leakSnapshot, bool, error) {
+	return parseLeakLinePrefix(out, "leak ")
+}
+
+// parseLeakSampleLine finds and parses the `leak_pre live_blocks=...` line emitted by @leak_sample.
+func parseLeakSampleLine(out string) (leakSnapshot, bool, error) {
+	return parseLeakLinePrefix(out, "leak_pre ")
+}
+
+func parseLeakLinePrefix(out, prefix string) (leakSnapshot, bool, error) {
 	var snap leakSnapshot
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(raw)
-		if !strings.HasPrefix(line, "leak ") {
+		if !strings.HasPrefix(line, prefix) {
 			continue
 		}
-		fields := strings.Fields(line[len("leak "):])
+		fields := strings.Fields(line[len(prefix):])
 		for _, kv := range fields {
 			k, v, ok := strings.Cut(kv, "=")
 			if !ok {
@@ -123,4 +148,55 @@ func diffLeakSnapshots(base, work leakSnapshot) leakDelta {
 		d.DeltaThreads <= 0 &&
 		d.DeltaHttpStreams <= 0
 	return d
+}
+
+// R1/R2 are the only heap blocks a clean program may retain at T2 (after nef.release_top).
+// Both are fixed-size runtime caches: 512 B trace buffer per thread that threw, plus at most
+// one dynamically built catch message. They never grow with workload rounds; the T1-T0 gate
+// catches any per-round growth even inside these two allowances.
+const (
+	allowedRetainedBlocks = 2
+	allowedRetainedBytes  = 1024
+)
+
+// evaluateLeakCheck combines the three-point sampling gate:
+// T1-T0 must add no live heap blocks, oversize blocks or runtime handles, and T2 (after
+// nef.release_top) must leave no runtime handles and no heap beyond R1/R2 allowances.
+func evaluateLeakCheck(t0, t1, t2 leakSnapshot, t0OK, t1OK, t2OK bool) leakCheckResult {
+	res := leakCheckResult{
+		Checked: true,
+		T0:      &t0,
+		T1:      &t1,
+		T2:      &t2,
+		DeltaHandles: map[string]int64{
+			"file_readers":  t1.FileReaders - t0.FileReaders,
+			"sockets":       t1.Sockets - t0.Sockets,
+			"procs":         t1.Procs - t0.Procs,
+			"threads":       t1.Threads - t0.Threads,
+			"http_streams":  t1.HttpStreams - t0.HttpStreams,
+			"os_handles":    t1.OSHandles - t0.OSHandles,
+		},
+		RetainedAllowances: make([]string, 0, 2),
+	}
+	if !t0OK || !t1OK || !t2OK {
+		res.Error = "missing leak sample line in program output"
+		return res
+	}
+	d := diffLeakSnapshots(t0, t1)
+	res.DeltaLiveBlocks = d.DeltaLiveBlocks
+	res.DeltaLiveBytes = d.DeltaLiveBytes
+	res.DeltaOversizeBlocks = d.DeltaOversizeBlocks
+	res.DeltaOversizeBytes = d.DeltaOversizeBytes
+	if t2.LiveBytes >= 512 {
+		res.RetainedAllowances = append(res.RetainedAllowances, "R1:trace_buf")
+	}
+	if t2.LiveBytes > 512 {
+		res.RetainedAllowances = append(res.RetainedAllowances, "R2:catch_msg")
+	}
+	t2Clean := t2.FileReaders == 0 && t2.Sockets == 0 && t2.Procs == 0 &&
+		t2.Threads == 0 && t2.HttpStreams == 0 &&
+		t2.OversizeBlocks == 0 && t2.OversizeBytes == 0 &&
+		t2.LiveBlocks <= allowedRetainedBlocks && t2.LiveBytes <= allowedRetainedBytes
+	res.Passed = d.Passed && t2Clean
+	return res
 }

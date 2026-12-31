@@ -2,7 +2,7 @@
 
 - **文档日期**：2026-12-24
 - **对应评审文档**：[Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 第 4.2 节、第 5.2 节 `#11`
-- **落地环境定位**：本规格卡为**设计冻结稿**，供**非受限开发机 / CI** 在可编译并运行独立 NEF `.exe` 进程的环境落地实现与回归验收；当前受限开发机仅完成设计定稿，不修改运行时汇编。
+- **落地环境定位**：本规格卡已按 `#11` 落地并本机 50 轮实测通过：运行期 `NEF_LEAK_REPORT=1` 五类原子句柄计数、`@leak_sample` T1 采样、`nf test --leak-check` 双进程差分、JSON `leak` 字段及 `tests/leak/` 的 18 组 H0–H5 对照矩阵均已实现；仅 `stderr` / `NEF_LEAK_FILE` 定向输出未实施（当前统一写标准输出，由 `nf test` 独立捕获）。
 - **核心目标**：把 NEF“无 GC + 编译期单一 `take` 所有权 + 确定性作用域销毁”的语言承诺，转化为**可重复、无误报、可证伪**的自动化测试门禁。
 
 ---
@@ -40,7 +40,7 @@
 
 ### 3.1 资源分类与运行时落点
 
-| 编号 | 资源类别 | NEF 类型 / 入口 | 底层系统资源（Windows） | 确定性释放入口 | 拟增运行期活动计数器（原子 `int64`） |
+| 编号 | 资源类别 | NEF 类型 / 入口 | 底层系统资源（Windows） | 确定性释放入口 | 运行期活动计数器（`#11` 已落地，原子 `int64`） |
 | :---: | :--- | :--- | :--- | :--- | :--- |
 | **H0** | **托管堆对象** | `class`、`struct`、`list`/`dict`/`hashset`、`string`（原子 RC）、`Bytes`、`Json`、带数据 `enum` | `VirtualAlloc` Arena + FreeList + Oversize 链表 | `nef.destroy` / `@free_guarded` / `@free` | 已有 `liveBlocks` / `liveBytes` / `oversizeBlocks` / `oversizeBytes` |
 | **H1** | **文件与流式读取句柄** | `FileReader`（`file.open_lines`）及一次性文件 I/O（`file.read`/`write` 等） | Win32 文件 `HANDLE`（`CreateFileW` / `CloseHandle`） | `@file_reader_close` / `@file_reader_close_quiet` | `activeFileReaders`（`@file_open_lines` +1，`@file_reader_close*` -1） |
@@ -83,42 +83,50 @@
 
 ---
 
-## 五、工具链集成与非受限机落地清单
+## 五、工具链集成与落地清单（`#11` 已实现）
 
-### 5.1 运行时与 CLI 接口设计（供非受限机实现）
-1. **运行时轻量计数（`compiler/internal/runtime/`）**：
-   - 在 `.data` 新增 5 个 8 字节原子计数器（`activeFileReaders`, `activeSockets`, `activeProcs`, `activeThreads`, `activeHttpStreams`），使用 `lock inc`/`lock dec` 维护，零堆分配、热路径开销极低。
-   - 新增环境变量触发的 `@leak_report`（由 `NEF_LEAK_REPORT=1` 开启，在 `@exit` 中紧接 `@heap_report` 后向 `stderr` 或 `NEF_LEAK_FILE` 指定文件输出单行结构化数据）：
+### 5.1 运行时与 CLI 接口设计（已落地）
+1. **运行时轻量计数（`compiler/internal/runtime/`，已落地）**：
+   - 已在 `.data` 落地 5 个 8 字节原子计数器（`activeFileReaders`, `activeSockets`, `activeProcs`, `activeThreads`, `activeHttpStreams`），由 `addActive` 等路径以原子增减维护，零堆分配、热路径开销极低。
+   - 已新增环境变量触发的 `@leak_report`（由 `NEF_LEAK_REPORT=1` 开启，在 `@exit` 中紧接 `@heap_report` 后向标准输出输出 T2 单行结构化数据；`stderr` / `NEF_LEAK_FILE` 定向输出未实施）：
+      ```text
+      leak live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n>
+      ```
+   - 已在 `nef.main` 的 `nef.release_top` 之前插入 `@leak_sample`（由 `NEF_LEAK_SAMPLE=1` 开启），输出 `leak_pre <同样 10 字段>`，使顶层有意保留的对象在退出收口前仍可见：
      ```text
-     leak live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n>
+     leak_pre live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n>
      ```
    - 保持 `NEF_HEAP=1` 既有 8 列输出**完全不变**。
-2. **采样钩子（用于测试脚本的 `T0`/`T1` 采样）**：
-   - 不新增语言级关键字；仅在测试运行器驱动下（或隐藏内建/环境变量模式下）允许在测试文件内通过 `nf test --leak-check` 自动执行“单轮基准子进程 vs $N$ 轮工作负载子进程”对比，**零语法侵入**即可获得等价的 `T0`（$N=1$）与 `T1`（$N=50$）三点采样结果！
-   - 对比方式：同一测试文件以 `NEF_LEAK_ROUNDS=1` 运行采集 `T0` 退出前指标、以 `NEF_LEAK_ROUNDS=50` 运行采集 `T1` 退出前指标，同时核对 `T1 - T0 == 0` 与 `T1 - 白名单 == 0`。这种**双进程差分采样**天然规避语言新增采样原语，且完美复用现有 `nf test` 进程隔离与超时基础设施。
-3. **`nf test --leak-check` 报告扩展**：
+2. **采样钩子（已落地，用于测试脚本的 `T0`/`T1` 采样）**：
+   - 不新增语言级关键字；`nf test --leak-check` 自动对同一文件执行“1 轮基准子进程 vs $N$ 轮工作负载子进程”（默认 $N = 50$，可用 `--leak-rounds` 调整），取得 `T0`、`T1`（`leak_pre`）与 `T2`（`leak`）三点数据。
+   - 轮次与夹具路径通过脚本参数传入（`args[0]` 为轮次，`args[1..3]` 依次为文件路径、网络端口、HTTP URL，`-` 表示缺省），而非在 NEF 侧读 `environment.get`：后者每次调用会留下 2 块固定残留，影响采样纯净度。差分门禁要求 `T1 - T0 == 0`（堆 live/oversize 与五类句柄），T2 收口要求五类句柄与 oversize 归零、堆 live 扣除 `R1`/`R2` 白名单归零。
+3. **`nf test --leak-check` 报告扩展（已落地）**：
    - 在 `nf test --format json` 的单条用例对象中追加可选字段 `leak`:
-     ```json
-     {
-       "checked": true,
-       "delta_live_blocks": 0,
-       "delta_live_bytes": 0,
-       "delta_handles": {
-         "file_readers": 0,
-         "sockets": 0,
-         "procs": 0,
-         "threads": 0,
-         "http_streams": 0,
-         "os_handles": 0
-       },
-       "retained_allowances": ["R1:trace_buf"],
-       "passed": true
-     }
-     ```
+      ```json
+      {
+        "checked": true,
+        "t0": {},
+        "t1": {},
+        "t2": {},
+        "delta_live_blocks": 0,
+        "delta_live_bytes": 0,
+        "delta_oversize_blocks": 0,
+        "delta_oversize_bytes": 0,
+        "delta_handles": {
+          "file_readers": 0,
+          "sockets": 0,
+          "procs": 0,
+          "threads": 0,
+          "http_streams": 0,
+          "os_handles": 0
+        },
+        "retained_allowances": ["R1:trace_buf"],
+        "passed": true
+      }
+      ```
 
-### 5.2 非受限机 / CI 实施与验收步骤
-1. 在 `compiler/internal/runtime/` 增加 5 个原子句柄计数器、`GetProcessHandleCount` 导入（仅当启用或纳入 `@leak_report` 时由按需裁剪决定是否引入）及 `NEF_LEAK_REPORT=1` 输出。
-2. 在 `compiler/cmd/nf/test.go` 增加 `--leak-check` 标志及双进程差分采样判定。
-3. 按第 3.2 节三组对照矩阵补齐 `H0`–`H5` 共 **18 组 E2E 用例**（6 类资源 × 正常 / 抛错 / 故意泄漏）。
-4. 在 `samples/` 全量样例（`shopping.nf`、`stock.nf`、`shapes.nf`、`rpn.nf`）上运行 `nf test --leak-check`，验证 `R1`/`R2` 白名单精确匹配且零误报、零漏报。
-5. 将全部 18 组用例接入 `#V` CI 流水线作为合并门禁。
+### 5.2 落地与验收步骤（已完成，本机 50 轮实测）
+1. 已完成：5 个原子句柄计数器、`GetProcessHandleCount` 导入、`NEF_LEAK_REPORT=1` 与 `NEF_LEAK_SAMPLE=1` 双输出；顺带修复 `@proc_wait` 后已回收槽仍被 `@proc_close` 重复递减 `activeProcs` 的问题。待补：`stderr` / `NEF_LEAK_FILE` 定向通道。
+2. 已完成：`compiler/cmd/nf/test.go` 的 `--leak-check` / `--leak-rounds` 与双进程三点差分判定，以及 `compiler/cmd/nf/leak.go` 的 T1-T0 差分与 T2 白名单判定。
+3. 已完成：`tests/leak/` 下 `H0`–`H5` 共 **18 组 E2E 用例**（6 类资源 × 正常 / 抛错 / 故意泄漏），`// @case` 命名、`// @external` 标记 H5；`scripts/run-leak-matrix.ps1` 启动本地 HTTP 桩并断言 12 组干净用例通过、6 组故意泄漏被检出。实测 50 轮：`12 clean passed, 6 intentional leaks caught, 0 unexpected`。
+4. 后续可选：在 `samples/` 全量样例上运行 `nf test --leak-check` 复核 `R1`/`R2` 白名单；将 `scripts/run-leak-matrix.ps1` 接入 `#V` CI 流水线作为合并门禁（本次未改 CI 配置）。

@@ -921,6 +921,12 @@ func envGet(b *rt) {
 	// A zero return no longer means "no such variable": the size was already queried, and zero slots mean it was set to the empty string.
 	// The rule needs "never set" and "set to empty" to stay distinct - reporting code 10061 here would merge them again.
 	wideToText(b, gBuf, gGot)
+	// wideToText returns the UTF-8 text object in RAX; release the temporary wide
+	// character buffer before returning so environment.get leaves no heap residue.
+	b.put(gNeed, x64.RAX)
+	b.get(x64.RCX, gBuf)
+	b.call("@free")
+	b.get(x64.RAX, gNeed)
 	b.epilogue()
 
 	a.Mark(missing)

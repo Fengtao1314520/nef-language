@@ -7,6 +7,28 @@ import (
 	"testing"
 )
 
+// TestEnvGetLeavesNoHeapResidue pins that @env_get releases its temporary wide-character
+// buffer, so repeated environment.get calls leave no heap blocks behind.
+func TestEnvGetLeavesNoHeapResidue(t *testing.T) {
+	t.Setenv("NEF_LEAK_REPORT", "1")
+	t.Setenv("NF_ENV_GET_PROBE", "probe-value-for-heap-check")
+	out, code := run(t, `
+let total:int = 0
+for (i:int from 0 until 2) {
+    let s:string = environment.get("NF_ENV_GET_PROBE")
+    total = total + length(s)
+}
+console.print(total)
+`)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d:\n%s", code, out)
+	}
+	m := parseLeakFields(t, out)
+	if m["live_blocks"] != 0 || m["live_bytes"] != 0 {
+		t.Fatalf("environment.get left heap residue: %v", m)
+	}
+}
+
 // TestPathGroupRun: runs the parts of the four path members that do not involve disk: the three
 // rules for adding separators, the last segment, and the part after the dot. Expected strings come
 // from actual run results:

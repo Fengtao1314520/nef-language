@@ -9,7 +9,7 @@
 // Run: node tools-site/check-site.mjs   (or npm run check)
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +22,35 @@ import { blocks, groupsOf, isEntry, walk } from './example-groups.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 const siteRoot = resolve(here, '..')
 const repoRoot = resolve(siteRoot, '..')
-const nfExe = join(repoRoot, process.platform === 'win32' ? 'nf.exe' : 'nf')
+// Always check the site against a compiler built from current sources: the bundled
+// root nf.exe is a release artifact and lags behind language/runtime changes.
+// NF_EXE can override the binary explicitly.
+const defaultNfExe = join(repoRoot, process.platform === 'win32' ? 'nf.exe' : 'nf')
+function resolveNfExe() {
+  if (process.env.NF_EXE) return process.env.NF_EXE
+  const compilerDir = join(repoRoot, 'compiler')
+  let newestSrc = 0
+  const walkGo = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name)
+      if (e.isDirectory()) walkGo(p)
+      else if (e.name.endsWith('.go')) newestSrc = Math.max(newestSrc, statSync(p).mtimeMs)
+    }
+  }
+  walkGo(compilerDir)
+  if (existsSync(defaultNfExe) && statSync(defaultNfExe).mtimeMs >= newestSrc) return defaultNfExe
+  const buildDir = mkdtempSync(join(tmpdir(), 'nf-site-'))
+  const built = join(buildDir, process.platform === 'win32' ? 'nf.exe' : 'nf')
+  try {
+    execFileSync('go', ['build', '-o', built, './cmd/nf'], { cwd: compilerDir, stdio: 'pipe' })
+  } catch (err) {
+    rmSync(buildDir, { recursive: true, force: true })
+    throw new Error(`cannot build current nf compiler: ${err.message}`)
+  }
+  process.on('exit', () => rmSync(buildDir, { recursive: true, force: true }))
+  return built
+}
+const nfExe = resolveNfExe()
 
 // ---------- 1. Do the highlighter and compiler share one token set? ----------
 

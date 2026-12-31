@@ -36,7 +36,7 @@ hello.nf:7:10: error: bag is an 'export shared' name and can only be used in pla
 | `operands of % must have the same type: float and int` | 混合类型运算 | 两侧写成同一类型 |
 | `length cannot count int: only list, dict, hashset, string, and bytes have a length` | 对别的类型使用 `length` | 只用于 `list`、`dict`、`hashset`、`string`、`bytes` 这五种类型；其他类型的长度需要自行统计 |
 | `byte can only hold 0-255, got 300` | 字面量超出 `byte` 的取值范围，`let b:byte = 300` 与 `300 as byte` 都会报这一句 | 改用 `int`，或把值改到 0 到 255 之内 |
-| `invalid identifier suffix on numeric literal 1e` | 写了科学计数法 | 写全：`1_000_000_000` |
+| `invalid identifier suffix on numeric literal 1e` | 数字后紧跟非法标识符；`1e` 缺少指数数字时另报 `expected exponent digits in float literal` | 去掉非法后缀，或写成合法的小数／指数形式，例如 `1_000_000_000`、`1e9` |
 | `leading zero in integer literal 0644 is not allowed (octal literals are not supported)` | 写了八进制字面量 | 写十进制，或用 `0x` |
 | `shift count must be between 0 and 63, got 70` | 移位量写成了越界的常量 | `int` 用 0 到 63，`byte` 用 0 到 7；算出来的移位量无法在编译期判断，运行期抛出错误号 10021 |
 | `shift count must be a byte or an integer from 0 to 255, got int` | 移位量用了 `int` 的名字 | 换成 `byte` 的名字，或者直接写常量 |
@@ -61,19 +61,17 @@ hello.nf:7:10: error: bag is an 'export shared' name and can only be used in pla
 | `relative import "./util.nf" requires braces (use 'import { name } from ...')` | 不带花括号去引入本地文件 | 工程里的文件用花括号列出名字 |
 | `named import path 'libs/greet' must start with './' or '../'; use 'import <alias> from "..."' to import a package` | 花括号后面写了不带前缀的裸路径 | 引入本地文件时补上 `./`；引入包时改用整块引入的写法 |
 | `a has already been handed out, this name cannot be written again` | 引用类型的值已移交又用原名（`class`、容器、句柄） | 这类没有现成拷贝：重新读取，或在移交前把要留的内容抄进别的字段或变量 |
-| `s is a read-only borrow from iteration and cannot be passed as an argument` | 把遍历产生的那一个元素交给五种系统句柄的参数，或 `thread.start` 的第二个入参 | 遍历给的名字只在这一轮里借用一次；要移交就 `items.remove_at(位置)` 取出再交，或者自己写一个函数去处理这一轮 |
 | `o handed out by iteration is a read-only borrow; its contents cannot be handed out` | 把遍历产生的那个对象里的可变字段读出来带走（`cs2.add(o.item)`、`return o.item`） | 逐层读取可以（`o.item.n`）；要带走那个值，由字段所属的那个类型自己的方法摘，或者在调用处把整个对象移交 |
 | `o handed out by iteration is a read-only borrow and cannot be handed out` | `return o`、`let x:Bag = o` | 遍历给的名字只借这一轮那一个元素；要留就 `cs.remove_at(位置)` 取出 |
 | `'this' is a read-only borrow of the method receiver and cannot be handed out` | `return this` | 在方法里 `new` 一个新对象返回 |
 | `'this' is a read-only borrow of the method receiver and cannot be passed as an argument` | 把 `this` 当实参传出 | 移交需要的字段即可 |
 | `bag is an 'export shared' name and can only be used in place, not passed as an argument` | 移交了共享名称 | 就地读写，或写一个函数去操作它 |
 | `parameter s is a read-only borrow and cannot be handed out` | 把参数 `return` 给调用方，或者把它赋给另一个名称 | 实参一律是只读借用，该参数位置不转移所有权；要留一份就立即造一个新的，或者由调用方自己把它写进一个位置 |
-| `parameter s is a read-only borrow and cannot be passed to a parameter that takes ownership` | 把借来的值交进一个会接手的位置：五种系统句柄的参数、`thread.start` 的第二个入参、标准库那个收值的成员 | 被调方只读一遍的话不用改写法；真要转移所有权，由原来那个持有者在调用处写 |
+| `cannot apply 'take' to a read-only borrow; extract ownership with remove_at, d.take, or j.take` | 对借来的值写 `take`，交进一个会接手的位置：`take` 参数、`thread.start` 的第二个入参、标准库收值成员 | 被调方只读一遍的话不用改写法；真要转移所有权，从原来的位置取出后再交 |
 | `parameter s is a read-only borrow; its contents cannot be handed out` | 把借来的对象里那个可变字段读出来带走（`return s.item`） | 逐层读取可以（`s.item.n`）；要带走那个值，由字段所属的那个类型自己的方法写 `return item`，或者在调用处把整个对象移交 |
 | `cannot transfer ownership of read-only borrow; extract it with remove_at, take, or take_at` | 把 `let one:Bag = xs[0]`、`return d[键]` 这一类写出来：读容器的一个位置读到的是借来的那个值 | 从容器里取出（`xs.remove_at(0)`、`d.take(键)`、`doc.take("a")`）；元素是文本时直接赋给一个名字就行，那块内存是共用的 |
-| `cannot pass read-only borrow to another thread; extract ownership with remove_at, take, or take_at` | 把 `xs[0]`、`d[键]` 这一类读出来的值当 `thread.start` 的第二个入参移交 | 先取出（`xs.remove_at(0)`、`d.take(键)`）再交，或者由持有它的那一个名字直接移交 |
 | `cannot store read-only borrow into container; extract ownership with remove_at, take, or take_at` | `dst.add(xs[0])`、`d[ks[0]] = 7`、`new C(f: xs[0])` 这一类把一个从容器里读出来的可变值交进另一个位置 | 从原来的容器里取出再放（`dst.add(xs.remove_at(0))`）；元素是文本时照旧直接放 |
-| `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take` | 把 `xs[0]` 交给五种系统句柄的参数、`thread.start` 的第二个入参，或标准库那个收值的成员 | 转移所有权的是那一个位置，就先用取出的写法（`xs.remove_at(0)`）把它取到手 |
+| `cannot pass a read-only borrow to a parameter that takes ownership; extract it with remove_at, d.take, or j.take` | 把 `xs[0]` 交给七类系统句柄与 `take` 参数、`thread.start` 的第二个入参，或标准库收值成员 | 转移所有权的是那一个位置，就先用取出的写法（`xs.remove_at(0)`）把它取到手 |
 | `missing return in 'g' (expected int)` | 存在未返回值的路径 | 补齐分支，或加结尾 `return` |
 | `a bare null cannot be passed as an argument: null has no type and the parameter has no declared type. test for null with x == null; to print a null handle, give it a type first (let none: Bag = null)` | `console.print(null)` | 先声明一个带类型的空句柄再传 |
 | `null can only be compared with a reference type, got int` | 拿 `null` 比数值 | 与引用类型比较 |
@@ -646,6 +644,10 @@ try {
 | 10123 | `process.exec` 超过 `timeout_ms` 未结束（先终止子进程并关闭全部管道），消息是 `process timed out` | 能 |
 | 10124 | `FileReader` 句柄是空的、过期的或已经关闭，消息是 `this file reader is closed or no longer valid` | 能 |
 | 10125 | `FileReader` 句柄表扩容失败，消息是 `too many open file readers` | 能 |
+| 10126 | 向已关闭的通道发送，或从已关闭且为空的通道接收，消息是 `cannot use a closed channel` | 能 |
+| 10127 | 通道句柄表扩容失败，消息是 `too many open channels` | 能 |
+| 10128 | `Channel<T>` 句柄是空的、过期的或已经释放，消息是 `this channel is closed or no longer valid` | 能 |
+| 10129 | 通道的环形缓冲申请不到内存，消息是 `channel ring buffer allocation failed` | 能 |
 
 在 `10100` 号段的前十个错误码中，`10100` 到 `10105` 的消息都会附带系统返回的原始错误号，例如 `error (10101): cannot connect to this address (system code 10061)`。因为 Winsock 和 WinHTTP 各有上千个错误码，既不宜逐个映射新号，也不宜完全隐去系统码，因此这里采用折中方案保留原始编号。
 

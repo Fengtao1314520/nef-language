@@ -2,7 +2,31 @@
 
 本文件记录 Nef 语言、编译器、标准库及工具链各版本的主要变更。
 
-English: [CHANGELOG.md](CHANGELOG.md). 版本号规则与 `1.x` 兼容承诺见[版本与兼容](site/about/066_versions.md)。
+English： [CHANGELOG.md](CHANGELOG.md)。 版本号规则与 `1.x` 兼容承诺见[版本与兼容](site/about/066_versions.md)。
+
+## [v1.1.0] - 2026-12-31
+
+`1.x` 的第二个 `MINOR` 版本，完成路线图 `#1` – `#15` 与 `#16` 的增量编译部分（FFI 仍不纳入）。`v1.0.0` 下合法的继续合法，可观察行为不变。
+
+### 新增
+
+- **有界通道 `Channel<T>`**：`channel.new<T>(cap)`、`clone`、`send(take val)`、`recv` 与 `close`。每个通道有独立锁与两个条件变量，句柄表按代际与原子引用数管理，最后一个句柄释放时按元素描述符销毁残留元素；新增错误码 `10126` – `10129`，`NEF_LEAK_REPORT=1` 报告 `channels=`。
+- **`nf test` 筛选与分组**：`--filter` 同时匹配文件路径和 `// @case` 用例名，`--offline` 与 `--external-only` 按 `// @external` 分组，JSON 报告追加 `case` 与 `group`。
+- **三点资源泄漏检查**：`nf test --leak-check [--leak-rounds N]` 用基线进程与工作负载进程采集 `@leak_sample`（T1）和 `@leak_report`（T2），JSON 报告追加 `leak` 字段；`tests/leak/` 提供 18 组 H0–H5 对照矩阵与 `scripts/run-leak-matrix.ps1`。
+- **阶段 1 至阶段 3 的其余能力**：统一 CLI 与显式 `nf run ... -- ...`、命名实参、卫语句收窄、`const string`、`\r` 与科学计数法、接口方法统一写法、对称容器方法、未捕获异常走标准错误、`process.exec`、`file.open_lines`、`nf.json` 工程入口与 `nf.lock.json`、`OwnershipPlan` 与 `Writes` 剪枝、单 `take` 所有权、带数据枚举与穷尽 `switch`、`nf api`、`api diff`、`explain`、`doc`、运行期按需裁剪与 `ir.Optimize`、字符串插值与 `<T:Interface>` 约束、`@json` 字段映射、`json.schema<T>()` 与 `nf schema`、`.nf-cache/` 增量编译与 `nf clean`。
+- **VS Code 扩展 v1.1.0**：TextMate 语法补入 `Channel`、`FileReader`、`channel`、`\r`、`@json` 注解与插值字符串，语法对账脚本改为按当前源码构建编译器。
+
+### 变更
+
+- `check-site.mjs`、`make-ledger.mjs` 与 `check-grammar.mjs` 在根目录 `nf.exe` 过期时自动从当前源码构建，文档校验随源码变化。
+- 4 线程 × 50,000 次小对象分配基准最快 117 毫秒，未见需要分片空闲链的锁争用，保持全局 `freeHeads` 实现。
+
+### 修复
+
+- `@env_get` 释放临时宽字符块。
+- `handsBackOne` 把静态字符串字面量认作唯一拥有，消除 `try` 与 `catch` 返回字符串每轮 64 字节的残留。
+- `@proc_wait` 回收的进程槽不再被 `@proc_close` 重复递减，修正 `activeProcs` 变负的问题。
+- 修掉通道开发中的运行期问题：`VirtualAlloc` 参数次序、首参寄存器约定、跨 Win32 调用与 `nef.destroy` 的易失寄存器保护、关闭通道发送时的双重析构，以及 `@chan_release` 对空句柄的容错。
 
 ## [v1.0.0] - 2026-12-05
 
@@ -13,7 +37,7 @@ English: [CHANGELOG.md](CHANGELOG.md). 版本号规则与 `1.x` 兼容承诺见[
 - **`json.to_value<T>`**：强类型 JSON 反序列化，支持递归构造 `struct`、`class`、`list`、`dict` 与标量，不进行隐式类型转换；字段缺失或类型不符时抛出 `10115` 并附带完整 JSON 路径。
 - **`process.run`**：同步执行子进程并返回 `ProcessResult { exit_code, stdout, stderr }`，支持指定工作目录，并发排空标准输出与标准错误管道（新增错误码 `10116`、`10117`）。
 - **字节流压缩**：新增 `bytes.deflate_compress`、`bytes.deflate_decompress`、`bytes.gzip_compress` 与 `bytes.gzip_decompress`，支持 raw deflate 与 zlib 格式（无效压缩数据抛出 `10119`）。
-- **HTTP 响应头查询与流式读取**：`Response` 新增 `header(name)` 与 `header_all(name)`；新增单所有权句柄 `HttpStream` 与 `http.stream`，支持通过 `read(max_bytes)` 分块读取响应正文（新增错误码 `10120`–`10122`）。
+- **HTTP 响应头查询与流式读取**：`Response` 新增 `header(name)` 与 `header_all(name)`；新增单所有权句柄 `HttpStream` 与 `http.stream`，支持通过 `read(max_bytes)` 分块读取响应正文（新增错误码 `10120` – `10122`）。
 - **`nf inspect <pkg.nfpack>`**：只读审计包文件的清单元数据、嵌套依赖树与逐条 SHA-256 校验状态，不解压也不写盘。
 - **PE 版本资源与图标**：`nf build` 产物新增 `.rsrc` 节写入标准 `VS_VERSIONINFO` 资源；发布版 `nf.exe` 附带应用图标与文件版本元数据。
 - **双位置所有权诊断**：编译期移动后复用报错同时标出初次移出位置（并支持 LSP `relatedInformation`）；运行期借用冲突报错（`10097`）附带借用来源位置。
@@ -182,7 +206,7 @@ English: [CHANGELOG.md](CHANGELOG.md). 版本号规则与 `1.x` 兼容承诺见[
 ### 新增
 
 - **单态化泛型**：`class`、`struct`、顶层函数与方法支持类型参数（如 `class Basket<Item>`、`method twice<T>(v:T):T`），支持类型实参推导与跨包实例化。
-- **值传递线程**：新增 `thread.start(fn, value)` 与 `Thread<T>`/`wait()`（错误码 `10094`–`10096`），每线程独立维护运行期状态与栈溢出隔离。
+- **值传递线程**：新增 `thread.start(fn, value)` 与 `Thread<T>`/`wait()`（错误码 `10094` – `10096`），每线程独立维护运行期状态与栈溢出隔离。
 - **编辑器与调试**：LSP 新增查找引用（`Shift+F12`）、重命名（`F2`）、格式化文档（`Shift+Alt+F`）以及泛型实例感知的补全/悬停/参数提示；DAP 支持读取泛型实例字段。
 
 ### 修复

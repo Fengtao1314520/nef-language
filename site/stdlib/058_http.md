@@ -2,7 +2,7 @@
 
 `http` 组提供 HTTP/HTTPS 客户端功能，基于 Windows WinHTTP 实现（无第三方动态库依赖）。
 
-`http.request` 发送自定义请求，`http.get` 与 `http.post` 是其便捷封装，三者均等待完整响应接收完毕后返回 `Response`。如果需要先读取响应头再分块读取响应体，请使用 `http.stream`。自定义非 HTTP 协议请参见[TCP 套接字](/stdlib/057_net)。
+`http.request` 发送自定义请求，`http.get` 与 `http.post` 是其便捷封装，三者均等待完整响应接收完毕后返回 `Response`。如果需要先读取响应头再分块读取响应体，请使用 `http.stream`。自定义非 HTTP 协议请参见 [TCP 套接字](/stdlib/057_net)。
 
 ## 成员
 
@@ -124,7 +124,7 @@ method collect(r:Response) {
 
 ## 超时
 
-HTTP 请求会阻塞当前线程，因此四个函数均支持 `timeout_ms` 参数。该超时值覆盖域名解析、建立连接、发送请求与接收响应四个阶段（与 `net.connect` 不同，`http` 组的超时包含域名解析阶段，见[TCP 套接字](/stdlib/057_net)）。
+HTTP 请求会阻塞当前线程，因此四个函数均支持 `timeout_ms` 参数。该超时值覆盖域名解析、建立连接、发送请求与接收响应四个阶段（与 `net.connect` 不同，`http` 组的超时包含域名解析阶段，见 [TCP 套接字](/stdlib/057_net)）。
 
 如果需要边等待响应边定期发送心跳，可启动单独的线程执行心跳逻辑（见[线程](/stdlib/067_thread)）。各线程维护独立的内部临时缓冲，并发请求互不干扰：
 
@@ -218,7 +218,7 @@ error (10101): cannot connect to this address (system code 10061)
 error (10103): cannot resolve http://nef-没有这个域名.invalid/ (system code 12007)
 ```
 
-其中 `10100`～`10105` 为 `net` 与 `http` 共用，`10106`～`10109` 与 `10113` 由 `http.request` 产生，`10120`～`10122` 仅由 `http.stream` 及其成员抛出：
+其中 `10100` ~ `10105` 为 `net` 与 `http` 共用，`10106` ~ `10109` 与 `10113` 由 `http.request` 产生，`10120` ~ `10122` 仅由 `http.stream` 及其成员抛出：
 
 | 错误码 | 说的是 |
 | --- | --- |

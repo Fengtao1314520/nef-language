@@ -59,7 +59,7 @@ console.print(make_line("喂"))
 
 - **遍历产出的元素**：`for (c:C in cs)` 中的 `c` 是只读别名，可读取字段、调用方法或用于读取式拆箱（例如 `(one as Circle).perim()`）。但不可转移所有权：`let d:C = c`、`return c`、`cs2.add(c)` 及 `let o:object = c as object` 均触发编译错误（即使加上 `take` 也不允许）。本轮迭代结束后借用失效；如需真正取出元素，请使用 `cs.remove_at(0)`。
 - **标准库方法的被操作对象**：`items.add(9)`、`length(items)`、`console.print(txt)`、`s.split(",")` 执行后，`items`、`txt` 和 `s` 的持有者均不改变。
-- **自定义函数与方法的借用参数**：未标 `take` 的参数（如 `method total(xs:list<string>):int`）仅借用实参，函数体内可读取、调用方法、就地修改或读取式拆箱，但不能 `return`、写入字段、存入容器、传给 `take` 参数或将 `xs as object` 赋给新变量。如需接管所有权，请在声明处与调用处统一显式写 `take`（例如 `method enqueue(take job:Job)` 与 `enqueue(take j)`，或 `thread.start(worker, take x)`）。六类系统句柄同样遵循这一规则。
+- **自定义函数与方法的借用参数**：未标 `take` 的参数（如 `method total(xs:list<string>):int`）仅借用实参，函数体内可读取、调用方法、就地修改或读取式拆箱，但不能 `return`、写入字段、存入容器、传给 `take` 参数或将 `xs as object` 赋给新变量。如需接管所有权，请在声明处与调用处统一显式写 `take`（例如 `method enqueue(take job:Job)` 与 `enqueue(take j)`，或 `thread.start(worker, take x)`）。七类系统句柄同样遵循这一规则。
 - **方法接收者 `this`**：方法体内可读取字段、就地修改对象或继续调用方法（`c.bump()` 不影响 `c` 的所有权），但不能移交 `this`（`return this`、`give(take this)`、`box.add(take this as object)` 均触发编译错误）。
 
 上述设计保证读取或操作对象时不会意外使调用方变量失效，也不可能因移交 `this` 而产生两个持有者。凡需转移所有权之处，均由上下文关键字 `take` 显式标明；若方法需要返回新对象，可使用 `new` 创建。
@@ -113,7 +113,7 @@ console.print(length(all))  // 2
 | --- | --- |
 | 函数内 `throw` | 当前函数局部值按声明反序释放，异常跨过的每一帧及对应 `try` 块中的值同样逐帧释放；从 `try` 体内 `return` 或 `break` 也会先执行释放。`finally` 的清理规则见[出错的时候](/reference/041_errors) |
 | `exit (错误码, 说明)` | 跳过后续未执行代码，当前函数与顶层已创建的值照常释放；不执行异常展开的逐帧释放 |
-| 函数传参 | 未标 `take` 的参数为只读借用，仍由调用方释放；声明了 `take` 的参数（含六类系统句柄与 `thread.start`）须在调用处写 `take`，由被调方负责释放或关闭 |
+| 函数传参 | 未标 `take` 的参数为只读借用，仍由调用方释放；声明了 `take` 的参数（含七类系统句柄与 `thread.start`）须在调用处写 `take`，由被调方负责释放或关闭 |
 | 未接收的临时值 | 在当前语句结束时立即释放，例如单独成句的 `xs.remove_at(0);`、`"甲" + "乙";`、`xs.slice(0, 1);` 以及 `d.remove("k")` 被删的值。位置读取（如 `xs[0];`、`xs.first();`、`d["甲"];`）只是借用，不触发释放；复合表达式的中间临时值在语句结束时按产生反序释放 |
 | 变量重新赋值 | 旧值立即释放（`r = r` 自赋值会先比对句柄以避免误释放）；遍历变量与 `export shared` 变量不参与释放 |
 | `export shared` 变量 | 不参与释放，存活至进程结束 |

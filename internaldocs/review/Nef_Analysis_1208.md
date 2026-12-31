@@ -1,5 +1,7 @@
 # Nef 语言审查、v1.0.0 验收与 1.1–1.2 演进规划
 
+> 本文是 2026-12-08 的历史评审快照，正文保留当时口径；现行状态以 [Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 与 `release/v1.1.0/RELEASE.md` 为准。
+
 - **文档版本**：v2.0
 - **更新日期**：2026-12-08
 - **当前评估基线**：`nf v1.0.0 windows-x64`（`C:\Software\Nef\nf.exe`，13,831,680 字节，2026-12-07）；VS Code 扩展已发布至 VS Code Marketplace（本地同目录旧安装包 `nef-0.9.2.vsix` 不再作为版本基准）

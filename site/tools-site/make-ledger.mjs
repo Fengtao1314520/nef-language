@@ -1,15 +1,15 @@
 // Generate `核对清单.json`: every "code + claimed output" pair on the site is actually run once.
 //
 // Whether code is valid is checked by tools-site/check-site.mjs; this file checks the other end - **whether the claimed output is real**.
-// It runs the nf.exe at the repository root via `nf file.nf` (compile in memory and execute
+// It runs a compiler built from current sources via `nf file.nf` (compile in memory and execute
 // straight away), so it verifies examples and, in passing, that direct execution and built executables use the same back end.
 //
 // How fenced blocks are split into "a standalone example" and "a piece of a project" lives in
 // example-groups.mjs, shared with check-site.mjs - the same cross-file example must mean the same thing in both.
 //
-// Run: npm run ledger (requires ../nf.exe: cd ../compiler && go build -o ../nf.exe ./cmd/nf)
+// Run: npm run ledger (builds current sources automatically; NF_EXE overrides the compiler)
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
@@ -19,7 +19,33 @@ import { blocks, groupsOf, isEntry, walk } from './example-groups.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const siteRoot = resolve(here, '..')
-const nfExe = resolve(siteRoot, '..', 'nf.exe')
+const repoRoot = resolve(siteRoot, '..')
+const defaultNfExe = join(repoRoot, process.platform === 'win32' ? 'nf.exe' : 'nf')
+function resolveNfExe() {
+  if (process.env.NF_EXE) return process.env.NF_EXE
+  const compilerDir = join(repoRoot, 'compiler')
+  let newestSrc = 0
+  const walkGo = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name)
+      if (e.isDirectory()) walkGo(p)
+      else if (e.name.endsWith('.go')) newestSrc = Math.max(newestSrc, statSync(p).mtimeMs)
+    }
+  }
+  walkGo(compilerDir)
+  if (existsSync(defaultNfExe) && statSync(defaultNfExe).mtimeMs >= newestSrc) return defaultNfExe
+  const buildDir = mkdtempSync(join(tmpdir(), 'nf-ledger-build-'))
+  const built = join(buildDir, process.platform === 'win32' ? 'nf.exe' : 'nf')
+  try {
+    execFileSync('go', ['build', '-o', built, './cmd/nf'], { cwd: compilerDir, stdio: 'pipe' })
+  } catch (err) {
+    rmSync(buildDir, { recursive: true, force: true })
+    throw new Error(`cannot build current nf compiler: ${err.message}`)
+  }
+  process.on('exit', () => rmSync(buildDir, { recursive: true, force: true }))
+  return built
+}
+const nfExe = resolveNfExe()
 
 // An output block counts as this example's output only when it **immediately follows** the code block.
 // A paragraph in between excludes it - otherwise text saying "the next section is about something else"
@@ -153,7 +179,7 @@ try {
 
 const out = {
   说明: '站上所有例子的台账。代码那一列由 tools-site/check-site.mjs 与编译器逐条核对；' +
-    '输出那一列走仓库根的 nf.exe（`nf 文件.nf`：内存里编译完直接执行）真跑一遍，' +
+    '输出那一列用当前源码构建的 nf.exe（`nf 文件.nf`：内存里编译完直接执行）真跑一遍，' +
     '与声称的输出一字一样才算过。连着排的几个具名块算一个工程，落到同一个目录里跑主文件。',
   共: rows.length,
   有输出的条数: rows.filter((r) => r.声称输出).length,

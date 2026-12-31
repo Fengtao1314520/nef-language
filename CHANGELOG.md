@@ -4,6 +4,30 @@ All notable changes to the Nef language, compiler, standard library, and toolcha
 
 中文更新记录：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md). Versioning rules and `1.x` compatibility commitments are documented in [site/about/066_versions.md](site/about/066_versions.md).
 
+## [v1.1.0] - 2026-12-31
+
+Second `1.x` MINOR release. Completes roadmap items `#1`–`#15` and the incremental-compilation part of `#16` (FFI remains out of scope). Existing v1.0.0 programs keep compiling and behaving the same way.
+
+### Added
+
+- **Bounded `Channel<T>`**: `channel.new<T>(cap)`, `clone`, `send(take val)`, `recv` and `close`, backed by a generational, atomically reference-counted handle table with a per-channel `SRWLOCK` and two condition variables. Handles can be cloned across threads; the last release destroys leftover elements by descriptor. Errors `10126`–`10129`; `NEF_LEAK_REPORT=1` reports `channels=`.
+- **`nf test` filtering and groups**: `--filter` matches paths and `// @case` names; `--offline` and `--external-only` split cases marked `// @external`; JSON reports add `case` and `group`.
+- **Three-point resource-leak checking**: `nf test --leak-check [--leak-rounds N]` compares a baseline and a workload process using `@leak_sample` (T1) and `@leak_report` (T2), adds a `leak` object to JSON reports, and ships an 18-case H0–H5 matrix in `tests/leak/` with `scripts/run-leak-matrix.ps1`.
+- **Phase 1–3 roadmap items**: unified CLI and explicit `nf run ... -- ...`, named arguments, guard-clause narrowing, `const string`, `\r` and scientific notation, `interface method`, symmetric container methods, stderr for uncaught errors, `process.exec`, `file.open_lines`, `nf.json` entry and `nf.lock.json`, `OwnershipPlan` and `Writes` borrow pruning, single `take` ownership, tagged data enums and exhaustive `switch`, `nf api`/`api diff`/`explain`/`doc`, runtime routine pruning and `ir.Optimize`, `$"..."` string interpolation and `<T:Interface>` bounds, `@json` field mapping with optional fields, strict enum validation and `json.schema<T>()` / `nf schema`, and `.nf-cache/` incremental compilation with `--no-cache` and `nf clean`.
+- **VS Code extension v1.1.0**: TextMate grammar adds `Channel`, `FileReader`, `channel`, `\r`, `@json` annotations and interpolated strings; its grammar check builds the current compiler sources.
+
+### Changed
+
+- `check-site.mjs`, `make-ledger.mjs` and `check-grammar.mjs` build the current compiler when the bundled root `nf.exe` is stale, so documentation checks follow source changes.
+- The 4-thread x 50,000 small-allocation benchmark (best 117 ms) showed no lock contention requiring sharded free lists; the global `freeHeads` allocator stays as is.
+
+### Fixed
+
+- `@env_get` releases its temporary wide-character buffer through `@free`.
+- `handsBackOne` treats static string literals as uniquely owned, closing a 64-byte-per-round leak from `try`/`catch` returns.
+- `@proc_wait` no longer leaves a reclaimed process slot visible to `@proc_close`, fixing negative `activeProcs` counts.
+- Fixed channel runtime issues found in E2E: `VirtualAlloc` argument order, RCX first-argument ABI, volatile register preservation across Win32 calls and `nef.destroy`, double destruction on closed-channel send, and null-handle tolerance in `@chan_release`.
+
 ## [v1.0.0] - 2026-12-05
 
 First stable release. Language rules, standard library surface, and runtime behavior are frozen for `1.x`.

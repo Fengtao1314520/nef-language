@@ -49,7 +49,7 @@ description: 每个核心词一句通俗定义、一条新手最容易误解的�
 
 **引用类型（reference type）**
 
-- 定义：包括 `string`、`object`、`class`、三种容器、`Json`、`Bytes` 以及六种内建系统句柄（`Socket`、`Listener`、`Process`、`Thread<T>`、`HttpStream`、`FileReader`）。变量中保存指向堆对象或操作系统资源的句柄。
+- 定义：包括 `string`、`object`、`class`、三种容器、`Json`、`Bytes` 以及七种内建系统句柄（`Socket`、`Listener`、`Process`、`Thread<T>`、`HttpStream`、`FileReader`、`Channel<T>`）。变量中保存指向堆对象或操作系统资源的句柄。
 - 常见误区：误以为赋值会复制对象内容。独占引用类型赋值须显式写 `take` 以移交所有权，原变量随之失效；`string` 赋值则共用同一块不可变内存。
 - 跨语言对照：Java、C#、Python 的变量同样存放引用，但赋值会复制引用使多个变量同时有效；Rust 的 `String` 赋值会使原变量失效，与 Nef 更接近。
 
@@ -75,7 +75,7 @@ description: 每个核心词一句通俗定义、一条新手最容易误解的�
 
 **移交（move）**
 
-- 定义：Nef 统一通过显式 `take` 关键字标记独占所有权的转移（包括变量赋值、字段写入、容器存入、`take` 参数调用以及装箱/拆箱）。未写 `take` 的参数传递为借用，包括六类系统句柄在内的所有类型均遵循同一规则。
+- 定义：Nef 统一通过显式 `take` 关键字标记独占所有权的转移（包括变量赋值、字段写入、容器存入、`take` 参数调用以及装箱/拆箱）。未写 `take` 的参数传递为借用，包括七类系统句柄在内的所有类型均遵循同一规则。
 - 常见误区：误以为调用标准库方法会移交被操作对象。例如 `items.add(take x)` 中，`items` 仅为只读借用，只有显式标了 `take` 的 `x` 移交至容器。此外，“移交”仅指值的持有权转移；模块对外暴露标识符称为“导出”（`export`）。
 - 跨语言对照：语义对应 Rust 的 move，但 Nef 要求在独占所有权转移处显式写出 `take`，意图更直观。
 
@@ -93,7 +93,7 @@ description: 每个核心词一句通俗定义、一条新手最容易误解的�
 
 **句柄（handle）**
 
-- 定义：由操作系统分配的资源编号，而非堆内存块。当前包含六类系统句柄：`Socket`、`Listener`（[TCP 套接字](/stdlib/057_net)）、`Process`（[进程](/stdlib/053_process)）、`Thread`（[线程](/stdlib/067_thread)）、`HttpStream`（[HTTP 客户端](/stdlib/058_http)）与 `FileReader`（[读写文件](/stdlib/050_file)）。句柄同样遵循单一持有者规则，失效时自动关闭对应系统资源（`Process` 关闭时会先终止尚未等待的子进程）。
+- 定义：由操作系统分配的资源编号，而非堆内存块。当前包含七类系统句柄：`Socket`、`Listener`（[TCP 套接字](/stdlib/057_net)）、`Process`（[进程](/stdlib/053_process)）、`Thread`（[线程](/stdlib/067_thread)）、`HttpStream`（[HTTP 客户端](/stdlib/058_http)）、`FileReader`（[读写文件](/stdlib/050_file)）与 `Channel<T>`（[通道](/stdlib/069_channel)）。句柄同样遵循单一持有者规则，失效时自动关闭对应系统资源（`Process` 关闭时会先终止尚未等待的子进程）；`Channel<T>` 以原子引用计数共享，最后一个句柄释放时销毁缓冲和残留元素。
 - 常见误区：误以为系统句柄可存入容器或泛型结构。当前语言禁止将句柄放入容器或泛型 `struct`/`class`，仅限局部变量、参数与返回值。
 - 跨语言对照：类似 C# 的 `SafeHandle` 与 Go 的 `net.Conn`，但 Nef 在变量失效时自动关闭，无需依赖终结器或手动 `defer`。
 
@@ -244,14 +244,14 @@ description: 每个核心词一句通俗定义、一条新手最容易误解的�
 **内建错误码（built-in error code）**
 
 - 定义：语言保留的错误码从 `10000` 起编排，例如整数溢出 `10021`、除以 `0` 为 `10022`、下标越界 `10031`、`dict` 缺键 `10032`、拆箱类型不符 `10011`、对 `null` 访问成员 `10092`。
-- 常见误区：误以为整数溢出会回绕或除 0 返回无穷。两者都会立即抛出异常（可 `catch`）。自定义 `throw` 错误码范围为 `0`～`9999`。
+- 常见误区：误以为整数溢出会回绕或除 0 返回无穷。两者都会立即抛出异常（可 `catch`）。自定义 `throw` 错误码范围为 `0` ~ `9999`。
 - 跨语言对照：C、Go、Java 的整数溢出默认回绕；Rust debug 模式下会 panic；Python 除 0 抛出可捕获的 `ZeroDivisionError`，与 Nef 最为接近。
 
 **退出码（exit code）**
 
 - 定义：程序结束时返回给操作系统的整数状态码。正常结束返回 `0`，`exit(n)` 返回 `n`，未捕获异常返回 `1`。
 - 常见误区：将异常错误码与进程退出码混淆。例如 `10041`（文件读取失败）被 `catch` 捕获后，程序仍可正常返回 `0`。
-- 跨语言对照：与 C `main` 返回值、Go `os.Exit`、Python `sys.exit` 概念相同；但 `10000` 以上为语言错误码，自定义 `throw` 使用 `0`～`9999`，而 `exit` 的退出码在 shell 中可靠读取范围为 `0`～`255`。
+- 跨语言对照：与 C `main` 返回值、Go `os.Exit`、Python `sys.exit` 概念相同；但 `10000` 以上为语言错误码，自定义 `throw` 使用 `0` ~ `9999`，而 `exit` 的退出码在 shell 中可靠读取范围为 `0` ~ `255`。
 
 **顶层（top level）**
 

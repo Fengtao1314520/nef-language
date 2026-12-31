@@ -64,7 +64,7 @@ v1.0.0 交付及[12 月 18 日收尾](./Nef_Analysis_1218.md)已经完成了大�
 
 对照 [lexer.go](../../compiler/internal/lexer/lexer.go)，NEF 当前的词法规模非常克制：
 - **硬关键字 `Keywords`（35 个）**：`let const method struct class interface enum type fn`、`import export shared base this new return`、`as is throw try catch finally`、`if else while for in until switch default break continue`、`true false null`（`from`、`case`、`take` 均采用上下文关键字）。
-- **保留内建名 `Reserved`（39 个）**：基础与容器类型、标准库类型（含 `FileReader`）、15 个标准库组名及 `length`/`exit`/`args`。
+- **保留内建名 `Reserved`（41 个）**：基础与容器类型、标准库类型（含 `FileReader`、`Channel`）、16 个标准库组名（含 `channel`）及 `length`/`exit`/`args`。
 
 为守住“小而美”与低心智负担，以下特性明确**不做或主动砍掉**：
 
@@ -177,7 +177,7 @@ connect("example.com", timeout:10000, secure:true)
 
 5. **按需裁剪 `runtime` 例程，缩小产物体积与 DLL 依赖（已落地，`#12`，[link.go](../../compiler/internal/codegen/link.go)）**：评审时 `NewLinker()` 每次都将完整的 `runtime.Build()`（含 HTTP、WinSock、deflate/gzip、regex 等全部手写汇编）整块编入产物，导致不足 1 KB 的源码也编出约 160 KB 的 exe；现按 `@routine` 可达闭包裁剪例程、按实际 `DescKind` 生成销毁分支并重映射 PE 导入表，显著瘦身并省去无用的系统 DLL 导入。
 6. **增加 `ir` / `codegen` 轻量局部优化（已落地，`#12`，[emit.go](../../compiler/internal/codegen/emit.go)、[ir/opt.go](../../compiler/internal/ir/opt.go)）**：评审时 `ir.Prog` 直通代码生成；现已由 `ir.Optimize` 做自赋值删除、安全整数常量折叠、常量分支与冗余跳转消除（基本块内局部寄存器缓存未实施），不影响断点调试。
-7. **复用 `nef.destroy` 骨架放开容器限制，并解除多线程底层制约（已按规格卡落地，`#15`，[destroy.go](../../compiler/internal/lower/destroy.go)、[generic.go](../../compiler/internal/check/generic.go)、[068_limits.md](../../site/about/068_limits.md)）**：`buildDestroy` 已接好 `KindHandle`、`KindProc`、`KindHttpStream`、`KindThread`、`KindChannel` 的统一销毁分发；复合类型跨线程移交已放开 `List`/`Set`/`Dict`/`TaggedEnum`/`Json`/`Bytes`，补上 `thread.wait_timeout` 与有界通道 `Channel<T>`。系统句柄入容器仍拦截；每线程小块空闲链经 4 线程 × 50,000 次基准（best 108 ms）判定暂不引入锁分片复杂度，保持全局分档实现。
+7. **复用 `nef.destroy` 骨架放开容器限制，并解除多线程底层制约（已按规格卡落地，`#15`，[destroy.go](../../compiler/internal/lower/destroy.go)、[generic.go](../../compiler/internal/check/generic.go)、[068_limits.md](../../site/about/068_limits.md)）**：`buildDestroy` 已接好 `KindHandle`、`KindProc`、`KindHttpStream`、`KindThread`、`KindChannel` 的统一销毁分发；复合类型跨线程移交已放开 `List`/`Set`/`Dict`/`TaggedEnum`/`Json`/`Bytes`，补上 `thread.wait_timeout` 与有界通道 `Channel<T>`。系统句柄入容器仍拦截；每线程小块空闲链经 4 线程 × 50,000 次基准（108–117 ms）判定暂不引入锁分片复杂度，保持全局分档实现。
 
 ---
 
@@ -242,7 +242,7 @@ connect("example.com", timeout:10000, secure:true)
 | 12 | `runtime` 按需裁剪与 IR 局部优化 | P1 | 中至高 | +0 | **已完成** | 按 `@routine` 裁剪（`hello` PE 缩至 25.6 KB）与 `ir.Optimize` 局部窥孔优化（自赋值/安全常量折叠/常量分支/冗余跳转）均已通过 `windows-latest` CI 全绿验收 |
 | 13 | 字符串插值与单接口泛型约束 | P1 | 中至高 | +0 | **已完成** | `<T:Interface>` 语法/检查/LSP 与 `$"..."` 字符串插值（词法/语法/检查/降级/零泄漏 E2E）均已通过 `windows-latest` CI 全绿验收 |
 | 14 | JSON 字段映射与结构描述导出 | P1 | 中 | +0 | **已完成** | 通用 `@` 注解、`@json("wire_name")`/`skip`/`allow_extra`、可选字段、纯整数枚举严格校验、`json.schema<T>()` 与 `nf schema` 已落地并通过真 `.exe` 往返 E2E（CI 全绿） |
-| 15 | 并发深化（跨线程移交、任务组、有界通道、线程本地空闲链） | P1 | 高 | +0 | **已按规格卡完成** | 复合类型跨线程移交、`thread.wait_timeout` 与有界通道 `Channel<T>` 已落地（SPSC/MPMC/阻塞唤醒/残留元素零泄漏 E2E）；小块空闲链经 4 线程 × 50,000 次基准（best 108 ms）判定保持全局分档；任务组与协作取消留待后续评估 |
+| 15 | 并发深化（跨线程移交、任务组、有界通道、线程本地空闲链） | P1 | 高 | +0 | **已按规格卡完成** | 复合类型跨线程移交、`thread.wait_timeout` 与有界通道 `Channel<T>` 已落地（SPSC/MPMC/阻塞唤醒/残留元素零泄漏 E2E）；小块空闲链经 4 线程 × 50,000 次基准（108–117 ms）判定保持全局分档；任务组与协作取消留待后续评估 |
 | 16 | 增量编译与 FFI 原型 | P1 | 高 | +0 | **增量编译已完成（FFI 本期剔除）** | `.nf-cache/` 模块/文件级缓存、传递依赖失效、损坏安全回退、`--no-cache`（`check`/`build`）、`nf clean` 及冷热耗时对比已通过 CI 全绿验证；`run` 的 `--no-cache` 为空壳开关 |
 | 17 | Linux x64 后端与标准库 | P2（长期预留） | 极高 | +0 | 预留 | 短期不做迁移，当前守好跨平台预留，待语言定型后启动 |
 

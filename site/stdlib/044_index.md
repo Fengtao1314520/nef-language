@@ -1,8 +1,8 @@
 # 标准库总览
 
-标准库分为 15 个模块组，在任意文件中均可直接调用，无需 `import`，也不能通过 `export` 导出。
+标准库分为 16 个模块组，在任意文件中均可直接调用，无需 `import`，也不能通过 `export` 导出。
 
-大多数 API 采用 `组名.函数名` 的形式调用，另外还提供了一个全局函数 `length`。容器与文本的成员，以及字节块、套接字、监听器、进程、线程、流式 HTTP 句柄和逐行文件读取句柄 `FileReader` 的方法采用点号调用，具体写法见各页的成员表。
+大多数 API 采用 `组名.函数名` 的形式调用，另外还提供了一个全局函数 `length`。容器与文本的成员，以及字节块、套接字、监听器、进程、线程、流式 HTTP 句柄、逐行文件读取句柄 `FileReader` 与有界通道 `Channel<T>` 的方法采用点号调用，具体写法见各页的成员表。
 
 | 组 | 作用 | 详细页 |
 | --- | --- | --- |
@@ -21,10 +21,11 @@
 | `net` | TCP 连接、端口监听、收发字节与关闭 | [TCP 套接字](/stdlib/057_net) |
 | `http` | HTTP/HTTPS 客户端请求（GET、POST 等）与流式响应读取 | [HTTP 客户端](/stdlib/058_http) |
 | `thread` | 创建工作线程并等待返回值，离开作用域时自动 join | [线程](/stdlib/067_thread) |
+| `channel` | 有界通道：在线程之间移交值的 `send`、`recv`、`close` | [通道](/stdlib/069_channel) |
 
 每个模块组独立成页，列出对应的成员表、使用示例和常见注意事项。`number` 与 `math` 分别负责数值转文本和数学运算，因此合并在同一页中方便查阅。
 
-除标准库外，还有两个用 Nef 编写的库，需要放入工程的 `libs/` 目录后使用：[浏览器驱动库 web_test](/libs/062_web_test) 和 [用例运行层 test_run](/libs/063_test_run)。三种内建容器的成员方法不属于上述 15 个组，请参见[列表·字典·集合](/stdlib/049_containers)。
+除标准库外，还有两个用 Nef 编写的库，需要放入工程的 `libs/` 目录后使用：[浏览器驱动库 web_test](/libs/062_web_test) 和[用例运行层 test_run](/libs/063_test_run)。三种内建容器的成员方法不属于上述 16 个组，请参见[列表·字典·集合](/stdlib/049_containers)。
 
 ## 点号还是组函数
 
@@ -48,7 +49,7 @@
 
 ## 命名
 
-十五个组名均为完整单词，例如 `console`、`text`、`number`、`environment`、`regular_expression` 和 `json`。这些组名都是保留字，不能用作变量名、字段名、函数名或类型名。包括类型名以及 `length`、`exit`、`args` 在内的完整保留字列表见[语法速查](/reference/034_syntax)。
+十六个组名均为完整单词，例如 `console`、`text`、`number`、`environment`、`regular_expression` 和 `json`。这些组名都是保留字，不能用作变量名、字段名、函数名或类型名。包括类型名以及 `length`、`exit`、`args` 在内的完整保留字列表见[语法速查](/reference/034_syntax)。
 
 ## 错误如何表现
 

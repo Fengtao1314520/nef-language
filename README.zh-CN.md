@@ -39,12 +39,12 @@ console.print("hello, " + name + "; sum = " + number.to_string(sum(nums)))
 - **直接生成 x86-64 机器码**：编译器使用 Go 编写，零第三方依赖，直接输出独立的 Windows PE 可执行文件。产物仅调用操作系统库（`kernel32`、`ws2_32`、`winhttp`），不需要单独安装运行时，也不链接 C 运行时。
 - **一套编译链，两种运行方式**：`nf 文件.nf` 在内存中编译并直接执行，不生成中间文件；`nf build 文件.nf` 输出独立的 `.exe`。两者使用相同的静态检查与机器码生成逻辑。
 - **单态化泛型与单接口约束**：`class`、`struct`、`enum`、顶层函数与方法均支持类型参数及单接口约束（`class Bucket<Item>`、`method show<T:Printable>(item:T)`）。受约束泛型体在声明处即可提前检查并获得 LSP 成员补全，每个具体实例单态化为独立代码与内存布局，运行期不存在类型参数。
-- **值传递线程模型**：`thread.start(函数, 值)` 在新线程中执行函数并返回 `Thread<T>`，`wait()` 等待结束并取回返回值。没有锁与条件变量：一个值移入，一个值移出。
-- **标准库与工具链**：内置十五组标准库（文本、容器、文件、时间、数学、JSON、正则、TCP/HTTP、子进程、线程），支持源码包分发（`.nfpack`），附带格式化工具（`nf fmt`）、语言服务器（`nf lsp`）、调试适配器（`nf dap`）和 VS Code 插件。
+- **值传递线程模型**：`thread.start(函数, 值)` 在新线程中执行函数并返回 `Thread<T>`，`wait()` 等待结束并取回返回值。单次移交之外，多次收发使用有界通道 `Channel<T>`，用户代码不需要手动加锁。
+- **标准库与工具链**：内置十六组标准库（文本、容器、文件、时间、数学、JSON、正则、TCP/HTTP、子进程、线程、通道），支持源码包分发（`.nfpack`），附带格式化工具（`nf fmt`）、语言服务器（`nf lsp`）、调试适配器（`nf dap`）和 VS Code 插件。
 
 ## 快速开始
 
-### 1. 获取 `nf.exe`
+### 1。 获取 `nf.exe`
 
 - **预编译包**：从 GitHub Releases 页面下载 `nf.exe` 与 VS Code 插件包（`.vsix`）。
 - **从源码构建**（需要 Windows x64 与 Go 1.27 及以上版本）：
@@ -56,7 +56,7 @@ go build -trimpath -o ..\nf.exe .\cmd\nf
 
 `.\nf.exe version` 会输出版本号与目标平台（本地构建默认为 `nf dev windows-x64`）。若需注入发版版本号，可在上述命令后追加 `-ldflags "-X main.version=vX.Y.Z"`。
 
-### 2. 运行或编译程序
+### 2。 运行或编译程序
 
 ```powershell
 .\nf.exe samples\shapes.nf
@@ -69,12 +69,14 @@ go build -trimpath -o ..\nf.exe .\cmd\nf
 | 命令 | 说明 |
 | --- | --- |
 | `nf 文件.nf [参数…]` | 在内存中编译并直接运行，不生成中间文件 |
-| `nf build 文件.nf [-o 产物.exe]` | 编译生成独立的 Windows x64 可执行文件 |
+| `nf build 文件.nf [-o 产物.exe] [--no-cache]` | 编译生成独立的 Windows x64 可执行文件，`--no-cache` 跳过增量缓存 |
+| `nf clean [目录]` | 清理工程目录下的增量编译缓存 `.nf-cache/` |
 | `nf pack 门面.nf [-o 包.nfpack]` | 将包的源码打包为 `.nfpack` 文件 |
 | `nf inspect 包.nfpack` | 只读审计包的元数据、依赖树与条目校验状态，不解压也不写盘 |
 | `nf check 文件.nf [--format json] [--lint]` | 执行词法、语法与静态检查，报错附带文件名、行号与列号 |
-| `nf test [路径…] [--filter 关键词] [--format json]` | 发现并在内存中直跑 `.nf` 测试文件 |
+| `nf test [路径…] [--filter 关键词] [--offline\|--external-only] [--leak-check] [--leak-rounds 轮数] [--format text\|json] [--timeout 毫秒]` | 发现并在内存中直跑 `.nf` 测试文件，支持用例筛选、分组与三点资源泄漏检查 |
 | `nf api [--format json] <文件.nf\|目录>` / `nf api diff <旧> <新>` | 导出公共 API 签名（含 `take`、带数据枚举、单接口约束）或对比破坏性变更 |
+| `nf schema <文件.nf\|目录> [类型名]` | 编译期导出 Draft 2020-12 JSON Schema |
 | `nf explain [--symbol 名字] [--line 行号] <文件.nf\|目录>` | 解释对象的创建、`take` 移交、借用表剪枝与失效原因 |
 | `nf doc [--format json] <文件.md\|目录>…` | 静态检查 Markdown 文档中的 `nf`/`nf-bad` 代码示例 |
 | `nf lock [目录] [--check]` | 生成或校验 `nf.lock.json` 依赖 SHA-256 锁文件 |
@@ -126,8 +128,8 @@ npm run verify
 
 ## 文档与参与贡献
 
-- **文档**：在线文档见 [Nef](https://fengtao1314520.github.io/nef-language/)（源码位于 [site/](site/)）；版本号含义与 `1.x` 兼容承诺见 [版本与兼容](site/about/066_versions.md)；每版变更见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
-- **参与贡献**：提交 Pull Request 前请阅读 [nef-licensing/CONTRIBUTING.md](nef-licensing/CONTRIBUTING.md) 与 [贡献者许可协议](nef-licensing/CONTRIBUTOR_LICENSE_AGREEMENT.md)。
+- **文档**：在线文档见 [Nef](https://fengtao1314520.github.io/nef-language/)（源码位于 [site/](site/)）；版本号含义与 `1.x` 兼容承诺见[版本与兼容](site/about/066_versions.md)；每版变更见 [CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)。
+- **参与贡献**：提交 Pull Request 前请阅读 [nef-licensing/CONTRIBUTING.md](nef-licensing/CONTRIBUTING.md) 与[贡献者许可协议](nef-licensing/CONTRIBUTOR_LICENSE_AGREEMENT.md)。
   - 编译器报错原文属于公开接口：测试与文档只记录实际运行输出的原话，不凭记忆编写。
   - 自动检查失败时，不得为通过检查而修改期望值。只有语言规则变更才能修改期望值，且须先更新站点中的语言规则文档。
 

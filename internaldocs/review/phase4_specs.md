@@ -150,7 +150,7 @@
 
 ### 2.1 前提条件（先测再改）
 - **不要盲改 `@alloc`/`@free`！** 先写一个基准测试（如 4 线程 × 50,000 次小对象分配释放）在 `windows-latest` CI 实测耗时与 `heapLock` 争用；若单次已很快则**保持现有简单全局分档实现**。
-- **本机实测结论**：`scripts/run-channel-matrix.ps1` 的 4 线程 × 50,000 次 `new Cell(n:int)` 分配释放 3 次实测 122 / 90 / 89 ms（脚本复测 best 108 ms，预算 3000 ms），`heapLock` 争用未构成瓶颈，按上述前提保持现有全局 `freeHeads` 实现。
+- **本机实测结论**：`scripts/run-channel-matrix.ps1` 的 4 线程 × 50,000 次 `new Cell(n:int)` 分配释放多轮实测 89–122 ms（v1.1.0 发布复测 best 117 ms，预算 3000 ms），`heapLock` 争用未构成瓶颈，按上述前提保持现有全局 `freeHeads` 实现。
 
 ### 2.2 最小风险方案对照
 

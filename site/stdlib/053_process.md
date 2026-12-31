@@ -31,7 +31,7 @@ Process
 
 ## 句柄的三处特别之处
 
-`Process` 与[TCP 套接字](/stdlib/057_net)中的 `Socket`、`Listener`，以及 `Thread`、`HttpStream`、`FileReader` 同属系统资源句柄。这类类型持有的是操作系统资源而非普通堆对象，具有以下三个特点：
+`Process` 与 [TCP 套接字](/stdlib/057_net)中的 `Socket`、`Listener`，以及 `Thread`、`HttpStream`、`FileReader` 同属系统资源句柄。这类类型持有的是操作系统资源而非普通堆对象，具有以下三个特点：
 
 1. **单一所有权**：每个 `Process` 仅有一个持有者，不能放入列表，也不能装箱为 `object`。
 2. **打印格式**：直接打印 `Process` 时仅输出类型名 `Process`，因为系统进程 ID 每次运行都不同。

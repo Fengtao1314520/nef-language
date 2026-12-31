@@ -118,7 +118,7 @@ console.print(text.to_int_in_base("ff", 16), text.to_int_in_base("1010", 2))
 255 10
 ```
 
-`text.to_int_in_base(text, base)` 与 [数值与数学](/stdlib/048_number) 中的 `number.to_string_in_base(value, base)` 互为逆操作。
+`text.to_int_in_base(text, base)` 与[数值与数学](/stdlib/048_number)中的 `number.to_string_in_base(value, base)` 互为逆操作。
 
 它的进制参数必须是字面量，且只能是 `2`、`8`、`10` 或 `16`；传入表达式或其他值时，编译期会报错：`text.to_int_in_base radix must be written as a number literal, not a computed expression`。
 
@@ -158,7 +158,7 @@ console.print(length(chars), chars[1])   // 2 文
 
 ## 大小写与空白只处理 ASCII
 
-`to_upper` 与 `to_lower` 仅转换 ASCII 字母（`a`～`z` 和 `A`～`Z`），其余字符保持不变；`trim` 仅移除空格、`\t`、`\n`、`\v`、`\f` 和 `\r` 这六个字节。
+`to_upper` 与 `to_lower` 仅转换 ASCII 字母（`a` ~ `z` 和 `A` ~ `Z`），其余字符保持不变；`trim` 仅移除空格、`\t`、`\n`、`\v`、`\f` 和 `\r` 这六个字节。
 
 这对中文没有影响，但带重音的拉丁字母不会被转换，例如 `"é".to_upper()` 仍返回 `"é"`，`"Ünïcode".to_upper()` 会得到 `"ÜNïCODE"`。
 
@@ -199,7 +199,7 @@ try {
 
 ## 换行与空白
 
-按行处理文件时，行尾可能带有回车符 `\r`。调用 `trim()` 会一并去除两端的空白与回车符，通常已足够使用。如果需要显式匹配回车符，由于转义表不包含 `\r`，请写成 `"\u000D"`。
+按行处理文件时，行尾可能带有回车符 `\r`。调用 `trim()` 会一并去除两端的空白与回车符，通常已足够使用。如果需要显式匹配回车符，直接写成 `"\r"` 即可。
 
 ## 练习
 

@@ -28,7 +28,7 @@ console.print(helper(3))   // 6
 | 重命名 | 支持 `import { helper as h } from "./util.nf"`，此后本文件内仅使用 `h` |
 | 重复引用 | 同一文件被多条路径引入时仅执行一次 |
 | 循环引用 | 禁止循环 `import`，编译期报错；可将公共部分提取到第三个文件 |
-| 未使用检查 | 导入的标识符若在本文件中未被使用会触发编译错误（标准库十五个组名不参与此检查） |
+| 未使用检查 | 导入的标识符若在本文件中未被使用会触发编译错误（标准库十六个组名不参与此检查） |
 
 同一工程内的所有文件共享全局命名空间：不同文件中若出现同名定义，会触发编译错误（如 `'Pair' is already defined` 或 `redefinition of function 'make'`）；`import ... as` 仅修改本地别名，无法解决定义处重名。
 
@@ -58,7 +58,7 @@ export let count:int = 0     // 报：cannot export top-level 'let'; use 'export
 
 ## 标准库免导入
 
-以下十五个标准库组名在任何文件中均可直接使用，无需 `import`，也不能 `export`：`console`、`text`、`number`、`math`、`time`、`file`、`path`、`environment`、`regular_expression`、`json`、`bytes`、`net`、`http`、`process`、`thread`。
+以下十六个标准库组名在任何文件中均可直接使用，无需 `import`，也不能 `export`：`console`、`text`、`number`、`math`、`time`、`file`、`path`、`environment`、`regular_expression`、`json`、`bytes`、`net`、`http`、`process`、`thread`、`channel`。
 
 ## export shared（已废弃）
 
@@ -103,7 +103,7 @@ let p:greet.Pair = greet.make()
 console.print(p.left, greet.twice(21))
 ```
 
-引入包时，整个包被绑定到一个自定义标识符上，成员访问统一写作 `包名.成员`。该标识符不得与本文件已有标识符重名，也不能占用十五个标准库组名。包内部同样通过 `import shout from "libs/shout"` 引用其依赖；打包时依赖已内嵌至包文件中，使用方无需重复安装。
+引入包时，整个包被绑定到一个自定义标识符上，成员访问统一写作 `包名.成员`。该标识符不得与本文件已有标识符重名，也不能占用十六个标准库组名。包内部同样通过 `import shout from "libs/shout"` 引用其依赖；打包时依赖已内嵌至包文件中，使用方无需重复安装。
 
 包内只有通过 `export` 导出的成员对外可见；包对外的入口文件称为门面文件，按约定命名为 `<包名>.nf`。
 

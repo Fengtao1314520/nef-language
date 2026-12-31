@@ -26,9 +26,9 @@
 
 | 采样点 | 标识 | 触发时机 | 采集指标 | 核心判定门禁 |
 | :---: | :--- | :--- | :--- | :--- |
-| **点 1** | `T0`（`after_init`） | 进程启动、顶层一次性初始化完成、并执行 **1 轮预热（warm-up）** 之后 | 堆 8 列指标 + 5 类运行时活动句柄计数 + OS 进程总句柄数（`GetProcessHandleCount`） | 建立稳态基线；允许一次性线程缓冲/全局表完成首次惰性初始化 |
-| **点 2** | `T1`（`after_N_rounds`） | 在独立循环作用域内连续执行被测场景 **$N$ 轮**（默认 $N = 50$，压力用例 $N = 200$）之后、主流程退出之前 | 同 `T0` | **主泄漏门禁（增量归零）**：<br>1. `Δlive_blocks = T1.live_blocks - T0.live_blocks == 0`<br>2. `Δlive_bytes = T1.live_bytes - T0.live_bytes == 0`<br>3. `Δoversize_blocks == 0` 且 `Δoversize_bytes == 0`<br>4. 5 类运行时活动句柄计数 `Δactive[k] == 0`<br>5. OS 进程句柄增量 `Δos_handles <= 0`（对涉及 WinHTTP/WinSock 内部连接池缓存的用例，允许显式声明池上限白名单，但运行时活动句柄计数 `Δactive` 必须严格为 `0`） |
-| **点 3** | `T2`（`before_exit`） | `nef.release_top` 完成顶层所有权释放之后、`@exit` 调用 `ExitProcess` 之前（复用 `@heap_report` 时机） | 同 `T0`（含 8 列堆统计 + 5 类运行时句柄表剩余活动项） | **退出收口门禁（扣除白名单归零）**：<br>1. `T2.live_blocks - allowed_blocks == 0` 且 `T2.live_bytes - allowed_bytes == 0`<br>2. `T2.oversize_blocks == 0` 且 `T2.oversize_bytes == 0`<br>3. 5 类运行时活动句柄表剩余项严格为 `0`（`file_readers == 0, sockets == 0, procs == 0, threads == 0, http_streams == 0`） |
+| **点 1** | `T0`（`after_init`） | 进程启动、顶层一次性初始化完成、并执行 **1 轮预热（warm-up）** 之后 | 堆 8 列指标 + 5 类运行时活动句柄计数与 `channels` + OS 进程总句柄数（`GetProcessHandleCount`） | 建立稳态基线；允许一次性线程缓冲/全局表完成首次惰性初始化 |
+| **点 2** | `T1`（`after_N_rounds`） | 在独立循环作用域内连续执行被测场景 **$N$ 轮**（默认 $N = 50$，压力用例 $N = 200$）之后、主流程退出之前 | 同 `T0` | **主泄漏门禁（增量归零）**：<br>1. `Δlive_blocks = T1.live_blocks - T0.live_blocks == 0`<br>2. `Δlive_bytes = T1.live_bytes - T0.live_bytes == 0`<br>3. `Δoversize_blocks == 0` 且 `Δoversize_bytes == 0`<br>4. 5 类运行时活动句柄计数与 `channels` 的增量 `Δactive[k] == 0`、`Δchannels == 0`<br>5. OS 进程句柄增量 `Δos_handles <= 0`（对涉及 WinHTTP/WinSock 内部连接池缓存的用例，允许显式声明池上限白名单，但运行时活动句柄计数 `Δactive` 必须严格为 `0`） |
+| **点 3** | `T2`（`before_exit`） | `nef.release_top` 完成顶层所有权释放之后、`@exit` 调用 `ExitProcess` 之前（复用 `@heap_report` 时机） | 同 `T0`（含 8 列堆统计 + 5 类运行时句柄表剩余活动项与 `channels`） | **退出收口门禁（扣除白名单归零）**：<br>1. `T2.live_blocks - allowed_blocks == 0` 且 `T2.live_bytes - allowed_bytes == 0`<br>2. `T2.oversize_blocks == 0` 且 `T2.oversize_bytes == 0`<br>3. 5 类运行时活动句柄表剩余项严格为 `0`（`file_readers == 0, sockets == 0, procs == 0, threads == 0, http_streams == 0`），且 `channels == 0` |
 
 ### 采样点判定补充规则
 - **预热轮次的必要性**：首次 `@throw` 会触发 `@trace_build` 分配 512 B 线程调用栈缓冲；首次宽字符转换或借用表使用会惰性申请动态暂存块。将预热纳入 `T0` 之前，能确保 `T1 - T0` 严格衡量纯业务轮次净泄漏量。
@@ -92,7 +92,7 @@
       ```text
       leak live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n> channels=<n>
       ```
-   - 已在 `nef.main` 的 `nef.release_top` 之前插入 `@leak_sample`（由 `NEF_LEAK_SAMPLE=1` 开启），输出 `leak_pre <同样 10 字段>`，使顶层有意保留的对象在退出收口前仍可见：
+    - 已在 `nef.main` 的 `nef.release_top` 之前插入 `@leak_sample`（由 `NEF_LEAK_SAMPLE=1` 开启），输出 `leak_pre <同样 11 字段，含 channels=>`，使顶层有意保留的对象在退出清理前仍可见：
      ```text
      leak_pre live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n> channels=<n>
      ```

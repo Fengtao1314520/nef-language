@@ -16,7 +16,7 @@ npm install
 npm run package
 ```
 
-第一条命令会在仓库根目录生成 `nf.exe`（Windows x64），第二条会生成 `vscode/nef-1.0.0.vsix`（文件名中的版本号随扩展版本变化）。安装要求 VS Code 1.90 及以上版本。
+第一条命令会在仓库根目录生成 `nf.exe`（Windows x64），第二条会生成 `vscode/release/nef-1.1.0.vsix`（文件名中的版本号随扩展版本变化）。安装要求 VS Code 1.90 及以上版本。
 
 在 VS Code 的扩展面板中点击右上角的 `...`，选择“从 VSIX 安装”，然后选中生成的 `.vsix` 文件。安装完成后，你可以通过以下两种方式之一指定编译器位置。第一种是在设置中填写 `nf.path`，语言服务器与调试器都会使用该路径：
 

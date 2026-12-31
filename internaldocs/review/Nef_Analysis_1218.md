@@ -1,5 +1,7 @@
 # NEF 工程审查与 Windows 阶段收尾评估
 
+> 本文是 2026-12-18 的历史评审快照，正文保留当时口径；现行状态以 [Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 与 `release/v1.1.0/RELEASE.md` 为准。
+
 - **文档版本**：v2.4
 - **审查日期**：2026-12-18
 - **基线提交**：`c9a69e6`（2026-12-18 `fix P0 nf check command line`）

@@ -3,7 +3,7 @@
 - **文档日期**：2026-12-25
 - **对应评审文档**：[Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 第 4.3 节、第 4.5 节、第 5.2 节 `#14` 与 `#16`
 - **范围说明**：本文档冻结 `#14`（JSON 字段映射、可选字段、严格枚举、Schema 导出）与 `#16` 的**增量编译**部分。**FFI 原型明确剔除，不在本期范围内。**
-- **落地环境定位**：本机受限于无法运行临时编译的 `nef.exe`，本期开发与验证以**离线闭环 + Go 包级单测 / IR 结构断言**为主；真 `.exe` 往返 E2E 回归与大工程耗时基准并入非受限机 / CI 任务。
+- **落地环境定位（2026-12-25 当时基线）**：当时本机受限于无法运行临时编译的 `nef.exe`，本期开发与验证以**离线闭环 + Go 包级单测 / IR 结构断言**为主；真 `.exe` 往返 E2E 回归与大工程耗时基准并入非受限机 / CI 任务。这两项现已完成，见 `release/v1.1.0/RELEASE.md`。
 - **当前状态（2026-12-25）**：**`#14` 与 `#16`（增量编译部分）均已实现并通过 GitHub Actions `windows-latest`（`.github/workflows/ci.yml`）全绿验收**（含 `#14` 4 条真 `.exe` JSON 往返/严格枚举/Schema E2E 与 `#16` 21 模块冷热对比与产物一致性校验）；[056_json.md](../../site/stdlib/056_json.md) 与 [Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 已同步更新。
 
 ---
@@ -143,4 +143,4 @@ Schema 与运行期行为保持同源（同一份 `check.Facts` 中的 `JsonMeta
 
 1. **先做 `#14`**：lexer `@` token → parser/ast `Attr` → check 校验与 `JsonMeta` → lower `jsonread`/`jsonwrite` + 纯整数枚举校验 → Schema 生成器（`json.schema<T>()` + `nf schema`）→ 单测与文档。
 2. **再做 `#16`（增量编译）**：缓存 key/读写/失效判定 → 接入工程编译入口 → `--no-cache` 与 `nf clean` → 离线命中/失效/损坏回退单测。
-3. **真机验收**：后续在非受限机 / CI 上连同 `#V` 一并补跑 `#14` 真 `.exe` JSON 往返 E2E 与 `#16` 大工程构建耗时基准。
+3. **真机验收（已完成）**：当前 `main` 与 `windows-latest` CI 全绿，`#14` 真 `.exe` JSON 往返 E2E 与 `#16` 冷热对比均通过；本机 50 轮资源泄漏矩阵与通道矩阵通过，详见 `release/v1.1.0/RELEASE.md`。

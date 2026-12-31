@@ -176,3 +176,32 @@ for (i:int from 0 until @N@) {
 		t.Fatalf("递归交回的那一种今天按证不出来处理（每圈 %g 字节）", per)
 	}
 }
+
+// TestTryReturnWithLiteralCatchIsFreedByCaller: a static string literal returned from catch
+// must not make handsBackFresh unprovable. Otherwise the caller adds an RC reference that its
+// scope-exit teardown never releases, leaking one 64-byte block per round.
+func TestTryReturnWithLiteralCatchIsFreedByCaller(t *testing.T) {
+	t.Setenv("NEF_LEAK_REPORT", "1")
+	out, code := run(t, `
+method make_text():string {
+    try {
+        return "abc" + "def"
+    } catch (code, msg, at) {
+        return "x"
+    }
+}
+let total:int = 0
+for (i:int from 0 until 2) {
+    let p:string = make_text()
+    total = total + length(p)
+}
+console.print(total)
+`)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d:\n%s", code, out)
+	}
+	m := parseLeakFields(t, out)
+	if m["live_blocks"] != 0 || m["live_bytes"] != 0 {
+		t.Fatalf("try-return left heap residue: %v", m)
+	}
+}

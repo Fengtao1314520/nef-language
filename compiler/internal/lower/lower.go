@@ -2025,6 +2025,9 @@ func returnsProvablyNew(l *L, body []ast.Stmt) bool {
 // handsBackOne reports whether return expression `e` yields a uniquely owned heap allocation.
 func (l *L) handsBackOne(e ast.Expr, t check.Type) bool {
 	root := unwrappedConvert(e)
+	if staticText(root, t) {
+		return true // Static string literal: no additional RC holder is needed at the call site.
+	}
 	if l.f.IsFieldTaken(root) {
 		return true
 	}

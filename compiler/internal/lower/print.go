@@ -378,6 +378,9 @@ func buildPrint(l *L) {
 		{ir.KindThread, func() ir.Val {
 			return b.orNull(v, func() ir.Val { return b.strOf(desc, pdName) })
 		}},
+		{ir.KindChannel, func() ir.Val {
+			return b.orNull(v, func() ir.Val { return b.strOf(desc, pdName) })
+		}},
 	}
 	body := make([]ir.Label, len(cases))
 	for i, c := range cases {

@@ -2,7 +2,7 @@
 
 - **文档日期**：2026-12-24
 - **对应评审文档**：[Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 第 4.2 节、第 5.2 节 `#11`
-- **落地环境定位**：本规格卡已按 `#11` 落地并本机 50 轮实测通过：运行期 `NEF_LEAK_REPORT=1` 五类原子句柄计数、`@leak_sample` T1 采样、`nf test --leak-check` 双进程差分、JSON `leak` 字段及 `tests/leak/` 的 18 组 H0–H5 对照矩阵均已实现；仅 `stderr` / `NEF_LEAK_FILE` 定向输出未实施（当前统一写标准输出，由 `nf test` 独立捕获）。
+- **落地环境定位**：本规格卡已按 `#11` 落地并本机 50 轮实测通过：运行期 `NEF_LEAK_REPORT=1` 五类原子句柄计数与 `channels` 通道计数、`@leak_sample` T1 采样、`nf test --leak-check` 双进程差分、JSON `leak` 字段及 `tests/leak/` 的 18 组 H0–H5 对照矩阵均已实现；仅 `stderr` / `NEF_LEAK_FILE` 定向输出未实施（当前统一写标准输出，由 `nf test` 独立捕获）。
 - **核心目标**：把 NEF“无 GC + 编译期单一 `take` 所有权 + 确定性作用域销毁”的语言承诺，转化为**可重复、无误报、可证伪**的自动化测试门禁。
 
 ---
@@ -90,11 +90,11 @@
    - 已在 `.data` 落地 5 个 8 字节原子计数器（`activeFileReaders`, `activeSockets`, `activeProcs`, `activeThreads`, `activeHttpStreams`），由 `addActive` 等路径以原子增减维护，零堆分配、热路径开销极低。
    - 已新增环境变量触发的 `@leak_report`（由 `NEF_LEAK_REPORT=1` 开启，在 `@exit` 中紧接 `@heap_report` 后向标准输出输出 T2 单行结构化数据；`stderr` / `NEF_LEAK_FILE` 定向输出未实施）：
       ```text
-      leak live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n>
+      leak live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n> channels=<n>
       ```
    - 已在 `nef.main` 的 `nef.release_top` 之前插入 `@leak_sample`（由 `NEF_LEAK_SAMPLE=1` 开启），输出 `leak_pre <同样 10 字段>`，使顶层有意保留的对象在退出收口前仍可见：
      ```text
-     leak_pre live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n>
+     leak_pre live_blocks=<n> live_bytes=<n> oversize_blocks=<n> oversize_bytes=<n> file_readers=<n> sockets=<n> procs=<n> threads=<n> http_streams=<n> os_handles=<n> channels=<n>
      ```
    - 保持 `NEF_HEAP=1` 既有 8 列输出**完全不变**。
 2. **采样钩子（已落地，用于测试脚本的 `T0`/`T1` 采样）**：
@@ -118,7 +118,8 @@
           "procs": 0,
           "threads": 0,
           "http_streams": 0,
-          "os_handles": 0
+          "os_handles": 0,
+          "channels": 0
         },
         "retained_allowances": ["R1:trace_buf"],
         "passed": true

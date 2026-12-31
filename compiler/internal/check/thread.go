@@ -27,6 +27,8 @@ func crossThreadOK(t Type) bool {
 		return len(t.Args) == 1 && crossThreadOK(t.Args[0])
 	case Dict:
 		return len(t.Args) == 2 && crossThreadOK(t.Args[0]) && crossThreadOK(t.Args[1])
+	case Channel:
+		return len(t.Args) == 1 && crossThreadOK(t.Args[0])
 	}
 	return t.ByValue() && t.Kind != FuncVal
 }

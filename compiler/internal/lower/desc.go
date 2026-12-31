@@ -191,6 +191,19 @@ func (l *L) descOf(t check.Type) (ir.D, error) {
 			return 0, err
 		}
 		d().Elem = e
+	case check.Channel:
+		// Channel handles print their type name and carry the element descriptor for
+		// leftover element destruction when the last reference is released.
+		d().Kind = ir.KindChannel
+		d().Name = l.msg(t.String())
+		if len(t.Args) != 1 {
+			return 0, fmt.Errorf("internal compiler error: missing element type on %s", t)
+		}
+		e, err := l.descOf(t.Args[0])
+		if err != nil {
+			return 0, err
+		}
+		d().Elem = e
 	case check.Obj:
 		// Boxed `object` values inspect the 4-byte runtime type tag in the block header
 		// and look up the concrete descriptor in the program-wide tag table.

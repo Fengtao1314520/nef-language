@@ -170,13 +170,13 @@ func TestKeywordsAndReservedAreListed(t *testing.T) {
 		"list", "dict", "hashset", "Calendar", "length", "exit", "console", "text", "number", "math", "time",
 		"file", "path", "environment", "regular_expression", "json", "Json", "Bytes", "bytes", "Socket", "Listener",
 		"Response", "net", "http", "args", "Process", "process", "Thread", "thread",
-		"ProcessResult", "HttpStream", "FileReader"} {
+		"ProcessResult", "HttpStream", "FileReader", "Channel", "channel"} {
 		if !Reserved[w] {
 			t.Errorf("reserved-name table missing %s", w)
 		}
 	}
-	if len(Reserved) != 39 {
-		t.Errorf("reserved-name count should be 39, got %d", len(Reserved))
+	if len(Reserved) != 41 {
+		t.Errorf("reserved-name count should be 41, got %d", len(Reserved))
 	}
 }
 

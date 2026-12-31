@@ -46,9 +46,9 @@ type Member struct {
 // Bytes, Json, Socket, Listener, Process, Thread, and built-in Response types. stdMember
 // determines which members actually exist on a given receiver type.
 var stdMemberNames = []string{
-	"accept", "add", "add_all", "clear", "close", "contains", "difference", "ends_with",
+	"accept", "add", "add_all", "clear", "clone", "close", "contains", "difference", "ends_with",
 	"first", "get", "header", "header_all", "index_of", "insert_at", "intersect", "kind", "keys", "last", "last_index_of",
-	"pad_end", "pad_start", "peer_address", "read", "read_line", "recv_into", "remove", "remove_at", "repeat", "replace", "reverse",
+	"pad_end", "pad_start", "peer_address", "read", "read_line", "recv", "recv_into", "remove", "remove_at", "repeat", "replace", "reverse",
 	"send", "send_all", "set", "slice", "sort", "sort_by", "split", "starts_with", "take", "take_at", "to_base64", "to_boolean",
 	"to_bytes", "to_int", "to_json", "to_list", "to_float", "to_set", "to_text", "to_upper",
 	"to_lower", "trim", "trim_end", "trim_start", "union", "values", "number", "wait", "wait_timeout",
@@ -73,7 +73,7 @@ func MembersOn(receiver string, t Type, f *Facts) []Member {
 		return groupFunctions(receiver)
 	}
 	switch t.Kind {
-	case List, Dict, Set, Str, Bytes, Socket, Listener, Process, Thread, HttpStream, FileReader:
+	case List, Dict, Set, Str, Bytes, Socket, Listener, Process, Thread, HttpStream, FileReader, Channel:
 		out := make([]Member, 0, len(stdMemberNames))
 		for _, name := range stdMemberNames {
 			mm := stdMember(t, name)
@@ -254,6 +254,9 @@ func StdSignature(dotName string) string {
 	sg, ok := stdFuncs[dotName]
 	if ok {
 		if sg.typeArg {
+			if dotName == "channel.new" {
+				return SigText(dotName+"<T>", dotName, sg.params, Type{Kind: Channel, Name: "Channel", Args: []Type{Type{Kind: ErrT, Name: "T"}}}, sg.vararg)
+			}
 			return SigText(dotName+"<T>", dotName, sg.params, Type{Kind: ErrT}, sg.vararg) + ": T"
 		}
 		return SigText(dotName, dotName, sg.params, sg.ret, sg.vararg)
@@ -270,7 +273,7 @@ func StdSignature(dotName string) string {
 	}
 	t := Type{Kind: k, Name: group}
 	switch k {
-	case List, Set:
+	case List, Set, Channel:
 		t.Args = []Type{placeholderType(group, 0)}
 	case Dict:
 		t.Args = []Type{placeholderType(group, 0), placeholderType(group, 1)}
@@ -298,7 +301,7 @@ func StdParameters(dotName string) []string {
 	}
 	t := Type{Kind: k, Name: group}
 	switch k {
-	case List, Set:
+	case List, Set, Channel:
 		t.Args = []Type{placeholderType(group, 0)}
 	case Dict:
 		t.Args = []Type{placeholderType(group, 0), placeholderType(group, 1)}
@@ -312,7 +315,7 @@ func StdParameters(dotName string) []string {
 
 // kindOfGroup maps a built-in receiver group name (such as "list" or "string") to its Kind.
 func kindOfGroup(group string) (Kind, bool) {
-	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream, FileReader} {
+	for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream, FileReader, Channel} {
 		if containerGroup(k) == group {
 			return k, true
 		}

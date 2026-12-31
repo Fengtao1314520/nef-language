@@ -145,7 +145,8 @@ export default defineConfig({
             { text: '读写 JSON', link: '/stdlib/056_json' },
             { text: 'TCP 套接字', link: '/stdlib/057_net' },
             { text: 'HTTP 客户端', link: '/stdlib/058_http' },
-            { text: '线程', link: '/stdlib/067_thread' }
+            { text: '线程', link: '/stdlib/067_thread' },
+            { text: '通道', link: '/stdlib/069_channel' }
           ]
         }
       ],

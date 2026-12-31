@@ -564,6 +564,14 @@ func Build() Blob {
 	b.routine("@thread_join", threadJoin)
 	b.routine("@thread_number", threadNumber)
 	b.routine("@thread_wait_timeout", threadWaitTimeout)
+	// The `channel` tier: generational handle table with one SRWLOCK and two condition
+	// variables per bounded channel. All dependencies (@alloc/@buf_ensure/@throw) are above.
+	b.routine("@chan_new", channelNew)
+	b.routine("@chan_clone", channelClone)
+	b.routine("@chan_send", channelSend)
+	b.routine("@chan_recv", channelRecv)
+	b.routine("@chan_close", channelClose)
+	b.routine("@chan_release", channelRelease)
 	code, refs := b.finish()
 
 	data, at := dataBytes()
@@ -610,6 +618,9 @@ var imports = groupImports(
 		// one to choose which ends the child inherits. Appended here so earlier kernel32 slot
 		// numbers do not move.
 		"CreatePipe", "SetHandleInformation",
+		// The `channel` group: Win32 condition variables for bounded send/recv blocking.
+		"InitializeConditionVariable", "SleepConditionVariableSRW",
+		"WakeConditionVariable", "WakeAllConditionVariable",
 	),
 	// The network layer: winsock startup and teardown, plus the seventeen names the `net` group asks for, nineteen names in total.
 	// InetPtonW writes the listen bind address as IPv4 dotted decimal, getpeername looks up the peer address for a socket.
@@ -1077,6 +1088,7 @@ func dataBytes() ([]byte, map[string]int) {
 	put("sLeakThreads", []byte(" threads="))
 	put("sLeakHttpStreams", []byte(" http_streams="))
 	put("sLeakOSHandles", []byte(" os_handles="))
+	put("sLeakChannels", []byte(" channels="))
 	// sOOM uses a different shape: @throw receives a message that is a string object (byte count + code-point count
 	// + RC slot + UTF-8), not raw bytes, so this one must carry the header itself.
 	// The entries above all call @write directly with lengths hardcoded in the instructions, which is why raw bytes fit.
@@ -1138,6 +1150,7 @@ func dataBytes() ([]byte, map[string]int) {
 	deflateData(put)
 	procData(put)
 	threadData(put)
+	channelData(put)
 	// Blocks too large for the biggest bin. They cannot join freeHeads (the class ceiling
 	// stops at 512 KiB), so they live on their own single list, first fit. Without this
 	// list every large allocation grew the arena forever: a loop reading a 1 MB file
@@ -1859,6 +1872,11 @@ func emitLeakReport(b *rt, envCell, headCell string) {
 	a.MovImm(x64.RDX, int64(len(" os_handles=")))
 	b.call("@write")
 	a.MovZX32(x64.RCX, x64.RBP, -8)
+	b.call("@put_int")
+	b.leaCell(x64.RCX, "sLeakChannels")
+	a.MovImm(x64.RDX, int64(len(" channels=")))
+	b.call("@write")
+	b.loadCell(x64.RCX, "activeChannels")
 	b.call("@put_int")
 	b.call("@put_nl")
 

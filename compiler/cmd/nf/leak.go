@@ -35,6 +35,7 @@ type leakSnapshot struct {
 	Threads        int64 `json:"threads"`
 	HttpStreams    int64 `json:"http_streams"`
 	OSHandles      int64 `json:"os_handles"`
+	Channels       int64 `json:"channels"`
 }
 
 // leakDelta summarizes the differential check between baseline (T0) and workload (T1).
@@ -49,6 +50,7 @@ type leakDelta struct {
 	DeltaThreads        int64 `json:"delta_threads"`
 	DeltaHttpStreams    int64 `json:"delta_http_streams"`
 	DeltaOSHandles      int64 `json:"delta_os_handles"`
+	DeltaChannels       int64 `json:"delta_channels"`
 	Passed              bool  `json:"passed"`
 }
 
@@ -116,6 +118,8 @@ func parseLeakLinePrefix(out, prefix string) (leakSnapshot, bool, error) {
 				snap.HttpStreams = n
 			case "os_handles":
 				snap.OSHandles = n
+			case "channels":
+				snap.Channels = n
 			}
 		}
 		return snap, true, nil
@@ -137,6 +141,7 @@ func diffLeakSnapshots(base, work leakSnapshot) leakDelta {
 		DeltaThreads:        work.Threads - base.Threads,
 		DeltaHttpStreams:    work.HttpStreams - base.HttpStreams,
 		DeltaOSHandles:      work.OSHandles - base.OSHandles,
+		DeltaChannels:       work.Channels - base.Channels,
 	}
 	d.Passed = d.DeltaLiveBlocks <= 0 &&
 		d.DeltaLiveBytes <= 0 &&
@@ -146,7 +151,8 @@ func diffLeakSnapshots(base, work leakSnapshot) leakDelta {
 		d.DeltaSockets <= 0 &&
 		d.DeltaProcs <= 0 &&
 		d.DeltaThreads <= 0 &&
-		d.DeltaHttpStreams <= 0
+		d.DeltaHttpStreams <= 0 &&
+		d.DeltaChannels <= 0
 	return d
 }
 
@@ -175,6 +181,7 @@ func evaluateLeakCheck(t0, t1, t2 leakSnapshot, t0OK, t1OK, t2OK bool) leakCheck
 			"threads":      t1.Threads - t0.Threads,
 			"http_streams": t1.HttpStreams - t0.HttpStreams,
 			"os_handles":   t1.OSHandles - t0.OSHandles,
+			"channels":     t1.Channels - t0.Channels,
 		},
 		RetainedAllowances: make([]string, 0, 2),
 	}
@@ -194,7 +201,7 @@ func evaluateLeakCheck(t0, t1, t2 leakSnapshot, t0OK, t1OK, t2OK bool) leakCheck
 		res.RetainedAllowances = append(res.RetainedAllowances, "R2:catch_msg")
 	}
 	t2Clean := t2.FileReaders == 0 && t2.Sockets == 0 && t2.Procs == 0 &&
-		t2.Threads == 0 && t2.HttpStreams == 0 &&
+		t2.Threads == 0 && t2.HttpStreams == 0 && t2.Channels == 0 &&
 		t2.OversizeBlocks == 0 && t2.OversizeBytes == 0 &&
 		t2.LiveBlocks <= allowedRetainedBlocks && t2.LiveBytes <= allowedRetainedBytes
 	res.Passed = d.Passed && t2Clean

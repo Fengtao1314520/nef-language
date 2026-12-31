@@ -506,6 +506,50 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@thread_wait_timeout", Args: []ir.Val{recv, ms},
 			FT: []ir.T{ir.TInt, ir.TInt}, RT: ir.TInt})
 		return d, t, nil
+	case "channel.clone":
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@chan_clone", Args: []ir.Val{recv},
+			FT: []ir.T{ir.TInt}, RT: ir.TInt})
+		return d, t, nil
+	case "channel.send":
+		// The element is handed over to the channel; keep it guarded across the call
+		// so an exception (closed channel) or OOM releases it exactly once.
+		sendOuter, sendFrom := c.openWindow()
+		v, vt, err := c.expr(x.Args[0])
+		if err != nil {
+			return nil, t, err
+		}
+		v, err = c.cellValue(v, vt, x.Args[0])
+		if err != nil {
+			return nil, t, err
+		}
+		c.shareText(v, x.Args[0], vt)
+		guard, guarded := c.pushTakeGuard(v, vt)
+		c.closeWindow(sendOuter, sendFrom, v, guard)
+		c.f.Emit(&ir.Call{Fn: "@chan_send", Args: []ir.Val{recv, c.bitsOf(guard, vt)},
+			FT: []ir.T{ir.TInt, ir.TInt}})
+		if guarded {
+			c.f.Emit(&ir.Mov{D: guard, S: ir.K(0), T: ir.TInt})
+		}
+		return nil, t, nil
+	case "channel.recv":
+		var elem check.Type
+		if len(rt.Args) > 0 {
+			elem = rt.Args[0]
+		}
+		d := c.f.Temp()
+		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@chan_recv", Args: []ir.Val{recv},
+			FT: []ir.T{ir.TInt}, RT: ir.TInt})
+		if c.rt(elem) == ir.TFlt {
+			f := c.f.Temp()
+			c.f.Emit(&ir.Mov{D: f, S: d, T: ir.TFlt})
+			return f, t, nil
+		}
+		return d, t, nil
+	case "channel.close":
+		// Idempotent close; keep recv so scope-exit cleanup still releases the refCount.
+		c.f.Emit(&ir.Call{Fn: "@chan_close", Args: []ir.Val{recv}, FT: []ir.T{ir.TInt}})
+		return nil, t, nil
 	case "process.wait":
 		d := c.f.Temp()
 		c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@proc_wait", Args: []ir.Val{recv},
@@ -613,6 +657,34 @@ func (c *fc) stdContainer(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val,
 	}
 	_ = rt
 	return nil, t, fmt.Errorf("unsupported standard library call %s in backend", ref.Std)
+}
+
+// channelNew lowers `channel.new<T>(cap)`. The element descriptor and destructor
+// function are handed to @chan_new so leftover elements are destroyed when the
+// last channel reference is released. Plain value types need neither.
+func (c *fc) channelNew(x *ast.Call, ref check.CallRef, t check.Type) (ir.Val, check.Type, error) {
+	capVal, _, err := c.expr(x.Args[0])
+	if err != nil {
+		return nil, t, err
+	}
+	elem := ref.Type
+	var desc ir.Val = ir.K(0)
+	var destroy ir.Val = ir.K(0)
+	if elem.Kind == check.Str {
+		destroy = ir.Fn("@free_guarded")
+	} else if reclaimable(elem) {
+		d, err := c.l.descOf(elem)
+		if err != nil {
+			return nil, t, err
+		}
+		desc = ir.D(d)
+		destroy = ir.Fn(destroyFn)
+	}
+	d := c.f.Temp()
+	c.f.Emit(&ir.Call{D: d, HasD: true, Fn: "@chan_new",
+		Args: []ir.Val{capVal, desc, destroy},
+		FT:   []ir.T{ir.TInt, ir.TInt, ir.TInt}, RT: ir.TInt})
+	return d, t, nil
 }
 
 // mapStore lowers dictionary/set insertion (`d[k] = v`, `d.set(k, v)`, `s.add(k)`):

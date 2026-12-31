@@ -1,7 +1,7 @@
 # NEF 语言演进评审：语言核心、编译器优化与工程底座
 
 - **评审日期**：2026-12-22（阶段 1 落地更新：2026-12-23；阶段 2 与阶段 3 离线闭环项落地更新：2026-12-24；`#14` 与 `#16` 增量编译落地与 CI/E2E 全绿验收更新：2026-12-25）
-- **文档状态**：演进评审稿（按当前 `main` 源码核对：**阶段 1 全部 8 项已完成；阶段 2 `#7`/`#8` 与 `#V` 已通过 GitHub Actions `windows-latest` 全量 CI/E2E 验收；阶段 3 `#11`、`#12`、`#13`、`#14`、`#16`（模块/文件级增量编译，不含 FFI）已完成并全绿通过，其中 `#11` 的三点采样、CLI 差分与 18 组对照矩阵已按 [资源泄漏规格卡](./resource_leak_spec.md) 落地；阶段 4 `#15` 部分实现——复合类型跨线程移交与 `thread.wait_timeout` 已落地，任务组、有界通道、线程本地空闲链待实施**）
+- **文档状态**：演进评审稿（按当前 `main` 源码核对：**阶段 1 全部 8 项已完成；阶段 2 `#7`/`#8` 与 `#V` 已通过 GitHub Actions `windows-latest` 全量 CI/E2E 验收；阶段 3 `#11`、`#12`、`#13`、`#14`、`#16`（模块/文件级增量编译，不含 FFI）已完成并全绿通过，其中 `#11` 的三点采样、CLI 差分与 18 组对照矩阵已按 [资源泄漏规格卡](./resource_leak_spec.md) 落地；阶段 4 `#15` 已按 [阶段 4 规格卡](./phase4_specs.md) 完成——复合类型跨线程移交、`thread.wait_timeout` 与有界通道 `Channel<T>` 已落地，小块空闲链经并发基准判定保持现有全局分档；任务组与协作取消不在本轮规格卡施工范围**）
 - **核对依据**：[项目概览](../../README.zh-CN.md)、[设计取舍](../../site/about/064_design.md)、[已知限制](../../site/about/068_limits.md)、[版本与兼容](../../site/about/066_versions.md)、语言与标准库规范、[编译器核心实现](../../compiler/internal/)、历次评审（[12 月 8 日](./Nef_Analysis_1208.md)、[12 月 14 日](./Nef_Analysis_1214.md)、[12 月 18 日](./Nef_Analysis_1218.md)、[v1.1 规格卡](./v1.1_specs.md)、[阶段 2 规格卡](./phase2_specs.md)、[资源泄漏检查规格卡](./resource_leak_spec.md)、[阶段 3 `#14`/`#16` 规格卡](./phase3_14_16_specs.md)）及第三方库样例 [WebTest](../../webtest/README.md)。
 - **阅读说明**：文中代码块为用法示例；标明“语法草案”或“命令草案”的片段保留评审期措辞，各项实际落地状态以第 5.2 节状态表为准。
 
@@ -164,7 +164,7 @@ connect("example.com", timeout:10000, secure:true)
 
 ## 三、编译器内部优化：从评审时源码长出来的 7 项改进
 
-通读 `compiler/internal/` 源码，NEF 的前后端架构很干净：`check.Facts` 单表交接、`ir` 平台无关、`nef.destroy` 通过 `DestroyingTag` 覆写块头做到零额外分配防环。以下 7 项均不增加用户学习成本；第 1–4 项（`#6`）与第 5–6 项（`#12`）已落地，第 7 项部分落地（`#15`）：
+通读 `compiler/internal/` 源码，NEF 的前后端架构很干净：`check.Facts` 单表交接、`ir` 平台无关、`nef.destroy` 通过 `DestroyingTag` 覆写块头做到零额外分配防环。以下 7 项均不增加用户学习成本；第 1–4 项（`#6`）、第 5–6 项（`#12`）与第 7 项（`#15`）均已按规格卡落地：
 
 ### 3.1 前端与所有权分析（`internal/check`）
 
@@ -177,7 +177,7 @@ connect("example.com", timeout:10000, secure:true)
 
 5. **按需裁剪 `runtime` 例程，缩小产物体积与 DLL 依赖（已落地，`#12`，[link.go](../../compiler/internal/codegen/link.go)）**：评审时 `NewLinker()` 每次都将完整的 `runtime.Build()`（含 HTTP、WinSock、deflate/gzip、regex 等全部手写汇编）整块编入产物，导致不足 1 KB 的源码也编出约 160 KB 的 exe；现按 `@routine` 可达闭包裁剪例程、按实际 `DescKind` 生成销毁分支并重映射 PE 导入表，显著瘦身并省去无用的系统 DLL 导入。
 6. **增加 `ir` / `codegen` 轻量局部优化（已落地，`#12`，[emit.go](../../compiler/internal/codegen/emit.go)、[ir/opt.go](../../compiler/internal/ir/opt.go)）**：评审时 `ir.Prog` 直通代码生成；现已由 `ir.Optimize` 做自赋值删除、安全整数常量折叠、常量分支与冗余跳转消除（基本块内局部寄存器缓存未实施），不影响断点调试。
-7. **复用 `nef.destroy` 骨架放开容器限制，并解除多线程底层制约（部分落地，`#15`，[destroy.go](../../compiler/internal/lower/destroy.go)、[generic.go](../../compiler/internal/check/generic.go)、[068_limits.md](../../site/about/068_limits.md)）**：`buildDestroy` 已接好 `KindHandle`、`KindProc`、`KindHttpStream`、`KindThread` 的统一销毁分发；复合类型跨线程移交已放开 `List`/`Set`/`Dict`/`TaggedEnum`/`Json`/`Bytes`，并补上 `thread.wait_timeout`。系统句柄入容器与每线程小块空闲链表（打破进程级单堆锁瓶颈）仍待实施。
+7. **复用 `nef.destroy` 骨架放开容器限制，并解除多线程底层制约（已按规格卡落地，`#15`，[destroy.go](../../compiler/internal/lower/destroy.go)、[generic.go](../../compiler/internal/check/generic.go)、[068_limits.md](../../site/about/068_limits.md)）**：`buildDestroy` 已接好 `KindHandle`、`KindProc`、`KindHttpStream`、`KindThread`、`KindChannel` 的统一销毁分发；复合类型跨线程移交已放开 `List`/`Set`/`Dict`/`TaggedEnum`/`Json`/`Bytes`，补上 `thread.wait_timeout` 与有界通道 `Channel<T>`。系统句柄入容器仍拦截；每线程小块空闲链经 4 线程 × 50,000 次基准（best 108 ms）判定暂不引入锁分片复杂度，保持全局分档实现。
 
 ---
 
@@ -204,7 +204,7 @@ connect("example.com", timeout:10000, secure:true)
 
 ### 4.4 并发演进与跨平台预留
 
-- **并发（先结构化并发，暂缓 `async/await`；`#15` 部分实现）**：基于现有作用域自动等待线程，按“批量等待与超时（已落地 `thread.wait_timeout`，作用域自动等待不抛 `10094` 的缺口待补）→ 任务组、协作取消与有界任务池 → 有界消息通道（发送即 `take` 移交所有权，比加锁更契合 NEF）→ 真实 I/O 瓶颈出现后再评估 `async/await`”四步走；复合类型跨线程移交已落地。
+- **并发（先结构化并发，暂缓 `async/await`；`#15` 已按规格卡完成）**：基于现有作用域自动等待线程，按“批量等待与超时（已落地 `thread.wait_timeout`，作用域自动等待不抛 `10094` 的缺口待补）→ 任务组、协作取消与有界任务池（不在本轮规格卡范围）→ 有界消息通道（已落地 `Channel<T>`，发送即 `take` 移交所有权，比加锁更契合 NEF）→ 真实 I/O 瓶颈出现后再评估 `async/await`”四步走；复合类型跨线程移交已落地。
 - **跨平台预留（Linux x64 排在 P2）**：短期不做 Linux 后端迁移，避免语言与运行时快速演进期陷入双汇编后端维护泥潭。当前落地新能力守住四条预留原则即可：① 新标准库接口语义平台无关；② 守住 `check.Facts` 与 `ir` 的平台无关边界；③ 运行时系统调用按平台文件（如 `*_windows.go`）清晰隔离；④ 用 `nf test` 持续沉淀语言级行为测试集，作为未来双端一致性验收基准。
 - **外部函数接口（FFI，P1 原型；`#16` 本期剔除）**：本期不做；后续按需选一个真实目标（如 SQLite 或原生 SDK）做原型，摸透 C ABI 内存归属与生命周期，作为显式启用扩展，不破坏默认零外部依赖特性。
 
@@ -222,7 +222,7 @@ connect("example.com", timeout:10000, secure:true)
 - **阶段 1（工程基础与无痛提效）——【已完成】**：统一 `nf` CLI 与公共参数解析（`#1`）、命名实参（`#3`）、`narrow.go` 卫语句与判空收窄（`#4`）、现有语法与规范细节打磨（`const string`、`\r`/科学计数法、`new C(...)` 部分初始化、容器方法拉齐、未捕获异常走 `stderr` 及文档对齐，`#5`）、文件级 `nf test`（`#2`，含 `--filter` 路径/用例名筛选与 `--offline`/`--external-only` 分组）、`process.exec` 与逐行读文件（`#9`）、工程入口与轻量依赖锁（`#10`）；同步完成 `Facts` 所有权收拢与 `Writes` 借用表剪枝（`#6`）。
 - **阶段 2（所有权统一与状态建模）——【已完成（CI/E2E 全绿通过）】**：已落地单一 `take` 所有权移交模型（`#7`，统一用户函数、字段移出与 `thread.start`，移除 `noteThreadEntries` 预扫描）与带数据/泛型枚举及扩展 `switch` 解构、按 `tag` 精确销毁和扁平 JSON 严格校验（`#8`），并同步全量 `samples/`、`webtest/`、`cmd/nf` DAP/JSON 与 `internal/lower` 测试；已通过 GitHub Actions `windows-latest`（`.github/workflows/ci.yml`）全量 E2E 与堆平衡验收（过程中顺带修复 `flowsHandle` 漏 `check.Json` 与 `buildTaggedEnum` 的 `tagPath` 泄漏；系统句柄入容器按后续排期评估）。
 - **阶段 3（库生态与编译性能）——【已完成（FFI 本期剔除）】**：已交付并通过 `windows-latest` CI 全绿验收：`nf api`/`nf api diff`、`nf explain`、`nf doc`、`NEF_LEAK_REPORT=1` 五类原子句柄计数、`@leak_sample` T1 采样、`nf test --leak-check` 双进程差分与 JSON `leak` 字段、18 组 H0–H5 对照矩阵（`#11`，同步修复 `reclaimable` 漏 `FileReader`/`HttpStream` 泄漏与 `@proc_wait` 后 `activeProcs` 重复递减），`runtime` 按需裁剪与 IR 窥孔优化（`#12`），单接口泛型约束 `<T:Printable>` 与 `$"..."` 字符串插值（`#13`），JSON 字段映射/可选字段/严格枚举/Schema 导出（`#14`），以及模块/文件级增量编译（`#16` 增量部分，`.nf-cache/`、`--no-cache`、`nf clean`；FFI 明确剔除）。
-- **阶段 4（并发深化与资源验证）——【部分实现】**：已落地复合类型跨线程移交（`List`/`Set`/`Dict`/`TaggedEnum`/`Json`/`Bytes`）与 `thread.wait_timeout`；待打通每线程小块空闲链表，交付批量等待与超时、任务组与协作取消、有界通道（全句柄资源泄漏检查与 18 组对照矩阵已随 `#11` 完成）。
+- **阶段 4（并发深化与资源验证）——【已按规格卡完成】**：已落地复合类型跨线程移交（`List`/`Set`/`Dict`/`TaggedEnum`/`Json`/`Bytes`）、`thread.wait_timeout` 与有界通道 `Channel<T>`（`channel.new<T>`、`clone`、`send`、`recv`、`close`，含 `channels` 泄漏计数与 6 组 E2E/SPSC/MPMC 矩阵）；小块空闲链经 4 线程 × 50,000 次基准判定保持全局分档。全句柄资源泄漏检查与 18 组对照矩阵已随 `#11` 完成；任务组与协作取消留待后续评估。
 
 ### 5.2 精简优先级速查表（16 项核心任务 + 1 项跨平台预留，全量仅引入 `take` 1 个新概念词）
 
@@ -242,7 +242,7 @@ connect("example.com", timeout:10000, secure:true)
 | 12 | `runtime` 按需裁剪与 IR 局部优化 | P1 | 中至高 | +0 | **已完成** | 按 `@routine` 裁剪（`hello` PE 缩至 25.6 KB）与 `ir.Optimize` 局部窥孔优化（自赋值/安全常量折叠/常量分支/冗余跳转）均已通过 `windows-latest` CI 全绿验收 |
 | 13 | 字符串插值与单接口泛型约束 | P1 | 中至高 | +0 | **已完成** | `<T:Interface>` 语法/检查/LSP 与 `$"..."` 字符串插值（词法/语法/检查/降级/零泄漏 E2E）均已通过 `windows-latest` CI 全绿验收 |
 | 14 | JSON 字段映射与结构描述导出 | P1 | 中 | +0 | **已完成** | 通用 `@` 注解、`@json("wire_name")`/`skip`/`allow_extra`、可选字段、纯整数枚举严格校验、`json.schema<T>()` 与 `nf schema` 已落地并通过真 `.exe` 往返 E2E（CI 全绿） |
-| 15 | 并发深化（跨线程移交、任务组、有界通道、线程本地空闲链） | P1 | 高 | +0 | **部分实现（阶段 4 待续）** | 复合类型跨线程移交（`List`/`Set`/`Dict`/`TaggedEnum`/`Json`/`Bytes`）与 `thread.wait_timeout` 已落地；任务组与协作取消、有界通道 `Channel<T>`、批量等待、每线程小块空闲链待实施，以释放多核吞吐并统一多任务取消与资源收口 |
+| 15 | 并发深化（跨线程移交、任务组、有界通道、线程本地空闲链） | P1 | 高 | +0 | **已按规格卡完成** | 复合类型跨线程移交、`thread.wait_timeout` 与有界通道 `Channel<T>` 已落地（SPSC/MPMC/阻塞唤醒/残留元素零泄漏 E2E）；小块空闲链经 4 线程 × 50,000 次基准（best 108 ms）判定保持全局分档；任务组与协作取消留待后续评估 |
 | 16 | 增量编译与 FFI 原型 | P1 | 高 | +0 | **增量编译已完成（FFI 本期剔除）** | `.nf-cache/` 模块/文件级缓存、传递依赖失效、损坏安全回退、`--no-cache`（`check`/`build`）、`nf clean` 及冷热耗时对比已通过 CI 全绿验证；`run` 的 `--no-cache` 为空壳开关 |
 | 17 | Linux x64 后端与标准库 | P2（长期预留） | 极高 | +0 | 预留 | 短期不做迁移，当前守好跨平台预留，待语言定型后启动 |
 

@@ -95,6 +95,8 @@ const (
 	HttpStream
 	// FileReader is a runtime table handle owning one streaming file line reader.
 	FileReader
+	// Channel is `Channel<T>`, a bounded channel handle with atomic reference counting.
+	Channel
 	// FuncVal is a first-class function value type `fn(T1, T2): Ret`. Args[0] holds Ret
 	// (NoRet for void), followed by parameter types Args[1:].
 	FuncVal
@@ -140,6 +142,8 @@ func (k Kind) String() string {
 		return "HttpStream"
 	case FileReader:
 		return "FileReader"
+	case Channel:
+		return "Channel"
 	case NoRet:
 		return "void"
 	case FuncVal:
@@ -176,6 +180,11 @@ func (t Type) String() string {
 			return "Thread"
 		}
 		return "Thread<" + t.Args[0].String() + ">"
+	case Channel:
+		if len(t.Args) == 0 {
+			return "Channel"
+		}
+		return "Channel<" + t.Args[0].String() + ">"
 	case Struct, Class, Iface, Enum, TaggedEnum:
 		if len(t.Args) > 0 {
 			return instanceDisplay(t.Name, t.Args)
@@ -260,6 +269,11 @@ func (t Type) Key() string {
 			return "Thread"
 		}
 		return "Thread<" + t.Args[0].Key() + ">"
+	case Channel:
+		if len(t.Args) == 0 {
+			return "Channel"
+		}
+		return "Channel<" + t.Args[0].Key() + ">"
 	case FuncVal:
 		out := "fn("
 		for i, p := range t.Args[1:] {
@@ -285,11 +299,11 @@ func (t Type) Key() string {
 }
 
 // IsSystemHandle reports whether k is an OS/runtime resource handle (`Socket`, `Listener`,
-// `Process`, `Thread`, `HttpStream`) with single-owner release semantics that cannot be boxed,
-// hashed, or stored in containers.
+// `Process`, `Thread`, `HttpStream`, `FileReader`, `Channel`) with single-owner release
+// semantics that cannot be boxed, hashed, or stored in containers.
 func IsSystemHandle(k Kind) bool {
 	switch k {
-	case Socket, Listener, Process, Thread, HttpStream, FileReader:
+	case Socket, Listener, Process, Thread, HttpStream, FileReader, Channel:
 		return true
 	}
 	return false
@@ -355,7 +369,7 @@ func (t Type) HasFuncInside() bool {
 // Nullable reports whether t is a reference or handle type that may hold `null`.
 func (t Type) Nullable() bool {
 	switch t.Kind {
-	case Str, Obj, Class, Iface, TaggedEnum, List, Dict, Set, Json, Bytes, Socket, Listener, Process, Thread, HttpStream, FileReader:
+	case Str, Obj, Class, Iface, TaggedEnum, List, Dict, Set, Json, Bytes, Socket, Listener, Process, Thread, HttpStream, FileReader, Channel:
 		return true
 	}
 	return false
@@ -1690,7 +1704,7 @@ func mergeParamSets(a, b map[string]bool) map[string]bool {
 // refuseForeign recursively checks whether t references a type belonging to another package.
 func (c *Checker) refuseForeign(t Type, root string, at ast.Pos) {
 	switch t.Kind {
-	case List, Dict, Set:
+	case List, Dict, Set, Channel:
 		for _, a := range t.Args {
 			c.refuseForeign(a, root, at)
 		}
@@ -2017,6 +2031,14 @@ func (c *Checker) resolveType(t ast.Type, where ast.Pos) Type {
 		arg := c.resolveType(nt.Args[0], nt.Where())
 		c.checkThreadArg(arg, nt.Where())
 		return Type{Kind: Thread, Name: nt.Name, Args: []Type{arg}}
+	case "Channel":
+		if len(nt.Args) != 1 {
+			c.fail(nt.Where(), "'%s' expects %d type argument(s), got %d", nt.Name, 1, len(nt.Args))
+			return errType
+		}
+		arg := c.resolveType(nt.Args[0], nt.Where())
+		c.checkThreadArg(arg, nt.Where())
+		return Type{Kind: Channel, Name: nt.Name, Args: []Type{arg}}
 	case "list", "dict", "hashset":
 		want := 1
 		kind := List

@@ -46,6 +46,7 @@ var siteParamShapes = map[string][]string{
 	"057_net.md":                {"net", "socket", "listener", "bytes"},
 	"058_http.md":               {"http"},
 	"067_thread.md":             {"thread"},
+	"069_channel.md":            {"channel"},
 }
 
 // siteArgNames recognizes whether the segment in parentheses looks like "parameter names":

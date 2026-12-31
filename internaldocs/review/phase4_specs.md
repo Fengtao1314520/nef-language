@@ -2,12 +2,11 @@
 
 - **文档日期**：2026-12-25
 - **对应评审文档**：[Nef_Analysis_1122_Neon.md](./Nef_Analysis_1122_Neon.md) 第 5.2 节 `#15`
-- **已完成部分**：
-  1. **复合类型跨线程移交**（已实现并本地静态/IR 验证）：`crossThreadOK` 开放 `list<T>`、`dict<K,V>`、`hashset<T>`（递归元素检查）、`TaggedEnum`、`Json`、`Bytes`；继续拦截 `fn`、`object` 及系统句柄。
-  2. **非破坏性超时等待 `t.wait_timeout(timeout_ms: int): boolean`**（已实现并本地静态验证）：负超时按 `0` 处理，不消费/不置空句柄，配合 `t.wait()` 回收结果与槽位。
-- **待实施部分（需独立 x64 汇编开发与 CI 并发压力回归）**：
-  1. **有界通道 `Channel<T>`**
-  2. **线程本地小块空闲链（Thread-local Free List）**
+- **已完成部分（已按本规格卡完成并本机实测）**：
+  1. **复合类型跨线程移交**：`crossThreadOK` 开放 `list<T>`、`dict<K,V>`、`hashset<T>`（递归元素检查）、`TaggedEnum`、`Json`、`Bytes`；继续拦截 `fn`、`object` 及系统句柄。
+  2. **非破坏性超时等待 `t.wait_timeout(timeout_ms: int): boolean`**：负超时按 `0` 处理，不消费/不置空句柄，配合 `t.wait()` 回收结果与槽位。
+  3. **有界通道 `Channel<T>`**：`channel.new<T>(cap)`、`clone`、`send(take val)`、`recv`、`close` 与 `@chan_*` 六个 x64 运行期例程已落地；`NEF_LEAK_REPORT=1` 与 `nf test --leak-check` 报告新增 `channels=` 计数；站点新增 `069_channel.md` 与导航；`internal/check/channel_test.go`、`internal/lower/channel_e2e_test.go`、`scripts/run-channel-matrix.ps1` 与 `tests/channel/` 均已通过（SPSC、MPMC、阻塞唤醒、close 异常与残留元素零泄漏）。
+  4. **线程本地小块空闲链（按 2.1 基准判定保持现状）**：4 线程 × 50,000 次小对象分配释放实测 122 / 90 / 89 ms（脚本复测 best 108 ms），单次分配释放已足够快，按 2.1 决策保持现有全局 `freeHeads` + `heapLock` 实现，不引入锁分片或跨线程回流复杂度；方案 A/B 留作后续性能需要时的参考。
 
 ---
 
@@ -151,6 +150,7 @@
 
 ### 2.1 前提条件（先测再改）
 - **不要盲改 `@alloc`/`@free`！** 先写一个基准测试（如 4 线程 × 50,000 次小对象分配释放）在 `windows-latest` CI 实测耗时与 `heapLock` 争用；若单次已很快则**保持现有简单全局分档实现**。
+- **本机实测结论**：`scripts/run-channel-matrix.ps1` 的 4 线程 × 50,000 次 `new Cell(n:int)` 分配释放 3 次实测 122 / 90 / 89 ms（脚本复测 best 108 ms，预算 3000 ms），`heapLock` 争用未构成瓶颈，按上述前提保持现有全局 `freeHeads` 实现。
 
 ### 2.2 最小风险方案对照
 

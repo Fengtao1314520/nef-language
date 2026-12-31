@@ -166,7 +166,7 @@ console.print(
 
 ## 保留标识符
 
-共有 35 个关键字和 39 个内建标识符（合计 74 个），不得用作变量名、字段名、函数名或类型名：
+共有 35 个关键字和 41 个内建标识符（合计 76 个），不得用作变量名、字段名、函数名或类型名：
 
 | 类别 | 名单 |
 | --- | --- |
@@ -174,14 +174,14 @@ console.print(
 | 内建类型 | `boolean` `int` `float` `byte` `unicode` `string` `object` |
 | 容器 | `list` `dict` `hashset` |
 | 内建 `struct` | `Calendar` `Response` `ProcessResult` |
-| 内建引用类型 | `Json` `Bytes` `Socket` `Listener` `Process` `Thread` `HttpStream` `FileReader` |
+| 内建引用类型 | `Json` `Bytes` `Socket` `Listener` `Process` `Thread` `HttpStream` `FileReader` `Channel` |
 | 内建函数 | `length` `exit` |
-| 标准库组名 | `console` `text` `number` `math` `time` `file` `path` `environment` `regular_expression` `json` `bytes` `net` `http` `process` `thread` |
+| 标准库组名 | `console` `text` `number` `math` `time` `file` `path` `environment` `regular_expression` `json` `bytes` `net` `http` `process` `thread` `channel` |
 | 入口预置 | `args` |
 
 `from`、`case` 和 `take` 属于上下文关键字，仅在 `import ... from`、`for (... from ...)`、`switch` 分支解构以及所有权参数与表达式等特定语法位置具有特殊含义，不占用保留标识符表，仍可作为普通标识符使用。
 
-注意区分大小写：`Bytes` 是类型名，`bytes` 是标准库组名（例如 `let b:Bytes = bytes.allocate(4)`）；`process` 与 `Process`、`thread` 与 `Thread` 同样如此（见[进程](/stdlib/053_process)）。
+注意区分大小写：`Bytes` 是类型名，`bytes` 是标准库组名（例如 `let b:Bytes = bytes.allocate(4)`）；`process` 与 `Process`、`thread` 与 `Thread`、`channel` 与 `Channel` 同样如此（见[进程](/stdlib/053_process)、[通道](/stdlib/069_channel)）。
 
 `add`、`remove`、`contains` 不在保留标识符表中，它们仅是容器方法，自定义 `class` 仍可正常定义同名方法。
 

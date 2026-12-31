@@ -602,6 +602,26 @@ var stdDocs = map[string]StdDoc{
 		En: "Waits up to timeout_ms milliseconds for the thread to finish, returning true if finished or false on timeout. Negative timeouts are treated as 0 (non-blocking poll). Does not consume the handle: call wait() afterwards to retrieve the result and release the slot. Throws 10092 if the handle is null or already waited.",
 		Eg: "method worker(take n:int):int {\n    return n\n}\nlet t: Thread<int> = thread.start(worker, 1)\nlet done: boolean = t.wait_timeout(1000)",
 	},
+	"channel.new": {
+		En: "Creates a bounded channel with capacity cap for elements of type T. A non-positive capacity throws 10030; the channel's reference count starts at 1.",
+		Eg: "let ch: Channel<int> = channel.new<int>(4)",
+	},
+	"channel.clone": {
+		En: "Returns another handle to the same channel with the reference count increased by one, so the copy can be moved to another thread. Every clone must be released once.",
+		Eg: "let ch: Channel<int> = channel.new<int>(4)\nlet copy: Channel<int> = ch.clone()",
+	},
+	"channel.send": {
+		En: "Hands ownership of val to the channel, blocking while the buffer is full. Throws 10126 if the channel is closed; when closed the value is destroyed.",
+		Eg: "let ch: Channel<int> = channel.new<int>(4)\nlet v:int = 7\nch.send(take v)",
+	},
+	"channel.recv": {
+		En: "Takes the next element out of the channel, blocking while the buffer is empty. Throws 10126 if the channel is closed and empty.",
+		Eg: "let ch: Channel<int> = channel.new<int>(4)\nlet v:int = 7\nch.send(take v)\nlet got:int = ch.recv()",
+	},
+	"channel.close": {
+		En: "Marks the channel closed and wakes all waiting senders and receivers. Idempotent; the handle still releases its reference on scope exit.",
+		Eg: "let ch: Channel<int> = channel.new<int>(4)\nch.close()",
+	},
 
 	// ---- list: lists
 	"list.add": {
@@ -922,6 +942,7 @@ var groupDocs = map[string]groupDoc{
 	"environment":        {"Environment variables and the current directory."},
 	"process":            {"Starting a program, waiting for it and releasing the handle."},
 	"thread":             {"Starting a thread to run a function, waiting for it and taking the result back."},
+	"channel":            {"Bounded channels for handing values between threads."},
 	"time":               {"Current time, elapsed time, sleeping, calendar breakdown and the UTC offset."},
 	"regular_expression": {"Matching, finding, replacing and splitting."},
 	"json":               {"Parsing JSON, reading and writing the tree, and taking values of each kind."},

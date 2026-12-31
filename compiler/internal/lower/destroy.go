@@ -188,6 +188,15 @@ func buildDestroy(l *L) {
 			b.emit(&ir.Call{Fn: fnJSONFree, Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
 		}})
 	}
+	if usedKinds[ir.KindChannel] {
+		cases = append(cases, struct {
+			k  ir.DescKind
+			fn func()
+		}{ir.KindChannel, func() {
+			// Leftover element destruction happens inside @chan_release when refCount reaches 0.
+			b.emit(&ir.Call{Fn: "@chan_release", Args: []ir.Val{v}, FT: []ir.T{ir.TInt}})
+		}})
+	}
 	// Dispatch by descriptor kind; scalar types and strings fall through to a no-op return.
 	body := make([]ir.Label, len(cases))
 	for i, c := range cases {

@@ -559,6 +559,7 @@ const (
 	KindHttpStream // single-owner WinHTTP session/connection/request triple, closed via @http_stream_close
 	KindFileReader // single-owner streaming line reader handle, closed via @file_reader_close_quiet
 	KindTaggedEnum // heap-allocated tagged data enum with 8-byte discriminant tag at offset 0 and variant descriptors in Tags
+	KindChannel    // Channel<T> handle with a generational refcounted table entry and per-channel CVs
 )
 
 // Field describes one struct or class field within a runtime type descriptor.
@@ -581,7 +582,7 @@ type Desc struct {
 	Kind   DescKind
 	Tag    int64 // runtime type tag for struct/class; 0 for other kinds
 	Name   S     // type name string index for struct/class
-	Elem   D     // element descriptor for list/hashset, value descriptor for dict, or tag table for KindBox
+	Elem   D     // element descriptor for list/hashset/channel, value descriptor for dict, result for KindThread, or tag table for KindBox
 	Key    D     // key descriptor for dict
 	Fields []Field
 	Tags   []TagRef // populated only for KindTagTable

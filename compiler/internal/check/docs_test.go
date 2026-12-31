@@ -106,10 +106,10 @@ func resolvesAsMember(dotName string) bool {
 			continue
 		}
 		head, name := dotName[:i], dotName[i+1:]
-		for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream, FileReader} {
+		for _, k := range []Kind{List, Dict, Set, Str, Bytes, Json, Socket, Listener, Process, Thread, HttpStream, FileReader, Channel} {
 			shape := Type{Kind: k, Name: head}
 			switch k {
-			case List, Set, Thread:
+			case List, Set, Thread, Channel:
 				shape.Args = []Type{placeholderType(head, 0)}
 			case Dict:
 				shape.Args = []Type{placeholderType(head, 0), placeholderType(head, 1)}

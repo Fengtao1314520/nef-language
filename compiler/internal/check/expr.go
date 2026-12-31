@@ -1348,6 +1348,8 @@ func containerGroup(k Kind) string {
 		return "httpstream"
 	case FileReader:
 		return "filereader"
+	case Channel:
+		return "channel"
 	}
 	return ""
 }
@@ -1631,6 +1633,21 @@ func stdMember(base Type, name string) member {
 		case "wait_timeout":
 			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Params: []Param{{Typ: typeInt}}, Ret: typeBool}}
 		}
+	case Channel:
+		// A bounded channel is a shared mailbox moved across threads by clone().
+		// send takes ownership of its element; recv hands the next element over.
+		ch := Type{Kind: Channel, Name: "Channel", Args: base.Args}
+		switch name {
+		case "clone":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Ret: ch}}
+		case "send":
+			return member{takes: true, kind: memberStd, typ: Type{Kind: FuncT, Name: group},
+				sig: methodSig{Params: []Param{{Typ: elem, Take: true}}}}
+		case "recv":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}, sig: methodSig{Ret: elem}}
+		case "close":
+			return member{kind: memberStd, typ: Type{Kind: FuncT, Name: group}}
+		}
 	}
 	return member{}
 }
@@ -1765,7 +1782,7 @@ func (c *Checker) canFromJson(t Type, seen map[string]bool) (string, bool) {
 		return "a JSON string can hold more than one code point; read it as string first", false
 	case Obj:
 		return "object has no declared shape", false
-	case Socket, Listener, Process, Thread, HttpStream, FileReader:
+	case Socket, Listener, Process, Thread, HttpStream, FileReader, Channel:
 		return "that is an operating-system handle, not a JSON value", false
 	case FuncVal:
 		return "it is a code entry point, not a JSON value", false
@@ -1849,7 +1866,7 @@ func (c *Checker) canBeJson(t Type, seen map[string]bool, allowJson bool) (strin
 		return "", true
 	case Bytes:
 		return "bytes is contiguous memory and has no JSON representation; encode it with b.to_base64() before serializing", false
-	case Socket, Listener, Process, Thread, HttpStream, FileReader:
+	case Socket, Listener, Process, Thread, HttpStream, FileReader, Channel:
 		return "that is an operating-system handle, not a value that can be written into the body", false
 	case FuncVal:
 		return "it is a code entry point, not a displayable value", false
@@ -2177,6 +2194,24 @@ func (c *Checker) memberCall(call *ast.Call, m *ast.Member) Type {
 			}
 			c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, Type: target})
 			return typeStr
+		}
+		if mm.typ.Name == "channel.new" {
+			if len(call.TypeArgs) != 1 {
+				c.fail(call.Where(), "channel.new requires exactly one explicit type argument, got %d", len(call.TypeArgs))
+				return errType
+			}
+			target := c.resolveType(call.TypeArgs[0], call.Where())
+			c.checkThreadArg(target, call.Where())
+			slotForArg, argForSlot, _ := c.resolveCallArgs(call, mm.typ.Name, []Param{{Typ: typeInt}}, mm.typ.Name, false)
+			var argOrder []int
+			if len(call.ArgNames) > 0 {
+				argOrder = argForSlot
+			}
+			if len(call.Args) > 0 && slotForArg[0] == 0 {
+				c.argBorrow(call.Args[0], typeInt)
+			}
+			c.recordCall(call, CallRef{Kind: CallStd, Std: mm.typ.Name, Type: target, ArgOrder: argOrder})
+			return Type{Kind: Channel, Name: "Channel", Args: []Type{target}}
 		}
 		if mm.typ.Name == "dict.take" && mm.sig.Ret.ByValue() {
 			// What is handed over here is the holding at that position. The copying form does not ask: a read puts it straight into your own hands,
@@ -3385,6 +3420,7 @@ var stdFuncs = map[string]stdSig{
 	// stdCall (it branches off at the top of stdCall; see threadStart in thread.go):
 	// the table entry exists only so completion and documentation can list the name; both parameter positions are marked "follow the argument".
 	"thread.start": {params: []Param{{Typ: Type{Kind: ErrT}}, {Typ: Type{Kind: ErrT}, Take: true}}, ret: typeThread},
+	"channel.new":  {params: []Param{{Typ: typeInt}}, typeArg: true},
 }
 
 // stdFunc looks up a function on a group name; a false second result means "no such
@@ -3648,7 +3684,7 @@ func (c *Checker) stdGroupName(call *ast.Call) (string, string, bool) {
 // table, so adding a group costs one line.
 var stdGroups = []string{
 	"console", "text", "number", "math", "time", "file", "path", "environment",
-	"regular_expression", "json", "bytes", "net", "http", "process", "thread",
+	"regular_expression", "json", "bytes", "net", "http", "process", "thread", "channel",
 }
 
 // isStdGroup recognises the standard-library group names.

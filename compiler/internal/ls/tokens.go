@@ -389,7 +389,7 @@ func isBuiltinType(name string) bool {
 	switch name {
 	case "boolean", "int", "float", "byte", "unicode", "string", "object",
 		"list", "dict", "hashset", "Calendar", "Json", "Bytes", "bytes",
-		"Socket", "Listener", "Process", "Response", "Thread",
+		"Socket", "Listener", "Process", "Response", "Thread", "Channel",
 		"ProcessResult", "HttpStream",
 		"length", "exit", "args":
 		return true
@@ -403,7 +403,7 @@ func isGroupName(name string) bool {
 	switch name {
 	case "console", "text", "number", "math", "time", "file", "path",
 		"environment", "regular_expression", "json", "net", "http",
-		"process", "thread":
+		"process", "thread", "channel":
 		return true
 	}
 	return false

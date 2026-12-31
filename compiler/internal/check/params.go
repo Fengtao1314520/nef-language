@@ -165,7 +165,12 @@ var stdParamNames = map[string][]string{
 	"process.exec":  {"path", "args", "timeout_ms"},
 
 	// Threads
-	"thread.start": {"worker", "argument"},
+	"thread.start":  {"worker", "argument"},
+	"channel.new":   {"cap"},
+	"channel.clone": {},
+	"channel.send":  {"val"},
+	"channel.recv":  {},
+	"channel.close": {},
 
 	// Container, string, Bytes, Json, and system handle methods
 	"list.add":       {"value"},

@@ -912,7 +912,8 @@ func containerAction(name string) bool {
 		"httpstream.read", "httpstream.header", "httpstream.header_all", "httpstream.close",
 		"filereader.read_line", "filereader.close",
 		"response.header", "response.header_all",
-		"thread.wait", "thread.number", "thread.wait_timeout":
+		"thread.wait", "thread.number", "thread.wait_timeout",
+		"channel.clone", "channel.send", "channel.recv", "channel.close":
 		return true
 	}
 	return false
@@ -930,7 +931,7 @@ func stdBorrowsArgs(name string) bool {
 		"list.first", "list.last", "list.clear",
 		"list.reverse", "list.add_all", "list.to_set", "list.slice", "list.insert_at", "list.remove_at",
 		"hashset.union", "hashset.intersect", "hashset.difference",
-		"bytes.slice":
+		"bytes.slice", "channel.send":
 		return false
 	}
 	return true
@@ -1763,6 +1764,8 @@ func closerOf(t check.Type) string {
 		return "@http_stream_close_quiet"
 	case check.FileReader:
 		return "@file_reader_close_quiet"
+	case check.Channel:
+		return "@chan_release"
 	}
 	return ""
 }
@@ -2214,7 +2217,7 @@ func (c *fc) takeTop(slot ir.Val, x *ast.Decl, t check.Type, copied bool) {
 // their block with value-type variables).
 func reclaimable(t check.Type) bool {
 	switch t.Kind {
-	case check.Class, check.Struct, check.TaggedEnum, check.List, check.Dict, check.Set, check.Str, check.Json, check.Bytes, check.Socket, check.Listener, check.Process, check.Thread, check.HttpStream, check.FileReader:
+	case check.Class, check.Struct, check.TaggedEnum, check.List, check.Dict, check.Set, check.Str, check.Json, check.Bytes, check.Socket, check.Listener, check.Process, check.Thread, check.HttpStream, check.FileReader, check.Channel:
 		return true
 	}
 	return false
@@ -2676,7 +2679,7 @@ func (c *fc) takeExpr(x *ast.Take, t check.Type) (ir.Val, check.Type, error) {
 // never frees field strings).
 func flowsHandle(t check.Type) bool {
 	switch t.Kind {
-	case check.Class, check.TaggedEnum, check.List, check.Dict, check.Set, check.Obj, check.Bytes, check.Json, check.Socket, check.Listener, check.Process, check.HttpStream, check.FileReader:
+	case check.Class, check.TaggedEnum, check.List, check.Dict, check.Set, check.Obj, check.Bytes, check.Json, check.Socket, check.Listener, check.Process, check.HttpStream, check.FileReader, check.Channel:
 		return true
 	}
 	return false
@@ -3174,6 +3177,9 @@ func (c *fc) call(x *ast.Call, t check.Type) (ir.Val, check.Type, error) {
 	}
 	if ref.Kind == check.CallStd && containerAction(ref.Std) {
 		return c.stdContainer(x, ref, t)
+	}
+	if ref.Kind == check.CallStd && ref.Std == "channel.new" {
+		return c.channelNew(x, ref, t)
 	}
 	if ref.Kind == check.CallStd && ref.Std == "text.to_int" {
 		v, _, err := c.expr(x.Args[0])
@@ -3883,7 +3889,7 @@ func (c *fc) numToString(x *ast.Call, t check.Type) (ir.Val, check.Type, error) 
 // grow two shapes.
 func printable(t check.Type) bool {
 	switch t.Kind {
-	case check.List, check.Dict, check.Set, check.Obj, check.Struct, check.Class, check.TaggedEnum, check.Json, check.Bytes, check.Socket, check.Listener, check.Process:
+	case check.List, check.Dict, check.Set, check.Obj, check.Struct, check.Class, check.TaggedEnum, check.Json, check.Bytes, check.Socket, check.Listener, check.Process, check.Channel:
 		return true
 	}
 	return false

@@ -8,7 +8,7 @@
 // come first: TextMate takes the first matching branch, so putting short ones first splits `<=` into `<` plus `=`.
 // Run: node tools/check-grammar.mjs (or npm run check)
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,7 +16,34 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const extRoot = resolve(here, '..')
 const repoRoot = resolve(extRoot, '..')
-const nfExe = join(repoRoot, process.platform === 'win32' ? 'nf.exe' : 'nf')
+// Always check against a compiler built from current sources: the bundled root
+// nf.exe is a release artifact and lags behind language changes. NF_EXE overrides it.
+const defaultNfExe = join(repoRoot, process.platform === 'win32' ? 'nf.exe' : 'nf')
+function resolveNfExe() {
+  if (process.env.NF_EXE) return process.env.NF_EXE
+  const compilerDir = join(repoRoot, 'compiler')
+  let newestSrc = 0
+  const walkGo = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name)
+      if (e.isDirectory()) walkGo(p)
+      else if (e.name.endsWith('.go')) newestSrc = Math.max(newestSrc, statSync(p).mtimeMs)
+    }
+  }
+  walkGo(compilerDir)
+  if (existsSync(defaultNfExe) && statSync(defaultNfExe).mtimeMs >= newestSrc) return defaultNfExe
+  const buildDir = mkdtempSync(join(tmpdir(), 'nf-grammar-build-'))
+  const built = join(buildDir, process.platform === 'win32' ? 'nf.exe' : 'nf')
+  try {
+    execFileSync('go', ['build', '-o', built, './cmd/nf'], { cwd: compilerDir, stdio: 'pipe' })
+  } catch (err) {
+    rmSync(buildDir, { recursive: true, force: true })
+    throw new Error(`cannot build current nf compiler: ${err.message}`)
+  }
+  process.on('exit', () => rmSync(buildDir, { recursive: true, force: true }))
+  return built
+}
+const nfExe = resolveNfExe()
 
 const fail = []
 const bad = (msg) => fail.push(msg)
@@ -80,14 +107,15 @@ function opsFromGrammar(grammar) {
 // The "reserved names" section of `site/reference/034_syntax.md` is the user-facing source of this list.
 function namesFromSite() {
   const page = readFileSync(join(repoRoot, 'site', 'reference', '034_syntax.md'), 'utf8')
-  const section = page.split(/^## /m).find((s) => s.startsWith('保留名字'))
+  const section = page.split(/^## /m).find((s) => s.startsWith('保留标识符'))
   if (!section) {
-    bad('站上 034_syntax.md 里没有"保留名字"那一节，这张对照没法做')
+    bad('站上 034_syntax.md 里没有"保留标识符"那一节，这张对照没法做')
     return null
   }
   const rows = [...section.matchAll(/^\| (.+?) \| (.+)\|$/gm)]
   const kwRow = rows.find((r) => r[1].trim() === '关键字')
-  const counts = section.match(/(\d+) 个关键字，加上 (\d+) 个内建名称，一共 (\d+) 个词/)
+  const counts = section.match(/(\d+) 个关键字，加上 (\d+) 个内建名称，一共 (\d+) 个词/) ??
+    section.match(/共有 (\d+) 个关键字和 (\d+) 个内建标识符（合计 (\d+) 个）/)
   if (!kwRow || !counts) {
     bad(`站上 034_syntax.md 那一节读不出关键字那一行或那三个数（行 ${Boolean(kwRow)}、数 ${Boolean(counts)}），这张对照没法做`)
     return null

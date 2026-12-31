@@ -66,6 +66,11 @@
     "declarations": {
       "patterns": [
         {
+          "comment": "编译期注解，如 @json(\"wire_name\")",
+          "name": "entity.name.tag.annotation.nf",
+          "match": "(?<![\\w$])@[A-Za-z_][A-Za-z0-9_]*"
+        },
+        {
           "comment": "struct 与 class 的字段声明：名字后面是冒号与类型；放在参数规则之前，避免字段被当成参数",
           "name": "variable.other.property.declaration.nf",
           "begin": "(?<=\\b(?:struct|class)\\s+[A-Z_$]?[A-Za-z0-9_$]*\\s*\\{)\\s*",
@@ -127,6 +132,38 @@
     "literals": {
       "patterns": [
         {
+          "comment": "字符串插值中的表达式与 {{ 转义；必须排在普通双引号串之前",
+          "name": "string.quoted.double.interpolated.nf",
+          "begin": "\\$\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.nf"
+            }
+          },
+          "end": "\"|$",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.nf"
+            }
+          },
+          "patterns": [
+            {
+              "name": "constant.character.escape.nf",
+              "match": "\\\\(?:[ntr\"\\\\]|u[0-9a-fA-F]{4})"
+            },
+            {
+              "name": "meta.embedded.expression.nf",
+              "begin": "\\{\\{",
+              "end": "\\}\\}"
+            },
+            {
+              "name": "meta.embedded.expression.nf",
+              "begin": "\\{",
+              "end": "\\}"
+            }
+          ]
+        },
+        {
           "name": "constant.numeric.hex.nf",
           "match": "\\b0[xX][0-9a-fA-F][0-9a-fA-F_]*\\b"
         },
@@ -151,7 +188,7 @@
           "patterns": [
             {
               "name": "constant.character.escape.nf",
-              "match": "\\\\(?:[nt\"\\\\]|u[0-9a-fA-F]{4})"
+              "match": "\\\\(?:[ntr\"\\\\]|u[0-9a-fA-F]{4})"
             }
           ]
         },
@@ -172,7 +209,7 @@
           "patterns": [
             {
               "name": "constant.character.escape.nf",
-              "match": "\\\\(?:[nt'\\\\]|u[0-9a-fA-F]{4})"
+              "match": "\\\\(?:[ntr'\\\\]|u[0-9a-fA-F]{4})"
             }
           ]
         }
@@ -204,12 +241,12 @@
         },
         {
           "name": "storage.type.primitive.nf",
-          "match": "(?<![\\w$])(boolean|int|float|byte|unicode|string|object|list|dict|hashset|Calendar|Json|Bytes|bytes|Socket|Listener|Process|Thread|Response|ProcessResult|HttpStream)(?![\\w$])"
+          "match": "(?<![\\w$])(boolean|int|float|byte|unicode|string|object|list|dict|hashset|Calendar|Json|Bytes|bytes|Socket|Listener|Process|Thread|Response|ProcessResult|HttpStream|FileReader|Channel)(?![\\w$])"
         },
         {
           "comment": "标准库的组名（console、text、math 这些）",
           "name": "support.class.nf",
-          "match": "(?<![\\w$])(console|text|number|math|time|file|path|environment|regular_expression|json|bytes|net|http|process|thread)(?![\\w$])"
+          "match": "(?<![\\w$])(console|text|number|math|time|file|path|environment|regular_expression|json|bytes|net|http|process|thread|channel)(?![\\w$])"
         },
         {
           "comment": "没有点号也能调的那三个",

@@ -169,12 +169,12 @@ func evaluateLeakCheck(t0, t1, t2 leakSnapshot, t0OK, t1OK, t2OK bool) leakCheck
 		T1:      &t1,
 		T2:      &t2,
 		DeltaHandles: map[string]int64{
-			"file_readers":  t1.FileReaders - t0.FileReaders,
-			"sockets":       t1.Sockets - t0.Sockets,
-			"procs":         t1.Procs - t0.Procs,
-			"threads":       t1.Threads - t0.Threads,
-			"http_streams":  t1.HttpStreams - t0.HttpStreams,
-			"os_handles":    t1.OSHandles - t0.OSHandles,
+			"file_readers": t1.FileReaders - t0.FileReaders,
+			"sockets":      t1.Sockets - t0.Sockets,
+			"procs":        t1.Procs - t0.Procs,
+			"threads":      t1.Threads - t0.Threads,
+			"http_streams": t1.HttpStreams - t0.HttpStreams,
+			"os_handles":   t1.OSHandles - t0.OSHandles,
 		},
 		RetainedAllowances: make([]string, 0, 2),
 	}
